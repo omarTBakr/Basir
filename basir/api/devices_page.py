@@ -13,6 +13,7 @@ from basir.api.ingest import IngestState
 from basir.api.lan import lan_address, lan_addresses
 from basir.api.protocol import valid_device_id
 from basir.api.ui import live_stats, templates
+from basir.ingest.recorder import list_recordings
 
 router = APIRouter(include_in_schema=False)
 
@@ -55,9 +56,12 @@ def _context(request: Request) -> dict[str, Any]:
     state: IngestState = request.app.state.ingest
     live = live_stats(request)
     paired = {d: datetime.fromtimestamp(t, UTC) for d, t in sorted(state.tokens.devices().items())}
+    recording = {d: r.status() for d, r in state.recordings.items()}
     return {
         "live": live,
         "paired": paired,
+        "recording": recording,
+        "recordings": list_recordings(state.datasets_dir)[:20] if state.datasets_dir else [],
         "requests": [r.public() for r in state.pairing.pending()],
         "step": current_step(state, bool(live["devices"])),
         "phone_url": phone_url(request),
@@ -76,6 +80,16 @@ async def devices_page(request: Request) -> HTMLResponse:
         "lan_enabled": settings.ingest_host not in ("127.0.0.1", "localhost", ""),
     }
     return templates.TemplateResponse(request, "devices.html", context)
+
+
+@router.get("/api/recordings")
+async def recordings(request: Request) -> dict[str, Any]:
+    """Phone sessions recorded to disk (TUM layout), newest first, and the ones recording now."""
+    state: IngestState = request.app.state.ingest
+    return {
+        "recording": [r.status() for r in state.recordings.values()],
+        "recordings": list_recordings(state.datasets_dir) if state.datasets_dir else [],
+    }
 
 
 @router.get("/partials/devices")

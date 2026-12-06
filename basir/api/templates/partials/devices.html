@@ -66,13 +66,16 @@
 <h2>Connected</h2>
 {% if live.devices %}
 <div class="table-wrap"><table>
-  <thead><tr><th>Phone</th><th class="n">Frames/s</th><th class="n">Received</th><th class="n">Dropped</th><th class="n">Latency p50</th><th class="n">Connected</th><th></th></tr></thead>
+  <thead><tr><th>Phone</th><th class="n">Frames/s</th><th class="n">Received</th><th class="n">Dropped</th><th class="n">Latency p50</th><th class="n">Connected</th><th>Battery</th><th>CPU load</th><th>Recording</th><th></th></tr></thead>
   <tbody>
   {% for d in live.devices %}
   <tr>
     <td><span class="dot ok"></span>{{ d.device }}</td>
     <td class="n">{{ d.fps }}</td><td class="n">{{ d.received }}</td><td class="n">{{ d.dropped }}</td>
     <td class="n">{{ d.latency_p50_ms }} ms</td><td class="n">{{ d.connected_s | num }} s</td>
+    <td>{% if d.battery is not none %}<span class="{{ 'bad' if d.battery < 0.2 and not d.charging else '' }}">{{ (d.battery * 100) | round | int }}%{{ " ⚡" if d.charging else "" }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+    <td>{% if d.pressure %}<span class="{{ 'bad' if d.pressure in ('serious', 'critical') else '' }}">{{ d.pressure }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+    <td>{% set r = recording.get(d.device) %}{% if r %}<span class="dot bad"></span>{{ r.frames }} frames, {{ r.seconds | num }} s{% else %}<span class="muted">–</span>{% endif %}</td>
     <td><a href="/live?device={{ d.device }}">View</a> · <a href="/map?device={{ d.device }}">Map</a></td>
   </tr>
   {% endfor %}
@@ -80,6 +83,25 @@
 </table></div>
 {% else %}
 <p class="muted">No phone streaming right now.</p>
+{% endif %}
+
+<h2>Recordings</h2>
+{% if recordings %}
+<p class="muted">Recorded with <b>Record</b> on the phone (AR stream), in the TUM layout: replay one with <code>uv run python scripts/replay.py replay one with <code>uv run python scripts/replay.py --dataset &lt;folder&gt;</code>lt;folderreplay one with <code>uv run python scripts/replay.py --dataset &lt;folder&gt;</code>gt;</code>.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Session</th><th>Phone</th><th class="n">Frames</th><th class="n">Skipped</th><th>Folder</th></tr></thead>
+  <tbody>
+  {% for r in recordings %}
+  <tr>
+    <td>{{ r.session }}</td><td>{{ r.device }}</td><td class="n">{{ r.frames }}</td>
+    <td class="n" title="no depth / no pose / disk too slow">{{ r.skipped_no_depth + r.skipped_no_pose + r.dropped }}</td>
+    <td><code>{{ r.folder }}</code>{% if r.error %} <span class="bad">{{ r.error }}</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="muted">None yet. Start an AR stream on the phone and tap <b>Record</b>.</p>
 {% endif %}
 
 <h2>Paired phones</h2>

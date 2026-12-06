@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 import statistics
 import time
+from typing import Any
 
 from basir.api.batcher import ProcessedFrame
 from basir.api.protocol import FrameResult
@@ -36,6 +37,10 @@ class DeviceSession:
     dropped: int = 0
     processed: int = 0
     last_received_at: float | None = None  # server wall clock (time.time()) of the newest frame
+    client_status: dict[str, Any] = field(default_factory=dict)  # the phone's battery, CPU pressure, fps target
+    websocket: Any = None  # its socket and handler task, so a reconnect can replace a stale connection
+    task: asyncio.Task[Any] | None = None
+    closed: asyncio.Event = field(default_factory=asyncio.Event)
     _arrivals: deque[float] = field(default_factory=deque)
     _recent: deque[ProcessedFrame] = field(default_factory=lambda: deque(maxlen=RECENT))
 
@@ -93,6 +98,10 @@ class DeviceSession:
             "inference_ms": _mean(p.inference_s * 1000 for p in recent),
             "latency_p50_ms": round(statistics.median(latencies), 1) if latencies else 0.0,
             "latency_p95_ms": round(latencies[int(0.95 * (len(latencies) - 1))], 1) if latencies else 0.0,
+            "battery": self.client_status.get("battery"),
+            "charging": self.client_status.get("charging"),
+            "pressure": self.client_status.get("pressure"),
+            "fps_target": self.client_status.get("fps_target"),
         }
 
 

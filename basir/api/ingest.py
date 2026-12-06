@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 from pathlib import Path
@@ -41,11 +41,14 @@ from basir.api.pairing import PairingRequests
 from basir.api.protocol import DEVICE_ID, ProtocolError, decode_frame, valid_device_id
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
+from basir.ingest.recorder import RecordedFrame, SessionRecorder, valid_session_id
 
 logger = logging.getLogger("basir.ingest")
 
 POLICY_VIOLATION = 1008  # WebSocket close codes
 TRY_AGAIN_LATER = 1013
+REPLACED = 4001  # a newer, authenticated connection from the same phone took over
+TAKEOVER_TIMEOUT_S = 5.0
 AUTH_TIMEOUT_S = 10.0  # a LAN client must send its auth message this soon after connecting
 PHONE_PAGE = Path(__file__).parent / "phone"
 JPEG_MAGIC = b"\xff\xd8"
@@ -64,6 +67,12 @@ class IngestState:
     maps: MapManager
     tokens: TokenStore
     pairing: PairingRequests
+    datasets_dir: Path | None = None  # where recordings go (settings.datasets_dir)
+    recordings: dict[str, SessionRecorder] = field(default_factory=dict)  # by device
+
+    def stop_recording(self, device: str) -> dict[str, Any] | None:
+        recorder = self.recordings.pop(device, None)
+        return recorder.close() if recorder is not None else None
 
 
 class PairAsk(BaseModel):
@@ -181,12 +190,19 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
     if state is None:
         await websocket.close(TRY_AGAIN_LATER, "server is starting")
         return
-    if getattr(websocket.app.state, "require_token", False) and not await _authenticate(websocket, state, device_id):
+    verified = getattr(websocket.app.state, "require_token", False)
+    if verified and not await _authenticate(websocket, state, device_id):
         return
     session = state.devices.connect(device_id)
+    if session is None and verified:
+        # The phone proved its token: its old connection is stale (Wi-Fi dropped, page reloaded).
+        await _take_over(state, device_id)
+        session = state.devices.connect(device_id)
     if session is None:
         await websocket.close(POLICY_VIOLATION, "device id already connected")
         return
+    session.websocket = websocket
+    session.task = asyncio.current_task()
     if websocket.client_state is WebSocketState.CONNECTING:
         await websocket.accept()
     WS_CONNECTIONS.inc()
@@ -203,10 +219,31 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
         state.devices.disconnect(device_id)
         state.latest.forget(device_id)
         state.maps.disconnected(device_id)  # map evicted after MAP_IDLE_TTL_S
+        if (stopped := state.stop_recording(device_id)) is not None:  # the phone resumes it on reconnect
+            logger.info("Recording %s paused at %d frames (disconnected)", device_id, stopped["frames"])
+        session.closed.set()
         with suppress(KeyError):
             QUEUE_DEPTH.remove(device_id)
         WS_CONNECTIONS.dec()
         logger.info("Phone %s disconnected after %d frames", device_id, session.received)
+
+
+async def _take_over(state: IngestState, device_id: str) -> None:
+    """Close a device's current connection (code 4001) and wait until its handler has cleaned up."""
+    old = state.devices.sessions.get(device_id)
+    if old is None:
+        return
+    logger.info("Phone %s reconnected: replacing its old connection", device_id)
+    if old.websocket is not None:
+        with suppress(Exception):
+            await old.websocket.close(REPLACED, "replaced by a newer connection")
+    try:
+        await asyncio.wait_for(old.closed.wait(), TAKEOVER_TIMEOUT_S)
+    except TimeoutError:
+        if old.task is not None:  # a dead peer that never answers the close: end its handler
+            old.task.cancel()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(old.closed.wait(), TAKEOVER_TIMEOUT_S)
 
 
 async def _authenticate(websocket: WebSocket, state: IngestState, device_id: str) -> bool:
@@ -236,6 +273,9 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
         if message["type"] == "websocket.disconnect":
             return
         data = message.get("bytes")
+        if data is None and message.get("text") is not None:
+            await _control(websocket, state, session, message["text"])
+            continue
         try:
             if data is None:
                 raise ProtocolError("frames must be binary messages")
@@ -248,12 +288,70 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
         frame = QueuedFrame(device, header, jpeg, time.perf_counter(), depth)
         state.latest.publish(frame)
         state.maps.submit(frame)
+        if (recorder := state.recordings.get(device)) is not None:
+            recorder.submit(
+                RecordedFrame(
+                    header.timestamp, frame.received_wall, jpeg, header.pose, header.intrinsics, depth, header.depth
+                )
+            )
         dropped = state.bus.put(frame)
         session.record_received(dropped, frame.received_wall)
         FRAMES_RECEIVED.labels(device).inc()
         if dropped:
             FRAMES_DROPPED.labels(device).inc()
         QUEUE_DEPTH.labels(device).set(state.bus.depth(device))
+
+
+async def _control(websocket: WebSocket, state: IngestState, session: DeviceSession, text: str) -> None:
+    """A JSON control message on the stream socket:
+
+    `{"type": "record", "on": bool, "session"?: id}`: start (or resume that session) / stop recording;
+    answered with `{"type": "recording", ...}` (see `SessionRecorder.status`).
+    `{"type": "record_status"}`: the current recording's numbers.
+    `{"type": "status", "battery", "charging", "pressure", "fps_target", ...}`: the phone's own state,
+    shown on the Live and Devices tabs.
+    """
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        await websocket.send_text(
+            json.dumps({"error": "frames must be binary messages; text messages must be JSON control objects"})
+        )
+        return
+    device, kind = session.device, body.get("type")
+    if kind == "status":
+        session.client_status = {
+            k: body[k] for k in ("battery", "charging", "pressure", "fps_target", "mode") if k in body
+        } | {"at": time.time()}
+    elif kind == "record":
+        if body.get("on"):
+            reply = await _start_recording(state, device, body.get("session"))
+        else:
+            reply = state.stop_recording(device) or {"type": "recording", "on": False}
+        await websocket.send_text(json.dumps(reply))
+    elif kind == "record_status":
+        recorder = state.recordings.get(device)
+        await websocket.send_text(json.dumps(recorder.status() if recorder else {"type": "recording", "on": False}))
+    else:
+        await websocket.send_text(json.dumps({"error": f"unknown control message {kind!r}"}))
+
+
+async def _start_recording(state: IngestState, device: str, session_id: Any) -> dict[str, Any]:
+    if (current := state.recordings.get(device)) is not None:
+        return current.status()
+    if state.datasets_dir is None:
+        return {"type": "recording", "on": False, "error": "recording is not available on this server"}
+    if session_id is not None and not (isinstance(session_id, str) and valid_session_id(session_id, device)):
+        return {"type": "recording", "on": False, "error": "unknown session id"}
+    try:
+        recorder = await asyncio.to_thread(SessionRecorder, state.datasets_dir, device, session_id)
+    except OSError as e:
+        logger.warning("Could not start recording %s: %s", device, e)
+        return {"type": "recording", "on": False, "error": f"could not create the folder: {e}"}
+    state.recordings[device] = recorder
+    return recorder.status()
 
 
 async def _send_results(websocket: WebSocket, session: DeviceSession) -> None:

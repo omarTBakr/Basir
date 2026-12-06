@@ -52,12 +52,16 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
         devices = DeviceRegistry()
         maps = MapManager(settings)
         tokens = TokenStore(settings.devices_file, settings.token_ttl_days)  # TOKEN_TTL_DAYS
-        app.state.ingest = IngestState(bus, devices, engine.device, LatestFrames(), maps, tokens, PairingRequests())
+        app.state.ingest = IngestState(
+            bus, devices, engine.device, LatestFrames(), maps, tokens, PairingRequests(), settings.datasets_dir
+        )
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
         task = asyncio.create_task(batcher.run())
         try:
             yield
         finally:
+            for device in list(app.state.ingest.recordings):  # flush and close any recording in progress
+                await asyncio.to_thread(app.state.ingest.stop_recording, device)
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task

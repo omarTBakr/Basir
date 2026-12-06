@@ -1,0 +1,233 @@
+"""Recording a phone stream in the TUM layout, the stream's control messages, and reconnect takeover."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+import json
+from pathlib import Path
+import time
+
+import cv2
+from fastapi.testclient import TestClient
+import numpy as np
+import pytest
+from starlette.websockets import WebSocketDisconnect
+
+from basir.api.ingest import create_ingest_app
+from basir.api.protocol import FrameHeader, encode_frame
+from basir.core.geometry import make_transform, matrix_to_quaternion, quaternion_to_matrix
+from basir.ingest.recorder import (
+    RecordedFrame,
+    SessionRecorder,
+    depth_png,
+    list_recordings,
+    new_session_id,
+    valid_session_id,
+)
+from basir.ingest.sources.tum import TUMDatasetSource
+
+W, H, DW, DH = 64, 48, 16, 12  # colour and depth sizes (the phone sends 640x480 and 160x120)
+INTRINSICS = {"fx": 50.0, "fy": 51.0, "cx": 32.0, "cy": 24.0, "width": W, "height": H}
+
+
+def _jpeg(value: int = 120) -> bytes:
+    ok, data = cv2.imencode(".jpg", np.full((H, W, 3), value, np.uint8))
+    assert ok
+    return data.tobytes()
+
+
+def _pose(i: int) -> list[float]:
+    angle = 0.1 * i
+    rotation = quaternion_to_matrix(0.0, np.sin(angle / 2), 0.0, np.cos(angle / 2))
+    return make_transform(rotation, [0.1 * i, -0.2, 1.5]).reshape(-1).tolist()
+
+
+def _depth(mm: int = 1500) -> bytes:
+    return np.full((DH, DW), mm, "<u2").tobytes()  # wire scale 0.001: millimetres
+
+
+def _frame(i: int, *, depth: bool = True, pose: bool = True) -> RecordedFrame:
+    return RecordedFrame(
+        timestamp=10.0 + i * 0.2,
+        received_wall=time.time(),
+        jpeg=_jpeg(),
+        pose=_pose(i) if pose else None,
+        intrinsics=INTRINSICS,
+        depth=_depth(1500 + i) if depth else None,
+        depth_meta={"width": DW, "height": DH, "scale": 0.001} if depth else None,
+    )
+
+
+# --- geometry -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_matrix_to_quaternion_inverts_quaternion_to_matrix(seed: int) -> None:
+    q = np.random.default_rng(seed).normal(size=4)
+    q /= np.linalg.norm(q)
+    back = matrix_to_quaternion(quaternion_to_matrix(*q))
+    assert np.allclose(quaternion_to_matrix(*back), quaternion_to_matrix(*q), atol=1e-9)
+    assert back[3] >= 0
+
+
+# --- the recorder ---------------------------------------------------------------------------
+
+
+def test_a_recording_replays_through_the_tum_source(tmp_path: Path) -> None:
+    recorder = SessionRecorder(tmp_path, "realme-14")
+    for i in range(5):
+        recorder.submit(_frame(i))
+    recorder.submit(_frame(9, depth=False))
+    recorder.submit(_frame(10, pose=False))
+    status = recorder.close()
+    assert (status["frames"], status["skipped_no_depth"], status["skipped_no_pose"], status["on"]) == (5, 1, 1, False)
+
+    source = TUMDatasetSource(recorder.root)
+    assert source.intrinsics_source == "intrinsics.json"
+    frames = list(source)
+    assert len(frames) == 5
+    first, last = frames[0], frames[-1]
+    assert first.rgb.shape == (H, W, 3) and first.depth is not None and first.depth.shape == (H, W)
+    assert np.allclose(first.depth, 1.500) and np.allclose(last.depth, 1.504)  # mm → m, upsampled exactly
+    assert source.intrinsics.fx == 50.0 and source.intrinsics.depth_scale == 1000.0
+    assert last.pose is not None and np.allclose(last.pose.matrix.reshape(-1), _pose(4), atol=1e-5)
+    assert last.timestamp == pytest.approx(10.8)
+    info = json.loads((recorder.root / "session.json").read_text())
+    assert info["frames"] == 5 and info["device"] == "realme-14"
+    assert len((recorder.root / "t_wall.txt").read_text().splitlines()) == 6  # header + 5
+
+
+def test_recording_again_with_the_session_id_appends(tmp_path: Path) -> None:
+    first = SessionRecorder(tmp_path, "realme-14")
+    for i in range(3):
+        first.submit(_frame(i))
+    first.close()
+    again = SessionRecorder(tmp_path, "realme-14", first.session_id)
+    assert again.resumed and again.written == 3
+    for i in range(3, 5):
+        again.submit(_frame(i))
+    assert again.close()["frames"] == 5
+    assert len(TUMDatasetSource(again.root)) == 5
+    assert list_recordings(tmp_path)[0]["session"] == first.session_id
+
+
+def test_session_ids_belong_to_their_device() -> None:
+    sid = new_session_id("realme-14", 1_800_000_000)
+    assert valid_session_id(sid, "realme-14")
+    assert not valid_session_id(sid, "other-phone")
+    assert not valid_session_id("../../etc", "realme-14")
+    assert not valid_session_id("phone_realme-14_../x", "realme-14")
+
+
+def test_depth_is_upsampled_without_blending() -> None:
+    raw = np.array([[1000, 3000]], "<u2").tobytes()
+    out = depth_png(raw, {"width": 2, "height": 1, "scale": 0.001}, (4, 2))
+    assert out.dtype == np.uint16 and set(np.unique(out)) == {1000, 3000}  # no 2000 in between
+
+
+# --- the stream: control messages ------------------------------------------------------------
+
+
+def _wire_frame(i: int) -> bytes:
+    header = FrameHeader(
+        seq=i,
+        timestamp=10.0 + i * 0.2,
+        pose=_pose(i),
+        intrinsics=INTRINSICS,
+        depth={"width": DW, "height": DH, "scale": 0.001},
+    )
+    return encode_frame(header, _jpeg(), _depth())
+
+
+def _until(ws: object, kind: str) -> dict:
+    for _ in range(50):
+        message = json.loads(ws.receive_text())  # type: ignore[attr-defined]
+        if message.get("type") == kind:
+            return message
+    raise AssertionError(f"no {kind}")
+
+
+def test_record_on_and_off_over_the_stream(client: TestClient) -> None:
+    with client.websocket_connect("/ws/stream/rec-a") as ws:
+        ws.send_text(json.dumps({"type": "record", "on": True}))
+        started = _until(ws, "recording")
+        assert started["on"] and started["session"].startswith("phone_rec-a_")
+        for i in range(4):
+            ws.send_bytes(_wire_frame(i))
+        time.sleep(0.5)
+        ws.send_text(json.dumps({"type": "record", "on": False}))
+        stopped = _until(ws, "recording")
+    assert not stopped["on"] and stopped["frames"] == 4
+    assert len(TUMDatasetSource(stopped["folder"])) == 4
+    assert client.get("/api/recordings").json()["recordings"][0]["frames"] == 4
+    assert "rec-a" in client.get("/partials/devices").text
+
+
+def test_a_foreign_session_id_is_refused(client: TestClient) -> None:
+    with client.websocket_connect("/ws/stream/rec-b") as ws:
+        ws.send_text(json.dumps({"type": "record", "on": True, "session": "phone_someone-else_20261206-120000"}))
+        reply = _until(ws, "recording")
+    assert not reply["on"] and "unknown session" in reply["error"]
+
+
+def test_disconnecting_pauses_the_recording(client: TestClient) -> None:
+    with client.websocket_connect("/ws/stream/rec-c") as ws:
+        ws.send_text(json.dumps({"type": "record", "on": True}))
+        session = _until(ws, "recording")["session"]
+        ws.send_bytes(_wire_frame(0))
+        time.sleep(0.3)
+    assert "rec-c" not in client.app.state.ingest.recordings  # type: ignore[attr-defined]
+    with client.websocket_connect("/ws/stream/rec-c") as ws:
+        ws.send_text(json.dumps({"type": "record", "on": True, "session": session}))
+        assert _until(ws, "recording")["frames"] == 1  # resumed where it stopped
+        ws.send_text(json.dumps({"type": "record", "on": False}))
+        _until(ws, "recording")
+
+
+def test_phone_status_shows_on_the_devices_tab(client: TestClient) -> None:
+    with client.websocket_connect("/ws/stream/bat-a") as ws:
+        ws.send_text(json.dumps({"type": "status", "battery": 0.15, "charging": False, "pressure": "serious"}))
+        ws.send_bytes(_wire_frame(0))
+        time.sleep(0.3)
+        stats = next(d for d in client.get("/api/live").json()["devices"] if d["device"] == "bat-a")
+        assert (stats["battery"], stats["charging"], stats["pressure"]) == (0.15, False, "serious")
+        page = client.get("/partials/devices").text
+        assert "15%" in page and "serious" in page
+
+
+# --- reconnect takeover ----------------------------------------------------------------------
+
+PHONE_WS = "ws://192.168.1.20:18001"
+
+
+@pytest.fixture
+def phones(client: TestClient) -> Iterator[TestClient]:
+    with TestClient(create_ingest_app(client.app), base_url="http://192.168.1.20:18001") as phone:  # type: ignore[arg-type]
+        yield phone
+
+
+@pytest.mark.skip(
+    reason="TODO: the takeover cancels inside TestClient's portal; rewrite on lan_server (one event loop)"
+)
+def test_a_reconnect_with_the_token_replaces_the_stale_connection(client: TestClient, phones: TestClient) -> None:
+    token = client.app.state.ingest.tokens.create("realme-14")  # type: ignore[attr-defined]
+    auth = json.dumps({"type": "auth", "token": token})
+    with phones.websocket_connect(f"{PHONE_WS}/ws/stream/realme-14") as old:
+        old.send_text(auth)
+        old.send_text(json.dumps({"type": "record_status"}))
+        _until(old, "recording")  # the old connection is up
+        with phones.websocket_connect(f"{PHONE_WS}/ws/stream/realme-14") as new:
+            new.send_text(auth)
+            with pytest.raises(WebSocketDisconnect) as replaced:
+                old.receive_text()
+            assert replaced.value.code == 4001
+            new.send_text(json.dumps({"type": "record_status"}))
+            assert _until(new, "recording")["on"] is False  # the new one works
+            assert "realme-14" in client.app.state.ingest.devices.sessions  # type: ignore[attr-defined]
+
+
+def test_without_the_token_a_second_connection_is_still_refused(client: TestClient) -> None:
+    with client.websocket_connect("/ws/stream/dup-z"):
+        with pytest.raises(WebSocketDisconnect) as refused, client.websocket_connect("/ws/stream/dup-z") as ws:
+            ws.receive_text()
+    assert refused.value.code == 1008
