@@ -8,6 +8,7 @@ package "basir.api.ask" {
     speech: SpeechClient
     locator: Locator
     settings: Settings
+    monitor: AskMonitor
     +from_settings(settings, locator=None)
     +session(send, mode, speak=True): AskSession
   }
@@ -20,6 +21,10 @@ package "basir.api.ask" {
     POST /api/ask
     WS /ws/ask
     WS /ws/ask/{device_id} (phone_router, token first)
+    GET /conversations, /api/ask/conversations[/{cid}]
+    GET .../question.wav, .../answer/{n}.wav
+    GET /api/ask/services
+    WS /ws/ask/monitor
   }
 }
 
@@ -83,6 +88,36 @@ package "basir.ask" {
   class Sighting {
     seen_seconds_ago, device, keyframe_id, score, directions
   }
+  class AskMonitor {
+    conversations: deque (last 50)
+    log: deque (Ask server log)
+    +open(client, mode, peer): Conversation
+    +get(cid)
+    +snapshot()
+    +subscribe() / unsubscribe()
+    +publish(event)
+    +trim_audio()  (newest 20 turns keep audio)
+  }
+  class Conversation {
+    client, mode, peer, speech, lang, muted
+    turns: deque[Turn] (last 30)
+    log: deque
+    +audio_in(pcm)
+    +released()
+    +record(kind, **data)
+    +close()
+    +detail()
+  }
+  class Turn {
+    question, lang, source, status, error
+    stt_s, first_token_s, first_audio_s, total_s
+    llm_rounds, tools, answer
+    question_pcm
+  }
+  class Spoken {
+    text, voice, sample_rate
+    first_chunk_s, tts_s, pcm
+  }
   class SentenceBuffer {
     min_chars = 24
     +feed(delta): list[str]
@@ -117,6 +152,11 @@ SpeechClient ..> SpeechUnavailable
 NoMemoryYet ..|> Locator
 Locator ..> FindResult
 FindResult *-- Sighting
+AskServices --> AskMonitor
+AskMonitor *-- Conversation
+Conversation *-- Turn
+Turn *-- Spoken
+AskSession ..> Conversation : trace = record
 
 note bottom of NoMemoryYet
   Phase 1 swaps in the pgvector locator

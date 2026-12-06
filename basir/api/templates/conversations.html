@@ -1,0 +1,255 @@
+{% extends "base.html" %}
+{% block actions %}
+<div class="spacer"></div>
+<label class="muted"><input type="checkbox" id="follow" checked> Follow the newest conversation</label>
+<span class="muted" id="mon-status">Connecting…</span>
+{% endblock %}
+{% block content %}
+<div class="mon">
+  <aside class="card mon-list">
+    <h3>Conversations</h3>
+    <p class="muted small">Phones (hold to ask), the Ask tab and the API. The last 50 are kept in memory; audio on the newest 20 turns.</p>
+    <div id="convs"><p class="muted">None yet. Ask something on the phone or in the Ask tab.</p></div>
+  </aside>
+
+  <section class="mon-main">
+    <div class="card" id="head"><span class="muted">Pick a conversation.</span></div>
+    <div class="card partial" id="partial" dir="auto" hidden></div>
+    <div id="turns"></div>
+    <details class="card" id="clog-box"><summary>Connection log</summary><div id="clog" class="logs"></div></details>
+  </section>
+
+  <aside class="mon-side">
+    <div class="card">
+      <h3>Services <button class="btn small" id="svc-refresh" type="button">Refresh</button></h3>
+      <div id="services" class="muted">Loading…</div>
+    </div>
+    <div class="card">
+      <h3>Server log (Ask)</h3>
+      <div id="slog" class="logs"></div>
+    </div>
+  </aside>
+</div>
+
+<style>
+  .mon { display: grid; grid-template-columns: 260px minmax(0, 1fr) 300px; gap: 12px; align-items: start; }
+  @media (max-width: 1200px) { .mon { grid-template-columns: 220px minmax(0, 1fr); } .mon-side { grid-column: 1 / -1; } }
+  .mon h3 { margin: 0 0 8px; font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
+  .small { font-size: 12px; }
+  .mon-list { max-height: 80vh; overflow-y: auto; }
+  .conv { padding: 8px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }
+  .conv:hover { background: var(--surface-2, rgba(127,127,127,.1)); }
+  .conv.sel { border-color: var(--accent, #2563eb); }
+  .conv .q { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #888; }
+  .dot.on { background: #16a34a; }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 6px; margin-left: 4px; background: var(--surface-2, rgba(127,127,127,.15)); }
+  .badge.done { background: #16a34a33; } .badge.running { background: #2563eb33; }
+  .badge.error { background: #dc262644; } .badge.interrupted { background: #d9770644; }
+  .turn { margin-bottom: 12px; }
+  .turn .question { font-size: 17px; margin: 6px 0; }
+  .turn .answer { white-space: pre-wrap; margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.08)); }
+  .timings { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; }
+  .timings b { font-variant-numeric: tabular-nums; }
+  .tool, .spoken { font-size: 13px; margin: 4px 0; }
+  .spoken audio, .turn audio { height: 28px; vertical-align: middle; max-width: 100%; }
+  pre.json { font-size: 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 4px 0; }
+  .err { color: #dc2626; }
+  .logs { font-size: 12px; max-height: 40vh; overflow-y: auto; font-family: ui-monospace, monospace; }
+  .logs .warning { color: #d97706; } .logs .error { color: #dc2626; }
+  .partial { font-style: italic; }
+</style>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const conversations = new Map(); // id -> summary
+  let selected = null; // conversation id
+
+  // Build DOM without HTML strings: el("div", {class: "x"}, "text", child, ...)
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === "class") node.className = v;
+      else if (k === "on") for (const [ev, fn] of Object.entries(v)) node.addEventListener(ev, fn);
+      else node.setAttribute(k, v === true ? "" : v);
+    }
+    for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) node.append(c instanceof Node ? c : String(c));
+    return node;
+  }
+  const time = (t) => (t ? new Date(t * 1000).toLocaleTimeString() : "");
+  const secs = (s) => (s === null || s === undefined ? "–" : `${s.toFixed(2)} s`);
+  const json = (v) => { try { return JSON.stringify(typeof v === "string" ? JSON.parse(v) : v, null, 2); } catch (e) { return String(v); } };
+  const base = (cid) => `/api/ask/conversations/${cid}`;
+
+  // --- the list ---------------------------------------------------------------------------
+  function renderList() {
+    const box = $("convs");
+    if (!conversations.size) return;
+    box.replaceChildren(...[...conversations.values()].sort((a, b) => b.id - a.id).map((c) =>
+      el("div", { class: `conv${c.id === selected ? " sel" : ""}`, on: { click: () => select(c.id) } },
+        el("div", {}, el("span", { class: `dot${c.open ? " on" : ""}` }), el("b", {}, c.client),
+          el("span", { class: "badge" }, c.mode), c.speech ? el("span", { class: "badge" }, "voice") : null),
+        el("div", { class: "muted small" }, `${time(c.opened_at)} · ${c.turns} turn${c.turns === 1 ? "" : "s"}`,
+          c.last_status ? el("span", { class: `badge ${c.last_status}` }, c.last_status) : null),
+        c.last_question ? el("div", { class: "q", dir: "auto" }, c.last_question) : null)));
+  }
+
+  // --- one conversation --------------------------------------------------------------------
+  function renderHead(c) {
+    $("head").replaceChildren(
+      el("div", {}, el("span", { class: `dot${c.open ? " on" : ""}` }), el("b", {}, c.client),
+        el("span", { class: "badge" }, c.mode), el("span", { class: "badge" }, c.open ? "connected" : "closed"),
+        el("span", { class: "badge" }, c.speech ? "speech on" : "speech off"),
+        el("span", { class: "badge" }, `language ${c.lang || "auto"}`), c.muted ? el("span", { class: "badge" }, "muted") : null),
+      el("div", { class: "muted small" }, `#${c.id} · from ${c.peer || "?"} · opened ${time(c.opened_at)}`,
+        c.closed_at ? ` · closed ${time(c.closed_at)}` : "", ` · microphone ${secs(c.audio_in_s)}`));
+  }
+
+  function renderTurn(cid, t) {
+    const id = `turn-${t.id}`;
+    const tools = t.tools.map((x) => {
+      let result = x.result || {};
+      return el("div", { class: "tool" },
+        el("b", {}, `${x.name}(`), el("code", { dir: "auto" }, x.arguments), el("b", {}, ")"), " → ",
+        el("span", { class: `badge ${result.status === "error" ? "error" : ""}` }, result.status || "?"),
+        el("details", {}, el("summary", { class: "muted small" }, "result"), el("pre", { class: "json", dir: "auto" }, json(result))));
+    });
+    const spoken = t.spoken.map((s, n) => el("div", { class: "spoken" },
+      el("span", { dir: "auto" }, s.text), " ",
+      el("span", { class: "muted small" }, `${s.voice} · ${s.sample_rate} Hz · audio ${secs(s.audio_s)} · first audio after ${secs(s.first_chunk_s)}, all of it after ${secs(s.tts_s)}`), " ",
+      s.has_audio ? el("audio", { controls: true, preload: "none", src: `${base(cid)}/turns/${t.id}/answer/${n}.wav` }) : null));
+    const rounds = t.llm_rounds.map((r) => el("details", {},
+      el("summary", { class: "small" }, `round ${r.round}: ${r.messages.length} messages, tools offered: ${r.tools.length ? r.tools.join(", ") : "none"}`),
+      el("pre", { class: "json", dir: "auto" }, json(r.messages))));
+    const node = el("div", { class: "card turn", id },
+      el("div", { class: "small" }, el("b", {}, `Turn ${t.id}`), el("span", { class: "badge" }, t.source),
+        el("span", { class: "badge" }, t.lang), el("span", { class: `badge ${t.status}` }, t.status),
+        el("span", { class: "muted" }, ` ${time(t.started_at)}`)),
+      el("div", { class: "question", dir: "auto" }, t.question),
+      t.question_audio_s ? el("div", { class: "small muted" }, `What the microphone sent (${secs(t.question_audio_s)}): `,
+        el("audio", { controls: true, preload: "none", src: `${base(cid)}/turns/${t.id}/question.wav` })) : null,
+      el("div", { class: "timings muted" },
+        el("span", {}, "speech to text ", el("b", {}, secs(t.stt_s))),
+        el("span", {}, "first token ", el("b", {}, secs(t.first_token_s))),
+        el("span", {}, "first audio ", el("b", {}, secs(t.first_audio_s))),
+        el("span", {}, "total ", el("b", {}, secs(t.total_s)))),
+      tools,
+      el("div", { class: "answer", id: `ans-${t.id}`, dir: "auto" }, t.answer || (t.status === "running" ? "…" : "")),
+      t.error ? el("div", { class: "err" }, t.error) : null,
+      spoken.length ? el("details", { open: true }, el("summary", { class: "small" }, `Spoken (${spoken.length} sentences)`), spoken) : null,
+      rounds.length ? el("details", {}, el("summary", { class: "small" }, `LLM requests (${rounds.length})`), rounds) : null);
+    const old = document.getElementById(id);
+    if (old) old.replaceWith(node);
+    else $("turns").prepend(node);
+  }
+
+  function logLine(box, e) {
+    const line = el("div", { class: e.level || "" }, `${time(e.at)} `, e.logger ? `${e.logger}: ` : `${e.kind}: `, e.message);
+    box.prepend(line);
+    while (box.childElementCount > 300) box.lastChild.remove();
+  }
+
+  async function select(cid) {
+    selected = cid;
+    renderList();
+    $("partial").hidden = true;
+    const r = await fetch(base(cid));
+    if (!r.ok) { $("head").textContent = "That conversation is no longer kept."; return; }
+    const c = await r.json();
+    if (selected !== cid) return;
+    renderHead(c);
+    $("turns").replaceChildren();
+    for (const t of c.turn_list) renderTurn(cid, t);
+    $("clog").replaceChildren();
+    for (const e of c.log) logLine($("clog"), e);
+  }
+
+  // --- live events ---------------------------------------------------------------------------
+  function onEvent(e) {
+    switch (e.type) {
+      case "snapshot":
+        conversations.clear();
+        for (const c of e.conversations) conversations.set(c.id, c);
+        $("slog").replaceChildren();
+        for (const l of e.log) logLine($("slog"), l);
+        renderList();
+        if (e.conversations.length && selected === null) select(e.conversations[0].id);
+        else if (selected !== null) select(selected);
+        break;
+      case "conversation": {
+        const isNew = !conversations.has(e.conversation.id);
+        conversations.set(e.conversation.id, e.conversation);
+        renderList();
+        if (isNew && $("follow").checked) select(e.conversation.id);
+        else if (e.conversation.id === selected) renderHead(e.conversation);
+        break;
+      }
+      case "turn":
+        if (e.cid === selected) { renderTurn(e.cid, e.turn); $("partial").hidden = true; }
+        break;
+      case "delta":
+        if (e.cid === selected) {
+          const box = document.getElementById(`ans-${e.tid}`);
+          if (box) { if (box.textContent === "…") box.textContent = ""; box.textContent += e.text; }
+        }
+        break;
+      case "partial":
+        if (e.cid === selected) { $("partial").hidden = false; $("partial").textContent = `Hearing: ${e.text}`; }
+        break;
+      case "log":
+        if (e.cid === selected) logLine($("clog"), e.entry);
+        break;
+      case "server_log":
+        logLine($("slog"), e.entry);
+        break;
+      case "overflow":
+        $("mon-status").textContent = "Fell behind; reconnecting…";
+        break;
+    }
+  }
+
+  function connect() {
+    const ws = new WebSocket(`${scheme}://${location.host}/ws/ask/monitor`);
+    ws.onopen = () => { $("mon-status").textContent = "Live"; };
+    ws.onmessage = (m) => onEvent(JSON.parse(m.data));
+    ws.onclose = () => { $("mon-status").textContent = "Disconnected; retrying…"; setTimeout(connect, 2000); };
+  }
+
+  // --- services ------------------------------------------------------------------------------
+  function kv(label, value, bad) {
+    return el("div", { class: "small" }, el("span", { class: "muted" }, `${label}: `), el("span", { class: bad ? "err" : "" }, value));
+  }
+  async function services() {
+    try {
+      const s = await (await fetch("/api/ask/services")).json();
+      const llm = s.llm, sp = s.speech;
+      const llmOk = llm.health && llm.health.status === "ok";
+      const slots = Array.isArray(llm.slots) ? `${llm.slots.filter((x) => x.busy).length} busy of ${llm.slots.length}` : (llm.slots && llm.slots.error) || "–";
+      const h = sp.health || {};
+      $("services").replaceChildren(
+        el("b", {}, "LLM "), el("span", { class: "muted small" }, llm.url),
+        kv("status", llmOk ? "ok" : (llm.health.error || llm.health.status || "down"), !llmOk),
+        kv("model", (llm.props && (llm.props.model_alias || llm.props.model_path)) || llm.model),
+        kv("context", llm.props && llm.props.n_ctx ? `${llm.props.n_ctx} tokens per slot` : "–"),
+        kv("slots", slots),
+        el("hr"),
+        el("b", {}, "Speech "), el("span", { class: "muted small" }, sp.url),
+        kv("status", h.status || h.error || "down", h.status !== "ready"),
+        kv("speech to text", h.stt ? `${h.stt.model} on ${h.stt.device} (${(h.stt.models || []).join(", ")})` : "–"),
+        kv("voices", h.tts && h.tts.loaded ? `${h.tts.loaded.length} loaded` : "–"));
+    } catch (err) {
+      $("services").textContent = `Could not read the services: ${err.message}`;
+    }
+  }
+  $("svc-refresh").addEventListener("click", services);
+
+  connect();
+  services();
+  setInterval(services, 10000);
+})();
+</script>
+{% endblock %}

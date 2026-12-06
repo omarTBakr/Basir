@@ -15,6 +15,10 @@ What the client receives, in order, for one turn (JSON objects; audio as binary 
 and, between turns, the transcript's `speech_start` / `partial` / `discarded` / `error` events.
 Talking (`speech_start`) or an `interrupt` message while a turn runs cancels it and sends
 `{"type": "interrupted"}`; the client drops the audio it holds.
+
+`trace(kind, **data)`, when given, receives everything the Console's Conversations monitor
+shows (`basir.ask.monitor.Conversation.record`): the turn, each LLM request's messages, tool
+arguments and results, timings, each spoken sentence and its audio.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
+from dataclasses import asdict
 import logging
 import time
 from typing import Any, Protocol
@@ -38,6 +43,12 @@ from utilities.tracing import observe
 logger = logging.getLogger("basir.ask")
 
 Send = Callable[[dict[str, Any] | bytes], Awaitable[None]]
+Trace = Callable[..., None]
+
+
+def _no_trace(kind: str, **data: Any) -> None:
+    pass
+
 
 MAX_TOOL_ROUNDS = 2  # find_object, then the answer; a model that keeps calling tools is cut off
 HISTORY_TURNS = 4  # earlier question/answer pairs kept, so "and my keys?" makes sense
@@ -66,6 +77,7 @@ class AskSession:
         voices: dict[str, str] | None = None,
         default_lang: str = "en",
         mode: str = "voice",
+        trace: Trace | None = None,
     ) -> None:
         self.llm = llm
         self.locator = locator
@@ -77,6 +89,7 @@ class AskSession:
         self.mode = mode  # "voice" or "text", for metrics
         self.muted = speaker is None
         self.history: list[dict[str, Any]] = []
+        self.trace: Trace = trace or _no_trace
         self._turn: asyncio.Task[None] | None = None
 
     # --- settings from the client ----------------------------------------------------------
@@ -87,6 +100,7 @@ class AskSession:
             self.lang = message["lang"] if message["lang"] in LANGS else None
         if "muted" in message:
             self.muted = bool(message["muted"]) or self.speaker is None
+        self.trace("config", lang=self.lang, muted=self.muted)
 
     # --- turns -----------------------------------------------------------------------------
 
@@ -102,13 +116,18 @@ class AskSession:
         with suppress(asyncio.CancelledError):
             await self._turn
         self._turn = None
+        self.trace("interrupted")
         await self.send({"type": "interrupted"})
 
-    async def ask(self, text: str, lang_hint: str | None = None, started: float | None = None) -> None:
-        """Start a turn for *text*; a turn already running is interrupted first."""
+    async def ask(
+        self, text: str, lang_hint: str | None = None, started: float | None = None, source: str = "typed"
+    ) -> None:
+        """Start a turn for *text* (`source` "voice" or "typed"); a turn already running is interrupted first."""
         await self.interrupt()
         lang = pick_lang(text, self.lang or lang_hint, self.default_lang)
-        self._turn = asyncio.create_task(self._run_turn(text, lang, started or time.perf_counter()))
+        started = started or time.perf_counter()
+        self.trace("turn_start", text=text, lang=lang, source=source, t0=started)
+        self._turn = asyncio.create_task(self._run_turn(text, lang, started))
 
     async def wait(self) -> None:
         if self._turn is not None:
@@ -133,15 +152,18 @@ class AskSession:
             sentences.put_nowait(None)
             await self.send({"type": "done", "text": answer, "lang": lang})
             await speaker
+            self.trace("turn_end", answer=answer)
             await self.send({"type": "turn_end"})
             self._remember(text, answer)
         except asyncio.CancelledError:
             raise
         except LLMError as e:
             logger.warning("Ask turn failed: %s", e)
+            self.trace("turn_error", detail=f"llm: {e}")
             await self.send({"type": "error", "detail": "The language model is not answering. Is the llm service up?"})
         except Exception:  # one failed turn must not end the conversation
             logger.exception("Ask turn failed")
+            self.trace("turn_error", detail="internal error (see the server log)")
             await self.send({"type": "error", "detail": "Internal server error"})
         finally:
             if not speaker.done():
@@ -162,12 +184,20 @@ class AskSession:
         for round_ in range(MAX_TOOL_ROUNDS + 1):
             calls: list[ToolCall] = []
             tools = TOOLS if round_ < MAX_TOOL_ROUNDS else None
+            self.trace(
+                "llm_request",
+                round=round_,
+                tools=[str(t["function"]["name"]) for t in tools or []],  # type: ignore[index]
+                messages=[dict(m) for m in messages],
+            )
             async for event in self.llm.stream(messages, tools):
                 if isinstance(event, TextDelta):
                     if first_token:
                         ASK_FIRST_TOKEN.observe(time.perf_counter() - started)
+                        self.trace("first_token")
                         first_token = False
                     answer += event.text
+                    self.trace("delta", text=event.text)
                     await self.send({"type": "delta", "text": event.text})
                     for sentence in buffer.feed(event.text):
                         sentences.put_nowait(sentence)
@@ -190,6 +220,7 @@ class AskSession:
             for call in calls:
                 result = await run_tool(call.name, call.arguments, self.locator)
                 ASK_TOOL_CALLS.labels(call.name, result.status).inc()
+                self.trace("tool", name=call.name, arguments=call.arguments, result=asdict(result))
                 await self.send({"type": "tool", "name": call.name, "phrase": result.phrase, "status": result.status})
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result.to_json()})
         if rest := buffer.flush():
@@ -206,8 +237,9 @@ class AskSession:
             # The voice follows each sentence's script: tiny-voca (Arabic) cannot say Latin script.
             spoken = script_lang(sentence)
             try:
+                asked = time.perf_counter()
                 async with self.speaker.speak(sentence, voice=self.voices.get(spoken), lang=spoken) as audio:
-                    await self._send_audio(audio, sentence)
+                    await self._send_audio(audio, sentence, asked)
                 if first:
                     ASK_FIRST_AUDIO.observe(time.perf_counter() - started)
                     first = False
@@ -215,14 +247,17 @@ class AskSession:
                 raise
             except SpeechUnavailable as e:  # the service went away: one line, not a traceback
                 logger.warning("%s", e)
+                self.trace("speech_error", detail=str(e))
                 failed = True
                 await self.send({"type": "speech_error", "detail": "The answer could not be spoken."})
             except Exception:  # the text still arrives; only the voice is lost
                 logger.exception("Speaking a sentence failed")
+                self.trace("speech_error", detail="speaking a sentence failed (see the server log)")
                 failed = True
                 await self.send({"type": "speech_error", "detail": "The answer could not be spoken."})
 
-    async def _send_audio(self, audio: SpokenAudio, sentence: str) -> None:
+    async def _send_audio(self, audio: SpokenAudio, sentence: str, asked: float | None = None) -> None:
+        self.trace("sentence", text=sentence, voice=audio.voice, sample_rate=audio.sample_rate, asked=asked)
         await self.send({"type": "audio", "sample_rate": audio.sample_rate, "text": sentence})
         odd = b""
         async for chunk in audio.chunks:
@@ -231,7 +266,9 @@ class AskSession:
             cut = len(chunk) - len(chunk) % 2
             odd = chunk[cut:]
             if cut:
+                self.trace("audio_out", pcm=chunk[:cut])
                 await self.send(chunk[:cut])
+        self.trace("sentence_done")
 
     def _remember(self, question: str, answer: str) -> None:
         if not answer:
@@ -246,13 +283,16 @@ class AskSession:
         async for event in transcript.events():
             kind = event.get("type")
             if kind == "speech_start":
+                self.trace("speech_start")
                 await self.send(event)
                 await self.interrupt()  # barge-in: talking over the answer stops it
             elif kind == "partial":
+                self.trace("partial", text=event.get("text", ""))
                 await self.send({"type": "partial", "text": event.get("text", ""), "lang": event.get("lang")})
             elif kind == "final":
                 text = (event.get("text") or "").strip()
                 if text:
-                    await self.ask(text, event.get("lang"))
+                    await self.ask(text, event.get("lang"), source="voice")
             elif kind in ("discarded", "error"):
+                self.trace("discarded" if kind == "discarded" else "transcript_error", **event)
                 await self.send(event)

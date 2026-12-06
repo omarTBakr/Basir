@@ -89,7 +89,8 @@ Basir/
 │   │   ├── tools.py                # find_object schema, Locator protocol, NoMemoryYet (until Phase 1)
 │   │   ├── language.py             # Arabic / English detection, the answer-language line
 │   │   ├── prompts.py              # system prompts per language
-│   │   └── sentences.py            # SentenceBuffer: speak each sentence as soon as it is written
+│   │   ├── sentences.py            # SentenceBuffer: speak each sentence as soon as it is written
+│   │   └── monitor.py              # AskMonitor: every conversation's turns, audio, LLM calls, timings (Conversations tab)
 │   └── api/                        # the Console: phone ingest, GPU worker, live view and map, metrics, web UI
 │       ├── app.py                  # app factory; lifespan starts the GPU worker, batcher and live maps
 │       ├── ask.py                  # /ask, /api/ask, /ws/ask (Console) and /ws/ask/{device_id} (phone, token)

@@ -118,6 +118,36 @@ Console, `OriginGuard` refuses pages from other sites.
 `POST /api/ask {text, lang?}` answers a typed question as JSON
 (`{"answer", "lang", "tools"}`), with no audio.
 
+## Watching and debugging: the Conversations tab
+
+The phone is only a microphone and a speaker. Whisper, Gemma and the voices all run on the
+laptop, behind the Console. **Observe → Conversations** (`/conversations`) shows every
+conversation live, from phones, the Ask tab and `POST /api/ask`:
+
+- **Conversations list:** client (device id, `console` or `api`), connected or closed, voice on
+  or off, number of turns, last question.
+- **Each turn:**
+  - The question, its language and source (voice or typed), and **what the microphone sent**,
+    as a WAV you can play. Use it to see whether a wrong transcript was Whisper's fault or the
+    microphone's.
+  - **Timings:** speech to text (button released to transcript), first token, first audio, total.
+  - Each `find_object` call: the raw arguments Gemma wrote and the full result.
+  - The **exact messages sent to Gemma** in each round, including the system prompt, history,
+    language line and tool results, and which tools were offered.
+  - The answer as it is written, then each spoken sentence with its voice, the time to its first
+    audio and its audio as a WAV.
+  - The status (done, interrupted or error) and the error.
+- **Connection log:** speech start, discarded utterances, released, interrupted, closed.
+- **Services:**
+  - llama.cpp: model, context per slot, busy slots.
+  - Speech service: Whisper model and device, voices loaded.
+- **Server log:** the Ask code's log lines (`basir.ask`, `basir.api.ask`).
+
+It is in memory only: the last 50 conversations, 30 turns each, and audio on the newest 20 turns.
+Restarting the Console clears it. The same data is in JSON at `GET /api/ask/conversations` and
+`GET /api/ask/conversations/{id}`, and live on `WS /ws/ask/monitor`. All of these are on the
+Console only (loopback, Origin-checked), never on the phone listener.
+
 ## Metrics and traces
 
 The Prometheus metrics:
@@ -146,6 +176,9 @@ llama.cpp container in its own stack (`ggml-org/gemma-4-E4B-it-GGUF`, Q4_0, imag
 
 - `tests/test_ask.py`: language, sentences, the tool, the LLM client against a fake server
   (streamed text and a streamed tool call), the session's turn, barge-in, history and failures.
+- `tests/test_ask_monitor.py`: what a turn records (tool arguments and results, LLM rounds,
+  sentences, audio, timings), errors and interruptions, audio trimming, the monitor routes and
+  socket, and that none of it is on the phone listener.
 - `tests/test_ask_api.py`: the tab, `/api/ask` in both languages, both sockets, the token and
   Origin checks.
 - `tests/test_ask_live.py` (`-m network`): Gemma calls the tool and answers in the question's

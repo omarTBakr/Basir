@@ -5,6 +5,14 @@
     WS   /ws/ask                    voice and typed questions from the Console page
     WS   /ws/ask/{device_id}        the same from a paired phone, on the phone listener (token first)
 
+The Conversations monitor (Console only, loopback):
+
+    GET  /conversations                                  the tab
+    GET  /api/ask/conversations[/{cid}]                  every recent conversation / one with its turns
+    GET  /api/ask/conversations/{cid}/turns/{tid}/question.wav, .../answer/{n}.wav
+    GET  /api/ask/services                               the llm and speech services' own status
+    WS   /ws/ask/monitor                                 a snapshot, then every change live
+
 Both WebSockets speak one protocol. Client → server: binary 16 kHz mono 16-bit PCM from the
 microphone, and JSON `{"type": "ask", "text"}`, `{"type": "end"}` (released the talk button:
 decode now), `{"type": "interrupt"}`, `{"type": "config", "lang", "muted"}`. Server → client:
@@ -18,13 +26,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
+import httpx
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
@@ -33,6 +42,7 @@ from basir.api.middleware import get_request_id
 from basir.api.protocol import valid_device_id
 from basir.api.ui import templates
 from basir.ask import AskSession, LLMClient, Locator, NoMemoryYet, SpeechClient, SpeechUnavailable
+from basir.ask.monitor import AskMonitor, Conversation, attach_log_handler, wav_bytes
 from basir.ask.speech import Transcript
 from utilities.config import Settings
 
@@ -53,6 +63,10 @@ class AskServices:
     speech: SpeechClient
     locator: Locator
     settings: Settings
+    monitor: AskMonitor = field(default_factory=AskMonitor)
+
+    def __post_init__(self) -> None:
+        attach_log_handler(self.monitor)  # the newest Console's monitor gets the Ask log lines
 
     @classmethod
     def from_settings(cls, settings: Settings, locator: Locator | None = None) -> AskServices:
@@ -63,7 +77,7 @@ class AskServices:
             settings=settings,
         )
 
-    def session(self, send: Any, mode: str, speak: bool = True) -> AskSession:
+    def session(self, send: Any, mode: str, speak: bool = True, conversation: Conversation | None = None) -> AskSession:
         s = self.settings
         return AskSession(
             self.llm,
@@ -74,6 +88,7 @@ class AskServices:
             voices={"ar": s.voice_ar, "en": s.voice_en},
             default_lang=s.ask_default_lang,
             mode=mode,
+            trace=conversation.record if conversation else None,
         )
 
 
@@ -104,15 +119,21 @@ async def ask_text(request: Request, question: Question) -> dict[str, Any]:
         if isinstance(event, dict):
             events.append(event)
 
-    session = _services(request.app).session(collect, mode="text", speak=False)
-    if question.lang in ("ar", "en"):
-        session.configure({"lang": question.lang})
-    await session.ask(question.text.strip())
+    services = _services(request.app)
+    conversation = services.monitor.open("api", "text", request.client.host if request.client else None)
+    session = services.session(collect, mode="text", speak=False, conversation=conversation)
     try:
-        await asyncio.wait_for(session.wait(), TEXT_TURN_TIMEOUT_S)
-    except TimeoutError as e:
-        await session.close()
-        raise HTTPException(504, "the language model took too long") from e
+        if question.lang in ("ar", "en"):
+            session.configure({"lang": question.lang})
+        await session.ask(question.text.strip())
+        try:
+            await asyncio.wait_for(session.wait(), TEXT_TURN_TIMEOUT_S)
+        except TimeoutError as e:
+            await session.close()
+            conversation.record("turn_error", detail="timed out")
+            raise HTTPException(504, "the language model took too long") from e
+    finally:
+        conversation.close()
     if error := next((e for e in events if e["type"] == "error"), None):
         raise HTTPException(503, error["detail"])
     done = next((e for e in events if e["type"] == "done"), {"text": "", "lang": None})
@@ -124,7 +145,7 @@ async def ask_text(request: Request, question: Question) -> dict[str, Any]:
 async def ask_console(websocket: WebSocket) -> None:
     """The Console's Ask tab (loopback; `OriginGuard` refuses other sites' pages)."""
     await websocket.accept()
-    await _converse(websocket, mode="console")
+    await _converse(websocket, mode="console", client="console")
 
 
 @phone_router.websocket("/ws/ask/{device_id}")
@@ -142,11 +163,12 @@ async def ask_phone(websocket: WebSocket, device_id: str) -> None:
     if websocket.client_state is WebSocketState.CONNECTING:
         await websocket.accept()
     logger.info("Phone %s opened Ask (request %s)", device_id, get_request_id())
-    await _converse(websocket, mode="phone")
+    await _converse(websocket, mode="phone", client=device_id)
 
 
-async def _converse(websocket: WebSocket, mode: str) -> None:
+async def _converse(websocket: WebSocket, mode: str, client: str) -> None:
     services = _services(websocket.app)
+    conversation = services.monitor.open(client, mode, websocket.client.host if websocket.client else None)
     send_lock = asyncio.Lock()
 
     async def send(event: dict[str, Any] | bytes) -> None:
@@ -156,7 +178,16 @@ async def _converse(websocket: WebSocket, mode: str) -> None:
             else:
                 await websocket.send_text(json.dumps(event, ensure_ascii=False))
 
-    session = services.session(send, mode=mode)
+    session = services.session(send, mode=mode, conversation=conversation)
+    try:
+        await _run_conversation(websocket, services, session, conversation, send)
+    finally:
+        conversation.close()
+
+
+async def _run_conversation(
+    websocket: WebSocket, services: AskServices, session: AskSession, conversation: Conversation, send: Any
+) -> None:
     async with AsyncExitStack() as stack:
         transcript: Transcript | None = None
         listener: asyncio.Task[None] | None = None
@@ -167,9 +198,11 @@ async def _converse(websocket: WebSocket, mode: str) -> None:
             logger.info("Ask without voice: %s", e)
             session.speaker = None  # no transcripts means no voice either: answers come as text only
             session.muted = True
+        conversation.speech = transcript is not None
+        conversation.muted = session.muted
         with suppress(WebSocketDisconnect, RuntimeError):
             await send({"type": "ready", "speech": transcript is not None})
-            await _receive(websocket, session, transcript)
+            await _receive(websocket, session, transcript, conversation)
         await session.close()
         if listener is not None:
             listener.cancel()
@@ -177,13 +210,16 @@ async def _converse(websocket: WebSocket, mode: str) -> None:
                 await listener
 
 
-async def _receive(websocket: WebSocket, session: AskSession, transcript: Transcript | None) -> None:
+async def _receive(
+    websocket: WebSocket, session: AskSession, transcript: Transcript | None, conversation: Conversation
+) -> None:
     while True:
         message = await websocket.receive()
         if message["type"] == "websocket.disconnect":
             return
         if (audio := message.get("bytes")) is not None:
             if transcript is not None:
+                conversation.audio_in(audio)
                 await transcript.send_audio(audio)
             continue
         try:
@@ -198,6 +234,7 @@ async def _receive(websocket: WebSocket, session: AskSession, transcript: Transc
             if text:
                 await session.ask(text)
         elif kind == "end" and transcript is not None:
+            conversation.released()
             await transcript.end()
         elif kind == "interrupt":
             await session.interrupt()
@@ -205,3 +242,113 @@ async def _receive(websocket: WebSocket, session: AskSession, transcript: Transc
             session.configure(body)
             if transcript is not None and "lang" in body:
                 await transcript.set_lang(session.lang)
+
+
+# --- the Conversations monitor (Console only) --------------------------------------------------
+
+
+@router.get("/conversations", include_in_schema=False)
+def conversations_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request, "conversations.html", {"page": "conversations", "title": "Conversations"}
+    )
+
+
+@router.get("/api/ask/conversations")
+def list_conversations(request: Request) -> dict[str, Any]:
+    return _services(request.app).monitor.snapshot()
+
+
+def _conversation(request: Request, cid: int) -> Conversation:
+    conversation = _services(request.app).monitor.get(cid)
+    if conversation is None:
+        raise HTTPException(404, "no such conversation (only the most recent are kept)")
+    return conversation
+
+
+@router.get("/api/ask/conversations/{cid}")
+def conversation_detail(request: Request, cid: int) -> dict[str, Any]:
+    return _conversation(request, cid).detail()
+
+
+@router.get("/api/ask/conversations/{cid}/turns/{tid}/question.wav", include_in_schema=False)
+def question_audio(request: Request, cid: int, tid: int) -> Response:
+    """What the microphone sent for this turn's question, as the speech service heard it."""
+    turn = _conversation(request, cid).turn(tid)
+    if turn is None or not turn.question_pcm:
+        raise HTTPException(404, "no audio for this turn")
+    return Response(wav_bytes(turn.question_pcm, 16000), media_type="audio/wav")
+
+
+@router.get("/api/ask/conversations/{cid}/turns/{tid}/answer/{n}.wav", include_in_schema=False)
+def answer_audio(request: Request, cid: int, tid: int, n: int) -> Response:
+    """The n-th spoken sentence of this turn's answer."""
+    turn = _conversation(request, cid).turn(tid)
+    if turn is None or not 0 <= n < len(turn.spoken) or not turn.spoken[n].pcm:
+        raise HTTPException(404, "no audio for this sentence")
+    spoken = turn.spoken[n]
+    return Response(wav_bytes(bytes(spoken.pcm), spoken.sample_rate), media_type="audio/wav")
+
+
+async def _get_json(client: httpx.AsyncClient, url: str) -> Any:
+    try:
+        response = await client.get(url)
+        response.raise_for_status()
+        return response.json()
+    except (httpx.HTTPError, ValueError) as e:
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
+@router.get("/api/ask/services")
+async def services_status(request: Request) -> dict[str, Any]:
+    """The llm and speech services' own view: model, context, busy slots; Whisper's device, voices."""
+    settings = _services(request.app).settings
+    llm, speech = settings.llm_url.rstrip("/"), settings.speech_url.rstrip("/")
+    async with httpx.AsyncClient(timeout=3.0) as client:
+        health, props, slots, speech_health = await asyncio.gather(
+            _get_json(client, f"{llm}/health"),
+            _get_json(client, f"{llm}/props"),
+            _get_json(client, f"{llm}/slots"),
+            _get_json(client, f"{speech}/health"),
+        )
+    if isinstance(props, dict) and "error" not in props:
+        props = {k: props.get(k) for k in ("model_alias", "model_path", "total_slots", "build_info")} | {
+            "n_ctx": (props.get("default_generation_settings") or {}).get("n_ctx")
+        }
+    if isinstance(slots, list):
+        slots = [{"id": s.get("id"), "busy": bool(s.get("is_processing")), "n_ctx": s.get("n_ctx")} for s in slots]
+    return {
+        "llm": {"url": llm, "model": settings.llm_model, "health": health, "props": props, "slots": slots},
+        "speech": {"url": speech, "health": speech_health},
+    }
+
+
+@router.websocket("/ws/ask/monitor")
+async def monitor_socket(websocket: WebSocket) -> None:
+    """Every conversation change, live: a snapshot first, then events (see basir.ask.monitor)."""
+    await websocket.accept()
+    monitor = _services(websocket.app).monitor
+    queue = monitor.subscribe()
+    try:
+        await websocket.send_text(json.dumps(monitor.snapshot(), ensure_ascii=False))
+        closed = asyncio.create_task(_until_closed(websocket))
+        while not closed.done():
+            getter = asyncio.create_task(queue.get())
+            done, _ = await asyncio.wait({getter, closed}, return_when=asyncio.FIRST_COMPLETED)
+            if getter not in done:
+                getter.cancel()
+                break
+            event = getter.result()
+            await websocket.send_text(json.dumps(event, ensure_ascii=False))
+            if event.get("type") == "overflow":
+                break
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        monitor.unsubscribe(queue)
+
+
+async def _until_closed(websocket: WebSocket) -> None:
+    with suppress(WebSocketDisconnect, RuntimeError):
+        while (await websocket.receive())["type"] != "websocket.disconnect":
+            pass

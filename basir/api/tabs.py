@@ -34,6 +34,13 @@ TABS = (
     Tab("map", "3D map", "△", "Operate", "The live map fused from keyframes, and saved runs"),
     Tab("devices", "Devices", "▦", "Operate", "Connected phones, pairing and tokens"),
     Tab("ask", "Ask", "?", "Operate", "Ask by voice or text, in Arabic or English"),
+    Tab(
+        "conversations",
+        "Conversations",
+        "≋",
+        "Observe",
+        "Every Ask conversation live: transcripts, LLM calls, tools, audio, timings",
+    ),
     Tab("dashboards", "Dashboards", "▤", "Observe", "Grafana: server, host, GPU, Postgres, Airflow"),
     Tab("experiments", "Experiments", "⚖", "Observe", "MLflow runs"),
     Tab("pipelines", "Pipelines", "⇄", "Observe", "Airflow DAG runs and their task states"),
