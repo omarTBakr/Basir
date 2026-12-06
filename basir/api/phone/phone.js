@@ -1,7 +1,9 @@
 // Basir phone page: pair with the laptop, then stream colour (+ depth and pose with WebXR AR) over the wire protocol v2.
 // While streaming: keep the screen on, reconnect after a Wi-Fi drop, lower the frame rate when the laptop
 // falls behind or the phone runs hot, report battery and CPU load, record the session on the laptop
-// (AR), and offer to resume AR after the page was in the background.
+// (colour only from the camera, colour + depth + pose in AR), and offer to resume AR after the page
+// was in the background. While streaming, the screen shows the camera with Basir's always-listening
+// bubble in the middle (phone/ask.js), told about the stream by a "basir-stream" window event.
 (() => {
   const $ = (id) => document.getElementById(id);
   const store = {
@@ -168,10 +170,13 @@
     statusTimer = setInterval(sendStatus, STATUS_EVERY_MS);
     sendStatus();
     adapt();
-    for (const id of ["record", "overlay-record"]) $(id).hidden = kind !== "ar";
+    for (const id of ["record", "overlay-record"]) $(id).hidden = false;
+    $("overlay").classList.toggle("camera", kind === "camera");
+    $("overlay").hidden = false;
+    window.dispatchEvent(new CustomEvent("basir-stream", { detail: { on: true, mode: kind } }));
   }
 
-  // ---- recording (AR: colour + depth + pose) on the laptop, in the TUM layout ----------
+  // ---- recording on the laptop, in the TUM layout (colour only, or colour + depth + pose) ---
   function toggleRecord() {
     if (!ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify(recording ? { type: "record", on: false } : { type: "record", on: true }));
@@ -181,12 +186,12 @@
     if (m.session && m.on) recSession = m.session;
     for (const id of ["record", "overlay-record"]) {
       $(id).classList.toggle("on", recording);
-      $(id).textContent = recording ? `■ Stop recording (${m.frames || 0})` : "● Record";
+      $(id).textContent = recording ? `■ Stop rec · ${m.frames || 0}` : "● Record";
     }
+    $("rec-dot").hidden = !recording;
     let text = "";
     if (m.error) text = `Recording: ${m.error}`;
-    else if (recording && !m.frames && m.skipped_no_depth) text = "No depth from this phone, so nothing is being recorded (the TUM layout needs depth).";
-    else if (recording) text = `Recording ${m.session}: ${m.frames} frames, ${Math.round(m.seconds)} s${m.dropped ? `, ${m.dropped} dropped (laptop disk too slow)` : ""}`;
+    else if (recording) text = `Recording ${m.session}: ${m.frames} frames${m.colour_only ? " (colour only)" : ""}, ${Math.round(m.seconds)} s${m.dropped ? `, ${m.dropped} dropped (laptop disk too slow)` : ""}`;
     else if (m.session) text = `Saved ${m.frames} frames to ${m.folder} on the laptop.`;
     $("rec-text").textContent = text; $("rec-text").hidden = !text;
     clearInterval(recTimer);
@@ -213,7 +218,7 @@
     sentTimes = sentTimes.filter((t) => now - t < 2000).concat(now);
     $("sent").textContent = sent;
     $("fps").textContent = (sentTimes.length / 2).toFixed(1);
-    setStreamText(`${recording ? "● REC · " : ""}Streaming · ${(sentTimes.length / 2).toFixed(1)} frames/s · latency ${$("latency").textContent} ms`);
+    setStreamText(`Streaming · ${(sentTimes.length / 2).toFixed(1)} frames/s · latency ${$("latency").textContent} ms`);
   }
 
   const jpegOf = (canvas) => new Promise((ok) => canvas.toBlob((b) => b.arrayBuffer().then(ok), "image/jpeg", 0.7));
@@ -401,6 +406,9 @@
     recording = false; recSession = null; resumeAR = false; mode = null;
     $("resume").hidden = true; $("rec-text").hidden = true;
     for (const id of ["record", "overlay-record"]) { $(id).hidden = true; $(id).classList.remove("on"); $(id).textContent = "● Record"; }
+    $("rec-dot").hidden = true;
+    $("overlay").hidden = true;
+    window.dispatchEvent(new CustomEvent("basir-stream", { detail: { on: false } }));
     wake.release("stream");
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null;

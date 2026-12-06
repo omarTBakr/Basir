@@ -9,6 +9,7 @@ rectangle "Phone app (realme, ARCore)" {
     so that I can replay the same scene while I build and test.
     ----
     * One folder per session in the TUM layout; replay.py reads it like any dataset (same Frame type as TUM).
+    * Colour only from the camera stream (enough for Phase 1); AR adds depth and pose.
     * Timestamps of RGB, pose and depth line up per frame; t_wall.txt adds the laptop's receipt time.
     * A dropped connection resumes the same folder.
   ]
@@ -26,7 +27,8 @@ rectangle "Phone app (realme, ARCore)" {
     As a //user//, I want to type or say my question on the phone and see the reply there,
     so that the phone is the only thing I hold.
     ----
-    * Hold to ask or hands-free; the answer is shown and spoken, in Arabic or English.
+    * While streaming, a bubble in the middle of the camera view listens all the time;
+      talking over an answer interrupts it. The answer is shown and spoken, in Arabic or English.
     * The screen shows the answer text, the last-seen keyframe, live directions and the mask overlay.
     * Query to first answer in under 2 seconds.
   ]

@@ -1,12 +1,18 @@
-// The phone's Ask controls: the Ask card and the AR overlay share one connection and one state.
+// The phone's Ask: Basir's bubble in the middle of the stream, and the Ask card when not streaming.
+// Both share one connection and one state.
 //
-// Hold mode (default): hold the button, talk, release; the answer is shown and read aloud.
-// Hands-free mode: tap once and just talk. The speech service's voice activity detection ends each
-// question by itself. The microphone is paused from the question until the answer has been spoken,
-// so the phone does not hear its own speaker; tap the button to stop an answer.
+// While streaming (the "basir-stream" event from phone.js), the bubble listens all the time: just
+// talk. The speech service's voice activity detection ends each question by itself. The microphone
+// stays open while Basir answers, so talking over an answer interrupts it: the answer's volume drops
+// at once, and the laptop stops it when Whisper hears real words that are not the answer coming back
+// out of the phone's speaker (that echo is ignored). Tap the bubble to stop an answer, or, when
+// nothing is playing, to mute and unmute the microphone.
+//
+// The Ask card (not streaming): hold the button and talk, or turn on hands-free, which listens all
+// the time like the bubble.
 //
 // The connection is /ws/ask/<device> on the phone listener, with the device token as the first
-// message. It opens on first use and reconnects by itself while hands-free is on.
+// message. It opens on first use and reconnects by itself while listening all the time.
 
 import { createAsk } from "/static/ask/voice.js";
 
@@ -17,11 +23,13 @@ const store = {
 };
 const vibrate = (pattern) => { try { navigator.vibrate?.(pattern); } catch (e) { /* not supported */ } };
 const wake = window.BasirWake || { hold() {}, release() {} };
+const LANGS = ["auto", "en", "ar"];
+const LANG_LABEL = { auto: "Auto", en: "English", ar: "العربية" };
 
 const settings = {
   free: store.get("basir-ask-free") === "1",
   muted: store.get("basir-ask-muted") === "1",
-  lang: store.get("basir-ask-lang") || "auto",
+  lang: LANGS.includes(store.get("basir-ask-lang")) ? store.get("basir-ask-lang") : "auto",
 };
 
 let client = null; // the open connection
@@ -29,23 +37,29 @@ let connecting = null;
 let speech = true; // the laptop's speech service is up
 let state = "idle"; // idle | listening | hearing | thinking | speaking | offline | error
 let held = false; // hold mode: the button is down
-let listening = false; // hands-free: the microphone is on
+let listening = false; // the microphone is on (bubble or hands-free)
+let streaming = false; // the stream view (and its bubble) is showing
+let micMuted = false; // the bubble was tapped to mute the microphone
 let inTurn = false; // between the question and the end of its answer
+let talking = false; // the user is speaking (speech_start until the utterance ends)
 let answer = "";
 let retry = 0;
 let retryTimer = null;
 
+const alwaysOn = () => streaming || settings.free;
+
 // --- what the user sees ----------------------------------------------------------------------
 
 const STATUS = {
-  idle: () => (speech ? (settings.free ? "Ready · tap to start listening" : "Ready · hold the button and ask") : "Voice is off on the laptop · ask in the Console"),
-  listening: () => (settings.free ? "Listening… just talk" : "Listening… release to send"),
+  idle: () => (speech ? (alwaysOn() ? "Tap to start listening" : "Ready · hold the button and ask") : "Voice is off on the laptop · ask in the Console"),
+  listening: () => (micMuted ? "Microphone muted · tap the bubble" : alwaysOn() ? "Listening… just talk" : "Listening… release to send"),
   hearing: () => "Hearing you…",
   thinking: () => "Thinking…",
-  speaking: () => "Speaking… tap to stop",
+  speaking: () => (alwaysOn() ? "Speaking… talk or tap to interrupt" : "Speaking… tap to stop"),
   offline: () => "Reconnecting to the laptop…",
   error: () => "Something went wrong",
 };
+const BUBBLE_ICON = { idle: "🎙", listening: "🎙", hearing: "👂", thinking: "…", speaking: "🔊", offline: "⚠", error: "⚠" };
 
 function buttonLabel() {
   if (state === "speaking" || state === "thinking") return "Stop answer";
@@ -59,35 +73,43 @@ function render() {
     $(id).textContent = text;
     $(id).className = `ask-state ${state}`;
   }
-  for (const id of ["talk", "overlay-talk"]) {
-    const b = $(id);
-    b.textContent = buttonLabel();
-    b.classList.toggle("on", held || state === "speaking" || state === "thinking");
-    b.classList.toggle("free", settings.free && listening && !inTurn);
-    b.disabled = !speech && state !== "speaking" && state !== "thinking";
-  }
+  const b = $("talk");
+  b.textContent = buttonLabel();
+  b.classList.toggle("on", held || state === "speaking" || state === "thinking");
+  b.classList.toggle("free", settings.free && listening && !inTurn);
+  b.disabled = !speech && state !== "speaking" && state !== "thinking";
+  const bubble = $("bubble");
+  const muted = micMuted && (state === "listening" || state === "idle");
+  bubble.className = muted ? "muted" : state;
+  bubble.textContent = muted ? "🔇" : BUBBLE_ICON[state];
   $("free").textContent = `Hands-free: ${settings.free ? "on" : "off"}`;
   $("free").classList.toggle("on", settings.free);
   $("free").setAttribute("aria-pressed", String(settings.free));
-  $("overlay-free").textContent = settings.free ? "Hands-free ✓" : "Hands-free";
-  $("overlay-free").classList.toggle("on", settings.free);
   $("mute").textContent = `Voice: ${settings.muted ? "off" : "on"}`;
   $("mute").classList.toggle("on", settings.muted);
-  for (const b of document.querySelectorAll("#ask-lang button")) b.classList.toggle("on", b.dataset.lang === settings.lang);
+  $("overlay-mute").textContent = settings.muted ? "🔇 Text only" : "🔊 Voice";
+  $("overlay-lang").textContent = LANG_LABEL[settings.lang];
+  for (const l of document.querySelectorAll("#ask-lang button")) l.classList.toggle("on", l.dataset.lang === settings.lang);
 }
 
 function setState(next) { state = next; render(); }
 
 function showAnswer(text) { $("ask-answer").textContent = text; $("overlay-answer").textContent = text; }
-function showHeard(text) { $("ask-heard").textContent = text; }
+function showHeard(text) { $("ask-heard").textContent = text; $("overlay-heard").textContent = text; }
+
+// The bubble's ring follows the microphone level, so you can see Basir hears you.
+function meter() {
+  const level = streaming && !micMuted && client ? client.level : 0;
+  $("bubble").style.setProperty("--ring", Math.min(1, level * 10).toFixed(2));
+  if (streaming) requestAnimationFrame(meter);
+}
 
 // --- events from the laptop ------------------------------------------------------------------
 
 function settle() {
-  // The turn is over: hands-free listens again, hold mode waits for the next press.
+  // The turn is over: always-on listens again, hold mode waits for the next press.
   inTurn = false;
-  client?.setPaused(false);
-  setState(settings.free && listening ? "listening" : "idle");
+  setState(!listening ? "idle" : talking ? "hearing" : "listening");
 }
 
 function onEvent(e) {
@@ -97,17 +119,18 @@ function onEvent(e) {
       retry = 0;
       client?.configure({ lang: settings.lang, muted: settings.muted });
       if (!speech) showAnswer("The laptop's speech service is not running (scripts/stack.sh up --voice).");
-      setState("idle");
+      setState(listening ? "listening" : "idle");
       break;
-    case "speech_start": if (!inTurn) setState("hearing"); break;
+    case "speech_start": talking = true; if (!inTurn) setState("hearing"); break;
     case "partial": showHeard(e.text); break;
-    case "discarded": showHeard("Didn't catch that. Try again."); if (!inTurn) setState(settings.free && listening ? "listening" : "idle"); break;
+    case "discarded": talking = false; if (!inTurn) { showHeard("Didn't catch that."); setState(listening ? "listening" : "idle"); } break;
+    case "echo": talking = false; break; // the laptop heard the answer coming back out of the speaker and ignored it
     case "user":
+      talking = false;
       inTurn = true;
       answer = "";
       showHeard(`You: ${e.text}`);
       showAnswer("…");
-      if (settings.free) client?.setPaused(true); // do not hear our own answer
       setState("thinking");
       break;
     case "delta":
@@ -118,7 +141,7 @@ function onEvent(e) {
     case "playback": if (e.playing) setState("speaking"); else if (state === "speaking" && !inTurn) settle(); break;
     case "done": if (!answer) showAnswer(e.text); break;
     case "turn_end": inTurn = false; if (!client?.playing) settle(); break;
-    case "interrupted": settle(); break;
+    case "interrupted": vibrate(15); settle(); break;
     case "error": case "speech_error": showAnswer(e.detail); vibrate([80, 40, 80]); settle(); break;
     case "closed": onClosed(e.code); break;
   }
@@ -135,14 +158,15 @@ function onClosed(code) {
     setState("error");
     return;
   }
-  if (settings.free && listening) { setState("offline"); scheduleReconnect(); }
-  else setState("idle"); // hold mode reconnects on the next press
+  if (alwaysOn() && listening) { setState("offline"); scheduleReconnect(); }
+  else { listening = false; setState("idle"); } // hold mode reconnects on the next press
 }
 
 function scheduleReconnect() {
   clearTimeout(retryTimer);
   const delay = Math.min(10000, 1000 * 2 ** retry++);
   retryTimer = setTimeout(async () => {
+    if (!alwaysOn()) return;
     try { await startListening(); } catch (e) { scheduleReconnect(); }
   }, delay);
 }
@@ -167,7 +191,7 @@ async function connect() {
 async function startListening() {
   const c = await connect();
   await c.startMic();
-  c.setPaused(inTurn);
+  c.setPaused(micMuted);
   listening = true;
   wake.hold("ask");
   setState(inTurn ? state : "listening");
@@ -181,69 +205,94 @@ function stopListening() {
   if (!inTurn) setState("idle");
 }
 
-// --- the buttons ------------------------------------------------------------------------------
+// --- the bubble (while streaming) ------------------------------------------------------------
 
-function wire(button) {
-  button.addEventListener("contextmenu", (e) => e.preventDefault()); // a long press must not open a menu
-  button.addEventListener("pointerdown", async (e) => {
-    e.preventDefault();
-    vibrate(20);
-    if (state === "speaking" || state === "thinking") { // any press stops the answer first
-      await client?.interrupt();
-      if (settings.free) return;
-    } else if (settings.free) {
-      try { listening ? stopListening() : await startListening(); } catch (err) { showAnswer(`Could not start: ${err.message}`); setState("idle"); }
-      return;
+window.addEventListener("basir-stream", async (e) => {
+  streaming = !!e.detail.on;
+  if (streaming) {
+    micMuted = false;
+    requestAnimationFrame(meter);
+    if (!listening) {
+      try { await startListening(); } catch (err) { showAnswer(`Could not start the microphone: ${err.message}`); setState("idle"); }
     }
-    held = true;
-    render();
-    try {
-      const c = await connect();
-      if (held) await c.startMic();
-      if (!held) c.stopMic(true); // released while the connection was still opening
-      else setState("listening");
-    } catch (err) {
-      held = false;
-      showAnswer(`Could not start: ${err.message}`);
-      setState("idle");
-    }
-  });
-  const release = () => {
-    if (settings.free || !held) return;
+  } else if (!settings.free && listening) {
+    stopListening();
+  }
+  render();
+});
+
+$("bubble").addEventListener("click", async () => {
+  vibrate(20);
+  if (state === "speaking" || state === "thinking") { await client?.interrupt(); return; }
+  if (!listening) {
+    try { await startListening(); } catch (err) { showAnswer(`Could not start the microphone: ${err.message}`); }
+    return;
+  }
+  micMuted = !micMuted;
+  client?.setPaused(micMuted);
+  render();
+});
+
+$("overlay-lang").addEventListener("click", () => setLang(LANGS[(LANGS.indexOf(settings.lang) + 1) % LANGS.length]));
+$("overlay-mute").addEventListener("click", toggleVoice);
+
+// --- the Ask card (not streaming) -------------------------------------------------------------
+
+const talk = $("talk");
+talk.addEventListener("contextmenu", (e) => e.preventDefault()); // a long press must not open a menu
+talk.addEventListener("pointerdown", async (e) => {
+  e.preventDefault();
+  vibrate(20);
+  if (state === "speaking" || state === "thinking") { // any press stops the answer first
+    await client?.interrupt();
+    if (settings.free) return;
+  } else if (settings.free) {
+    try { listening ? stopListening() : await startListening(); } catch (err) { showAnswer(`Could not start: ${err.message}`); setState("idle"); }
+    return;
+  }
+  held = true;
+  render();
+  try {
+    const c = await connect();
+    if (held) await c.startMic();
+    if (!held) c.stopMic(true); // released while the connection was still opening
+    else setState("listening");
+  } catch (err) {
     held = false;
-    vibrate(20);
-    client?.stopMic(true);
-    setState(state === "listening" || state === "hearing" ? "thinking" : state);
-  };
-  for (const ev of ["pointerup", "pointercancel", "pointerleave"]) button.addEventListener(ev, release);
-}
+    showAnswer(`Could not start: ${err.message}`);
+    setState("idle");
+  }
+});
+const release = () => {
+  if (settings.free || !held) return;
+  held = false;
+  vibrate(20);
+  client?.stopMic(true);
+  setState(state === "listening" || state === "hearing" ? "thinking" : state);
+};
+for (const ev of ["pointerup", "pointercancel", "pointerleave"]) talk.addEventListener(ev, release);
 
-wire($("talk"));
-wire($("overlay-talk"));
-
-function toggleFree() {
+$("free").addEventListener("click", () => {
   settings.free = !settings.free;
   store.set("basir-ask-free", settings.free ? "1" : "0");
-  if (!settings.free && listening) stopListening();
+  if (!settings.free && listening && !streaming) stopListening();
   render();
-}
-$("free").addEventListener("click", toggleFree);
-$("overlay-free").addEventListener("click", toggleFree);
+});
 
-$("mute").addEventListener("click", () => {
+function toggleVoice() {
   settings.muted = !settings.muted;
   store.set("basir-ask-muted", settings.muted ? "1" : "0");
   client?.configure({ muted: settings.muted });
   render();
-});
-
-for (const b of document.querySelectorAll("#ask-lang button")) {
-  b.addEventListener("click", () => {
-    settings.lang = b.dataset.lang;
-    store.set("basir-ask-lang", settings.lang);
-    client?.configure({ lang: settings.lang });
-    render();
-  });
 }
+$("mute").addEventListener("click", toggleVoice);
+
+function setLang(lang) {
+  settings.lang = lang;
+  store.set("basir-ask-lang", lang);
+  client?.configure({ lang });
+  render();
+}
+for (const b of document.querySelectorAll("#ask-lang button")) b.addEventListener("click", () => setLang(b.dataset.lang));
 
 render();

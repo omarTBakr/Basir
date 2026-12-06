@@ -277,20 +277,98 @@ async def test_tool_rounds_are_capped() -> None:
     assert sent[-2]["text"] == "Nothing yet."
 
 
-async def test_talking_over_an_answer_interrupts_it() -> None:
-    llm = ScriptedLLM([TextDelta("word ") for _ in range(200)] + [Finished("stop")], delay=0.01)
-    session, sent = _session(llm)
+def _slow_answer(text: str = "I have not seen your bag yet please walk around ") -> ScriptedLLM:
+    return ScriptedLLM([TextDelta(w + " ") for w in text.split() * 20] + [Finished("stop")], delay=0.01)
+
+
+def _transcript(*steps: dict[str, Any] | float) -> Any:
+    """A fake transcript: events, with numbers meaning "wait this long"."""
 
     class Transcript:
         async def events(self) -> AsyncIterator[dict[str, Any]]:
-            yield {"type": "final", "text": "where is my bag", "lang": "en"}
-            await asyncio.sleep(0.1)
-            yield {"type": "speech_start"}
+            for step in steps:
+                if isinstance(step, float):
+                    await asyncio.sleep(step)
+                else:
+                    yield step
 
-    await session.listen(Transcript())
+    return Transcript()
+
+
+async def test_talking_over_an_answer_with_new_words_interrupts_it() -> None:
+    session, sent = _session(_slow_answer())
+    await session.listen(
+        _transcript(
+            {"type": "final", "text": "where is my bag", "lang": "en"},
+            0.1,
+            {"type": "speech_start"},
+            {"type": "partial", "text": "what time is it"},
+        )
+    )
     assert "interrupted" in _types(sent) and "done" not in _types(sent)
     assert not session.busy
     assert session.history == []  # an interrupted answer is not remembered
+
+
+async def test_a_noise_alone_does_not_interrupt() -> None:
+    session, sent = _session(ScriptedLLM([TextDelta("Not yet."), Finished("stop")], delay=0.05))
+    await session.listen(
+        _transcript({"type": "final", "text": "where is my bag", "lang": "en"}, 0.02, {"type": "speech_start"})
+    )
+    await session.wait()
+    assert "interrupted" not in _types(sent) and "done" in _types(sent)
+
+
+async def test_the_answers_own_echo_is_ignored() -> None:
+    session, sent = _session(_slow_answer())
+    await session.listen(
+        _transcript(
+            {"type": "final", "text": "where is my bag", "lang": "en"},
+            0.15,
+            {"type": "partial", "text": "I have not seen"},  # the phone hearing its own speaker
+            {"type": "final", "text": "I have not seen your bag yet.", "lang": "en"},
+        )
+    )
+    assert "interrupted" not in _types(sent)
+    assert {"type": "echo", "text": "I have not seen your bag yet."} in sent
+    assert [e["text"] for e in sent if isinstance(e, dict) and e["type"] == "user"] == ["where is my bag"]
+    await session.close()
+
+
+async def test_a_new_question_replaces_the_answer() -> None:
+    llm = _slow_answer()
+    llm.rounds.append([TextDelta("It is ten."), Finished("stop")])
+    session, sent = _session(llm)
+    await session.listen(
+        _transcript(
+            {"type": "final", "text": "where is my bag", "lang": "en"},
+            0.1,
+            {"type": "final", "text": "what time is it", "lang": "en"},
+        )
+    )
+    await session.wait()
+    users = [e["text"] for e in sent if isinstance(e, dict) and e["type"] == "user"]
+    assert users == ["where is my bag", "what time is it"] and "interrupted" in _types(sent)
+    assert sent[-2] == {"type": "done", "text": "It is ten.", "lang": "en"}
+
+
+async def test_talking_while_the_last_answer_still_plays_stops_the_audio() -> None:
+    session, sent = _session(ScriptedLLM([TextDelta("I have not seen your bag."), Finished("stop")]))
+    await session.ask("where is my bag")
+    await session.wait()  # all sent; the phone may still be playing it
+    await session.listen(
+        _transcript(
+            {"type": "partial", "text": "never mind thanks"}, {"type": "partial", "text": "never mind thanks a lot"}
+        )
+    )
+    assert [e for e in sent if isinstance(e, dict) and e["type"] == "stop_audio"] == [{"type": "stop_audio"}]  # once
+
+
+def test_words_ignore_case_punctuation_and_arabic_diacritics() -> None:
+    from basir.ask.session import words
+
+    assert words("Where's my BAG?") == ["where", "s", "my", "bag"]
+    assert words("لَمْ أرَ المفاتيحَ.") == ["لم", "أر", "المفاتيح"]
 
 
 async def test_history_lets_a_follow_up_make_sense() -> None:

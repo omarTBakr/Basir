@@ -54,6 +54,21 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
     return audio;
   }
 
+  let level = 0; // the microphone's latest RMS
+  let gain = null; // all answer audio goes through it, so talking can lower it
+  let duckTimer = null;
+  function output() {
+    const ctx = ensureAudio();
+    if (!gain) { gain = ctx.createGain(); gain.connect(ctx.destination); }
+    return gain;
+  }
+  function duck(on) {
+    if (!gain) return;
+    clearTimeout(duckTimer);
+    gain.gain.setTargetAtTime(on ? 0.25 : 1, audio.currentTime, 0.05);
+    if (on) duckTimer = setTimeout(() => duck(false), 3000); // a noise, not words: back to full volume
+  }
+
   function playbackChanged(wasPlaying) {
     const now = playing.size > 0;
     if (now !== wasPlaying) onEvent({ type: "playback", playing: now });
@@ -75,7 +90,7 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
     clip.copyToChannel(samples, 0);
     const node = ctx.createBufferSource();
     node.buffer = clip;
-    node.connect(ctx.destination);
+    node.connect(output());
     playAt = Math.max(playAt, ctx.currentTime + 0.05);
     node.start(playAt);
     playAt += clip.duration;
@@ -90,7 +105,11 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
     let event;
     try { event = JSON.parse(message.data); } catch (e) { return; }
     if (event.type === "audio") sampleRate = event.sample_rate || sampleRate;
-    if (event.type === "interrupted" || event.type === "speech_start") stopPlayback();
+    // Talking lowers the answer's volume at once; the laptop decides from the words whether it was
+    // the user (interrupted / stop_audio / a new question) or the speaker's own echo.
+    if (event.type === "speech_start") duck(true);
+    if (event.type === "interrupted" || event.type === "stop_audio" || event.type === "user") stopPlayback();
+    if (["interrupted", "stop_audio", "user", "echo", "discarded"].includes(event.type)) duck(false);
     onEvent(event);
   }
 
@@ -112,6 +131,7 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
     get open() { return !!socket && socket.readyState === WebSocket.OPEN; },
     get playing() { return playing.size > 0; },
     get listening() { return sending; },
+    get level() { return sending ? level : 0; },
     setPaused(value) { paused = !!value; },
     question(text) { ensureAudio(); send(JSON.stringify({ type: "ask", text })); },
     configure(settings) { send(JSON.stringify({ type: "config", ...settings })); },
@@ -125,7 +145,12 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
         await ctx.audioWorklet.addModule(workletUrl);
         const source = ctx.createMediaStreamSource(stream);
         const node = new AudioWorkletNode(ctx, "mic-capture");
-        node.port.onmessage = (e) => { if (sending && !paused) send(downsampleTo16k(e.data, ctx.sampleRate).buffer); };
+        node.port.onmessage = (e) => {
+          let sum = 0;
+          for (let i = 0; i < e.data.length; i++) sum += e.data[i] * e.data[i];
+          level = paused ? 0 : Math.sqrt(sum / e.data.length); // RMS 0..1, for a level meter
+          if (sending && !paused) send(downsampleTo16k(e.data, ctx.sampleRate).buffer);
+        };
         source.connect(node);
         mic = { stream, source, node };
       }

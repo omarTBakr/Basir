@@ -1,7 +1,9 @@
 """Frame source for TUM RGB-D sequences (and anything saved in the same layout).
 
 Reads associations_with_gt.txt (written by scripts/download_dataset.py): one line per
-frame with the RGB file, the depth file and the ground-truth pose T_world_cam.
+frame with the RGB file, the depth file and the ground-truth pose T_world_cam. Without it,
+associations.txt (colour + depth, no poses), and without that rgb.txt alone: a colour-only
+phone recording, whose frames have no depth and no pose (use `require_pose=False`).
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from utilities.config import get_settings
 class _Entry:
     t_rgb: float
     rgb_path: str
-    depth_path: str
+    depth_path: str | None
     pose: Pose | None
 
 
@@ -47,9 +49,14 @@ class TUMDatasetSource:
         if require_pose:
             entries = [e for e in entries if e.pose is not None]
         if not entries:
+            hint = (
+                " (a colour-only recording has no poses: replay it without requiring them)"
+                if _read_rgb(self.root)
+                else ""
+            )
             raise ValueError(
                 f"No usable frames in {self.root}: expected associations_with_gt.txt "
-                "(run scripts/download_dataset.py on it to create one)"
+                f"(run scripts/download_dataset.py on it to create one){hint}"
             )
         self._entries = entries[::stride][:max_frames]
 
@@ -69,14 +76,16 @@ class TUMDatasetSource:
 
     def _load(self, index: int, entry: _Entry) -> Frame:
         bgr = cv2.imread(str(self.root / entry.rgb_path), cv2.IMREAD_COLOR)
-        raw_depth = cv2.imread(str(self.root / entry.depth_path), cv2.IMREAD_UNCHANGED)
-        if bgr is None or raw_depth is None:
+        raw_depth = None
+        if entry.depth_path is not None:
+            raw_depth = cv2.imread(str(self.root / entry.depth_path), cv2.IMREAD_UNCHANGED)
+        if bgr is None or (entry.depth_path is not None and raw_depth is None):
             raise OSError(f"Could not read frame {index} ({entry.rgb_path}, {entry.depth_path})")
         return Frame(
             id=index,
             timestamp=entry.t_rgb,
             rgb=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB),
-            depth=raw_depth.astype(np.float32) / self._intrinsics.depth_scale,
+            depth=None if raw_depth is None else raw_depth.astype(np.float32) / self._intrinsics.depth_scale,
             intrinsics=self._intrinsics,
             pose=entry.pose,
         )
@@ -100,12 +109,27 @@ def _load_intrinsics(root: Path) -> tuple[CameraIntrinsics, str]:
     )
 
 
-def _read_associations(root: Path) -> list[_Entry]:
-    """Rows of associations_with_gt.txt, or associations.txt without poses."""
-    with_gt = root / "associations_with_gt.txt"
-    path = with_gt if with_gt.is_file() else root / "associations.txt"
+def _read_rgb(root: Path) -> list[_Entry]:
+    """Rows of rgb.txt alone: colour frames without depth or pose."""
+    path = root / "rgb.txt"
     if not path.is_file():
         return []
+    entries = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and not parts[0].startswith("#"):
+            entries.append(_Entry(float(parts[0]), parts[1], None, None))
+    return entries
+
+
+def _read_associations(root: Path) -> list[_Entry]:
+    """Rows of associations_with_gt.txt, else associations.txt without poses, else rgb.txt alone."""
+    with_gt = root / "associations_with_gt.txt"
+    path = with_gt if with_gt.is_file() else root / "associations.txt"
+    if not path.is_file() or not any(
+        line.strip() and not line.startswith("#") for line in path.read_text(encoding="utf-8").splitlines()
+    ):
+        return _read_rgb(root)
     entries = []
     for line in path.read_text(encoding="utf-8").splitlines():
         parts = line.split()

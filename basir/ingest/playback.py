@@ -57,12 +57,14 @@ class Pacer:
 @dataclass
 class PlaybackStats:
     frames: int = 0
+    depth_frames: int = 0
     valid_depth_sum: float = 0.0
     wall_seconds: float = 0.0
 
     def add(self, frame: Frame) -> None:
         self.frames += 1
         if frame.depth is not None:
+            self.depth_frames += 1
             self.valid_depth_sum += float(np.mean(frame.depth > 0))
 
     @property

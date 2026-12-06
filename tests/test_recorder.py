@@ -83,7 +83,7 @@ def test_a_recording_replays_through_the_tum_source(tmp_path: Path) -> None:
     recorder.submit(_frame(9, depth=False))
     recorder.submit(_frame(10, pose=False))
     status = recorder.close()
-    assert (status["frames"], status["skipped_no_depth"], status["skipped_no_pose"], status["on"]) == (5, 1, 1, False)
+    assert (status["frames"], status["depth_frames"], status["pose_frames"], status["on"]) == (7, 6, 6, False)
 
     source = TUMDatasetSource(recorder.root)
     assert source.intrinsics_source == "intrinsics.json"
@@ -96,8 +96,37 @@ def test_a_recording_replays_through_the_tum_source(tmp_path: Path) -> None:
     assert last.pose is not None and np.allclose(last.pose.matrix.reshape(-1), _pose(4), atol=1e-5)
     assert last.timestamp == pytest.approx(10.8)
     info = json.loads((recorder.root / "session.json").read_text())
-    assert info["frames"] == 5 and info["device"] == "realme-14"
-    assert len((recorder.root / "t_wall.txt").read_text().splitlines()) == 6  # header + 5
+    assert info["frames"] == 7 and info["device"] == "realme-14"
+    assert len((recorder.root / "t_wall.txt").read_text().splitlines()) == 8  # header + every frame
+    assert len((recorder.root / "associations.txt").read_text().splitlines()) == 7  # header + 6 with depth
+
+
+def test_a_colour_only_recording_replays_without_depth_or_pose(tmp_path: Path) -> None:
+    recorder = SessionRecorder(tmp_path, "realme-14")
+    for i in range(3):
+        recorder.submit(RecordedFrame(10.0 + i * 0.1, time.time(), _jpeg(), None, None, None, None))
+    status = recorder.close()
+    assert status["frames"] == 3 and status["colour_only"]
+    with pytest.raises(ValueError, match="colour-only"):
+        TUMDatasetSource(recorder.root)  # poses required by default
+    frames = list(TUMDatasetSource(recorder.root, require_pose=False))
+    assert len(frames) == 3 and frames[0].rgb.shape == (H, W, 3)
+    assert all(f.depth is None and f.pose is None for f in frames)
+    assert json.loads((recorder.root / "session.json").read_text())["intrinsics"] == "unknown (camera mode)"
+    again = SessionRecorder(tmp_path, "realme-14", recorder.session_id)
+    assert again.written == 3  # resume counts colour-only frames too
+    again.close()
+
+
+def test_replay_script_plays_a_colour_only_recording(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from scripts.replay import main
+
+    recorder = SessionRecorder(tmp_path, "realme-14")
+    for i in range(2):
+        recorder.submit(RecordedFrame(10.0 + i * 0.1, time.time(), _jpeg(), None, None, None, None))
+    recorder.close()
+    assert main([str(recorder.root), "--no-window", "--speed", "0"]) == 0
+    assert "colour only" in capsys.readouterr().out
 
 
 def test_recording_again_with_the_session_id_appends(tmp_path: Path) -> None:

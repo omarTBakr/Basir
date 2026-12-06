@@ -57,10 +57,21 @@ session --> page : done {text, lang}
 session --> page : turn_end
 monitor --> dev : turn {timings, tools, LLM rounds, spoken sentences, status}
 
-alt user talks over the answer
+alt user talks over the answer (the mic stays open while Basir speaks)
   speech --> session : speech_start
-  session -> session : cancel the turn (not remembered)
-  session --> page : interrupted
-  page -> page : drop queued audio
+  session --> page : speech_start (the page lowers the answer's volume)
+  speech --> session : partial / final transcript
+  alt mostly the answer's own words (speaker echo)
+    session --> page : echo (ignored; volume back up)
+  else 2+ new words, or a new question
+    alt the turn is still running
+      session -> session : cancel the turn (not remembered)
+      session --> page : interrupted
+    else all sent, still playing (within 20 s)
+      session --> page : stop_audio
+    end
+    page -> page : drop queued audio
+    note right of session : a final transcript then starts the next turn
+  end
 end
 @enduml

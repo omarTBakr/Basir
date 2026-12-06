@@ -2,7 +2,8 @@
 
 The phone opens `https://<laptop IP>:18001` in Chrome (the Devices tab has the QR code). After
 pairing, the page has three jobs:
-- stream colour, depth and pose to the laptop;
+- stream to the laptop: colour from the camera (the mode used for now), or colour, depth and
+  pose with WebXR AR;
 - record a session on the laptop;
 - ask Basir questions out loud.
 
@@ -13,37 +14,48 @@ Code: `basir/api/phone/index.html`, `phone.js` (pairing, streaming, recording, r
 
 ## Ask on the phone
 
-The **Ask Basir** card appears once the phone is paired. The AR overlay has the same controls
-while streaming. Both share one connection (`/ws/ask/<device>`, with the token as the first
-message) and one state, shown above the button:
+### The bubble (while streaming)
 
-| State | Shown | The button |
-|---|---|---|
-| idle | Ready · hold the button and ask (or "tap to start listening") | Hold to ask / Start listening |
-| listening | Listening… | Release to send / Stop listening |
-| hearing | Hearing you… (Whisper's live transcript below) | |
-| thinking | Thinking… | Stop answer |
-| speaking | Speaking… tap to stop | Stop answer |
-| offline | Reconnecting to the laptop… | |
+A stream (camera or AR) fills the screen with the camera, and Basir's **bubble** sits in the
+middle.
+- **It listens all the time:** no button to hold. The speech service's voice activity
+  detection ends each question by itself.
+- **Captions** under the bubble show what Whisper heard and the answer, which is also spoken.
+- **Talking over an answer interrupts it,** whether you ask something new or just chat:
+  - the answer's volume drops as soon as you start talking;
+  - the laptop stops the answer once Whisper hears real words that aren't the answer coming
+    back out of the speaker; that echo is ignored ([Ask, step 5](24-ask-voice.md)).
+- **Tapping the bubble** stops an answer, or, when nothing is playing, mutes and unmutes the
+  microphone.
+- **The ring** around the bubble follows the microphone level, so you can see that it hears you.
 
+| Bubble | State |
+|---|---|
+| 🎙 green | Listening… just talk |
+| 👂 bright green | Hearing you… (live transcript below) |
+| … blue, pulsing | Thinking… |
+| 🔊 purple | Speaking… talk or tap to interrupt |
+| 🔇 grey | Microphone muted · tap the bubble |
+| ⚠ orange | Reconnecting to the laptop… |
+
+The bottom bar has the answer language (Auto → English → العربية), spoken answers on or off,
+**● Record** and **Stop**. The top bar shows frames/s, the laptop's latency and a red **REC**
+while recording.
+
+### The Ask card (not streaming)
+
+Below the streaming buttons, the **Ask Basir** card works without a stream:
 - **Hold mode** (the default): hold, talk, release.
-- **Hands-free**: tap *Start listening* once and just talk. The speech service's voice activity
-  detection ends each question by itself. The microphone is paused from the question until the
-  answer has been spoken, so the phone does not hear its own speaker and interrupt itself; tap
-  the button to stop an answer. The connection reconnects by itself while hands-free is on, and
-  the screen stays on.
-- **Language**: Auto (each question's own language), English or العربية.
-- **Voice**: on, or off for text-only answers.
-- **Vibration**: a short buzz on press and release, one when the answer starts, a double buzz on
-  an error.
+- **Hands-free**: tap once and it listens all the time, like the bubble.
 
-All four settings are remembered on the phone. Every question also shows up live on the
-Console's **Conversations** tab ([Ask](24-ask-voice.md)).
+The language and voice settings are shared with the bubble and remembered on the phone.
+**Vibration** marks a press, the start of an answer, an interruption and errors. Every
+question also shows up live on the Console's **Conversations** tab ([Ask](24-ask-voice.md)).
 
 ## Recording a session (Phase 0b)
 
-In an **AR stream**, tap **● Record**. The laptop writes every frame into a new folder in the
-TUM RGB-D layout, so it replays like the TUM sequences and can be gated and DVC-tracked:
+In any stream, tap **● Record**. The laptop writes every frame into a new folder in the TUM
+RGB-D layout, so it replays like the TUM sequences:
 
 ```
 datasets/phone_<device>_<YYYYmmdd-HHMMSS>/
@@ -51,6 +63,13 @@ datasets/phone_<device>_<YYYYmmdd-HHMMSS>/
   associations.txt associations_with_gt.txt t_wall.txt intrinsics.json session.json
 ```
 
+- **Colour only for now.** The camera stream sends colour only: no depth, no pose, no camera
+  intrinsics. Its recordings fill `rgb.txt` and `t_wall.txt` only, `session.json` says
+  `"intrinsics": "unknown (camera mode)"`, and `replay.py` plays them, reporting "colour only".
+  That is all Phase 1 needs (keyframes, SigLIP 2 embeddings, detection and masks run on colour);
+  depth and poses matter again for 3D positions and guidance (Phase 3). An AR stream adds the
+  rest. Frames with depth go into `depth.txt` and `associations.txt`, frames with depth and a
+  pose into `associations_with_gt.txt`, which is what the Phase 0 gate replays.
 - **Colour** is the JPEG exactly as the phone sent it (640 px wide).
 - **Depth** is 16-bit millimetres (`depth_scale` 1000 in `intrinsics.json`). It is upsampled
   with nearest-neighbour from the phone's 160×120 to the colour size, so distances are never
@@ -61,11 +80,10 @@ datasets/phone_<device>_<YYYYmmdd-HHMMSS>/
 Every text file is appended and flushed per frame. A crash or a Wi-Fi drop loses nothing already
 written, and after a reconnect the phone resumes the **same** folder. Writing runs on a
 background thread: if the disk falls behind (the USB drive), frames are dropped and counted
-rather than slowing the stream. Frames without depth (a phone without the ARCore Depth API) or
-without a pose are skipped and counted, and the phone says so.
+rather than slowing the stream.
 
-The phone shows the frame count while recording. The Devices tab lists every recording, and
-the same list is at `GET /api/recordings`. Replay one:
+The phone shows the frame count while recording. The Devices tab lists every recording with
+what it holds (colour only, or colour, depth and pose); the same list is at `GET /api/recordings`. Replay one:
 
 ```bash
 uv run python scripts/replay.py datasets/phone_realme-14_20261206-190000
@@ -75,7 +93,7 @@ Wire messages on `/ws/stream` (text frames, alongside the binary frames):
 - `{"type": "record", "on": true, "session"?}`: start, or resume that session.
 - `{"type": "record", "on": false}`: stop.
 - `{"type": "record_status"}`: the current numbers.
-- The answer to each is `{"type": "recording", "on", "session", "folder", "frames", "skipped_no_depth", "skipped_no_pose", "dropped", "seconds", "error"}`.
+- The answer to each is `{"type": "recording", "on", "session", "folder", "frames", "depth_frames", "pose_frames", "colour_only", "dropped", "seconds", "error"}`.
 
 ## Staying connected
 
@@ -105,7 +123,14 @@ Wire messages on `/ws/stream` (text frames, alongside the binary frames):
   - record on/off over the stream, pausing on disconnect, phone status on the Devices tab;
   - a token-verified reconnect replaces a stale connection, and an unauthenticated one is still
     refused.
-- Checked in Chrome with Playwright (a spoken question as the fake microphone):
+- `tests/test_ask.py`: barge-in on new words, not on a noise alone; the answer's echo is
+  ignored; a new question replaces the answer; talking while the last answer still plays sends
+  `stop_audio`, once.
+- Checked in Chrome with Playwright, using spoken questions as the fake microphone:
+  - colour-only stream with the bubble: "Where are my keys?" went Listening → Hearing you →
+    Thinking → Speaking. "Never mind, what can you do?", said over the answer, stopped it
+    (`barge_in` on the Conversations tab) and was answered next. The 344 frames recorded in the
+    meantime (colour only, 40 s, 2.8 MB) replay with `scripts/replay.py`;
   - hands-free goes Ready → Listening → Hearing you → Thinking → Speaking → Listening and answers;
   - the camera stream reports battery and its frame rate target;
   - restarting the Console mid-stream: the page showed *Reconnecting to the laptop… (the camera

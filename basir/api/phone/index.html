@@ -24,9 +24,36 @@
     .stats b { display: block; font-size: 20px; }
     .bad { color: var(--bad); }
     .ok { color: var(--ok); }
-    video { width: 100%; border-radius: 10px; margin-top: 12px; background: #000; }
-    #overlay { position: fixed; inset: auto 0 0 0; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: rgba(18,20,23,.82); color: var(--text); font: 14px system-ui; }
-    #overlay button { margin-top: 8px; padding: 10px; }
+    /* The stream view: the camera fills the screen (AR draws it behind this overlay), Basir's
+       bubble in the middle, captions under it, controls at the bottom. */
+    #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; color: var(--text); font: 14px system-ui; z-index: 10; }
+    #overlay.camera { background: #000; }
+    #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; }
+    .bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: rgba(18,20,23,.6); }
+    .bar.top { padding-top: calc(10px + env(safe-area-inset-top)); font-variant-numeric: tabular-nums; }
+    .bar.top #overlay-text { flex: 1; }
+    .bar.bottom { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+    .bar.bottom button { flex: 1; margin: 0; padding: 10px 6px; font-size: 14px; background: rgba(27,30,34,.85); }
+    .rec-dot { color: #fff; background: #dc2626; border-radius: 6px; padding: 1px 8px; font-weight: 700; }
+    .banner { margin: 8px 14px 0; padding: 6px 10px; border-radius: 8px; background: rgba(18,20,23,.75); }
+    .stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 0 18px; text-align: center; pointer-events: none; }
+    #bubble { pointer-events: auto; width: 116px; height: 116px; margin: 0; padding: 0; border-radius: 50%; border: 3px solid rgba(255,255,255,.85);
+              font-size: 42px; line-height: 1; color: #fff; background: #1e3a5f; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+              box-shadow: 0 0 0 calc(var(--ring, 0) * 26px) var(--ring-colour, rgba(74,222,128,.28)), 0 4px 24px rgba(0,0,0,.45);
+              transition: background .25s, box-shadow .08s linear; }
+    #bubble.listening { background: #15803d; }
+    #bubble.hearing { background: #16a34a; }
+    #bubble.thinking { background: #2563eb; animation: think 1.1s ease-in-out infinite; }
+    #bubble.speaking { background: #7c3aed; --ring-colour: rgba(167,139,250,.3); animation: speak 1.4s ease-in-out infinite; }
+    #bubble.muted { background: #4b5563; }
+    #bubble.offline, #bubble.error { background: #c2410c; }
+    @keyframes think { 50% { transform: scale(.9); } }
+    @keyframes speak { 50% { transform: scale(1.07); } }
+    .caption { max-width: 92%; padding: 6px 12px; border-radius: 10px; background: rgba(0,0,0,.6); }
+    .caption:empty { display: none; }
+    #overlay-heard { color: #d1d5db; font-size: 15px; }
+    #overlay-answer { font-size: 18px; max-height: 32vh; overflow-y: auto; pointer-events: auto; }
+    #overlay .ask-state { margin: 0; padding: 3px 12px; border-radius: 999px; font-size: 15px; color: #fff; background: rgba(0,0,0,.6); }
     button.talk { background: #1e3a5f; border-color: var(--accent); touch-action: none; user-select: none; -webkit-user-select: none; }
     button.talk.on { background: #dc2626; border-color: #dc2626; color: #fff; }
     #ask-answer, #overlay-answer { font-size: 17px; }
@@ -83,7 +110,6 @@
         <div><span class="muted">Battery</span><b id="battery">–</b></div>
       </div>
       <p class="bad" id="warn" hidden></p>
-      <video id="video" playsinline muted hidden></video>
       <button class="primary" id="resume" hidden>Resume AR stream</button>
       <button class="rec" id="record" hidden>● Record</button>
       <p class="muted" id="rec-text" hidden></p>
@@ -114,15 +140,20 @@
     </section>
   </main>
   <div id="overlay" hidden>
-    <div id="overlay-text">Streaming…</div>
-    <div class="bad" id="overlay-warn" hidden></div>
-    <div class="ask-state" id="overlay-state"></div>
-    <div id="overlay-answer" dir="auto"></div>
-    <button class="talk" id="overlay-talk">Hold to ask</button>
-    <div class="row">
-      <button class="small" id="overlay-free">Hands-free</button>
-      <button class="small rec" id="overlay-record" hidden>● Record</button>
-      <button class="small" id="overlay-stop">Stop</button>
+    <video id="video" playsinline muted hidden></video>
+    <div class="bar top"><span id="overlay-text">Streaming…</span><span class="rec-dot" id="rec-dot" hidden>● REC</span></div>
+    <div class="bad banner" id="overlay-warn" hidden></div>
+    <div class="stage">
+      <button id="bubble" class="idle" aria-label="Basir: always listening. Tap to stop an answer, or to mute the microphone.">🎙</button>
+      <div class="ask-state" id="overlay-state"></div>
+      <div class="caption" id="overlay-heard" dir="auto"></div>
+      <div class="caption" id="overlay-answer" dir="auto"></div>
+    </div>
+    <div class="bar bottom">
+      <button id="overlay-lang" aria-label="Answer language">Auto</button>
+      <button id="overlay-mute" aria-label="Spoken answers">🔊 Voice</button>
+      <button class="rec" id="overlay-record" hidden>● Record</button>
+      <button id="overlay-stop">Stop</button>
     </div>
   </div>
   <script src="/phone/phone.js"></script>

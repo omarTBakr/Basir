@@ -13,8 +13,15 @@ What the client receives, in order, for one turn (JSON objects; audio as binary 
     {"type": "turn_end"}                                the last sentence has been sent
 
 and, between turns, the transcript's `speech_start` / `partial` / `discarded` / `error` events.
-Talking (`speech_start`) or an `interrupt` message while a turn runs cancels it and sends
-`{"type": "interrupted"}`; the client drops the audio it holds.
+
+Barge-in: the microphone stays open while an answer is spoken, so the user can talk over it.
+`speech_start` alone does not interrupt (the phone's own speaker can trigger the voice detector);
+the client only lowers the answer's volume. The turn is cancelled when Whisper's transcript has
+real words that are not the answer being spoken: a partial of at least `BARGE_IN_WORDS` new words,
+or a final utterance (which then becomes the next question). A transcript that mostly repeats the
+answer is the speaker's echo: it is dropped and reported as `{"type": "echo", "text"}`.
+An `interrupt` message cancels a turn at once. Either way the client gets `{"type": "interrupted"}`
+and drops the audio it holds.
 
 `trace(kind, **data)`, when given, receives everything the Console's Conversations monitor
 shows (`basir.ask.monitor.Conversation.record`): the turn, each LLM request's messages, tool
@@ -28,6 +35,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import asdict
 import logging
+import re
 import time
 from typing import Any, Protocol
 
@@ -52,6 +60,15 @@ def _no_trace(kind: str, **data: Any) -> None:
 
 MAX_TOOL_ROUNDS = 2  # find_object, then the answer; a model that keeps calling tools is cut off
 HISTORY_TURNS = 4  # earlier question/answer pairs kept, so "and my keys?" makes sense
+BARGE_IN_WORDS = 2  # new words in a partial transcript that interrupt an answer
+ECHO_OVERLAP = 0.6  # a transcript whose words are mostly in the answer is the speaker's echo
+ECHO_WINDOW_S = 20.0  # the phone may still be playing an answer this long after it was all sent
+WORD = re.compile(r"\w+", re.UNICODE)
+
+
+def words(text: str) -> list[str]:
+    """Lower-case words, Arabic or Latin, without punctuation or Arabic diacritics."""
+    return WORD.findall(re.sub(r"[\u064B-\u0652\u0640]", "", text.lower()))
 
 
 class Speaker(Protocol):
@@ -90,6 +107,8 @@ class AskSession:
         self.muted = speaker is None
         self.history: list[dict[str, Any]] = []
         self.trace: Trace = trace or _no_trace
+        self.answer_so_far = ""  # of the latest turn: what an echo would repeat
+        self._turn_ended: float | None = None  # perf_counter when the latest turn's audio was all sent
         self._turn: asyncio.Task[None] | None = None
 
     # --- settings from the client ----------------------------------------------------------
@@ -127,6 +146,7 @@ class AskSession:
         lang = pick_lang(text, self.lang or lang_hint, self.default_lang)
         started = started or time.perf_counter()
         self.trace("turn_start", text=text, lang=lang, source=source, t0=started)
+        self.answer_so_far = ""
         self._turn = asyncio.create_task(self._run_turn(text, lang, started))
 
     async def wait(self) -> None:
@@ -152,6 +172,7 @@ class AskSession:
             sentences.put_nowait(None)
             await self.send({"type": "done", "text": answer, "lang": lang})
             await speaker
+            self._turn_ended = time.perf_counter()
             self.trace("turn_end", answer=answer)
             await self.send({"type": "turn_end"})
             self._remember(text, answer)
@@ -197,6 +218,7 @@ class AskSession:
                         self.trace("first_token")
                         first_token = False
                     answer += event.text
+                    self.answer_so_far = answer
                     self.trace("delta", text=event.text)
                     await self.send({"type": "delta", "text": event.text})
                     for sentence in buffer.feed(event.text):
@@ -278,21 +300,51 @@ class AskSession:
 
     # --- the transcript --------------------------------------------------------------------
 
+    @property
+    def answering(self) -> bool:
+        """A turn runs, or its audio may still be playing on the phone."""
+        recent = self._turn_ended is not None and time.perf_counter() - self._turn_ended < ECHO_WINDOW_S
+        return self.busy or recent
+
+    def is_echo(self, text: str) -> bool:
+        """Is *text* (heard while answering) mostly the answer itself, played back by the speaker?"""
+        heard = words(text)
+        if not heard or not self.answer_so_far or not self.answering:
+            return False
+        said = set(words(self.answer_so_far))
+        return sum(w in said for w in heard) / len(heard) >= ECHO_OVERLAP
+
+    def _new_words(self, text: str) -> int:
+        said = set(words(self.answer_so_far))
+        return sum(w not in said for w in words(text))
+
     async def listen(self, transcript: TranscriptEvents) -> None:
-        """Relay the transcript's events, and turn each final utterance into a turn."""
+        """Relay the transcript's events, turn each final utterance into a turn, and barge in on real speech."""
         async for event in transcript.events():
             kind = event.get("type")
             if kind == "speech_start":
                 self.trace("speech_start")
-                await self.send(event)
-                await self.interrupt()  # barge-in: talking over the answer stops it
+                await self.send(event)  # the client lowers the answer's volume; words decide below
             elif kind == "partial":
-                self.trace("partial", text=event.get("text", ""))
-                await self.send({"type": "partial", "text": event.get("text", ""), "lang": event.get("lang")})
+                text = event.get("text", "")
+                self.trace("partial", text=text)
+                await self.send({"type": "partial", "text": text, "lang": event.get("lang")})
+                if self.answering and not self.is_echo(text) and self._new_words(text) >= BARGE_IN_WORDS:
+                    self.trace("barge_in", text=text)
+                    if self.busy:
+                        await self.interrupt()
+                    else:  # the answer was all sent but may still be playing: tell the phone to stop it
+                        await self.send({"type": "stop_audio"})
+                    self._turn_ended = None  # stopped: the rest of this utterance is the user, not an echo
             elif kind == "final":
                 text = (event.get("text") or "").strip()
-                if text:
-                    await self.ask(text, event.get("lang"), source="voice")
+                if not text:
+                    continue
+                if self.is_echo(text):
+                    self.trace("echo", text=text)
+                    await self.send({"type": "echo", "text": text})
+                    continue
+                await self.ask(text, event.get("lang"), source="voice")  # interrupts a running turn first
             elif kind in ("discarded", "error"):
                 self.trace("discarded" if kind == "discarded" else "transcript_error", **event)
                 await self.send(event)

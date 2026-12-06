@@ -211,6 +211,10 @@ class Conversation:
             self._note(kind, "speech started")
         elif kind == "partial":
             self.monitor.publish({"type": "partial", "cid": self.id, "text": data.get("text", "")})
+        elif kind == "barge_in":
+            self._note(kind, f"talked over the answer: {data.get('text', '')}")
+        elif kind == "echo":
+            self._note(kind, f"ignored the answer's own echo: {data.get('text', '')}", level="warning")
         elif kind in ("discarded", "transcript_error"):
             self._note(kind, str(data.get("detail") or data.get("reason") or kind), level="warning")
         elif kind == "config":

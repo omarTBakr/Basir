@@ -33,8 +33,18 @@ Console Ask tab (mic, text) ── WS /ws/ask, POST /api/ask (:18000) ───�
 4. **Speaking.** The answer streams to the page as text. Each finished sentence goes to the
    speech service's `/tts` while the next is still being written. Arabic sentences use the
    tiny-voca voice and English sentences use Piper, chosen per sentence by its script.
-5. **Interrupting.** Talking over the answer, or pressing Stop, cancels it and drops the audio
-   the browser still holds.
+5. **Interrupting.** Pressing Stop cancels the answer at once. Talking over it also works,
+   because the microphone stays open while Basir speaks:
+   - `speech_start` alone only lowers the answer's volume. The phone's own speaker can trigger
+     the voice detector.
+   - The laptop interrupts when Whisper's transcript has words that are not in the answer:
+     2 new words in a partial transcript, or a whole new question.
+   - A transcript whose words are mostly the answer's (60 % or more) is the speaker's echo. It
+     is ignored and logged as `echo` on the Conversations tab.
+   - If the answer was already all sent but is still playing (up to 20 s later), the laptop
+     sends `stop_audio` instead.
+
+   Either way the browser drops the audio it holds, and an interrupted answer is not remembered.
 
 ### The language line
 
@@ -110,7 +120,8 @@ Server to client:
 - `ready` (with `speech`: whether voice is available).
 - From the transcript: `speech_start`, `partial`, `discarded`.
 - For each turn: `user`, `tool`, `delta`, `audio` followed by binary PCM, `done`, `turn_end`.
-- At any time: `interrupted`, `speech_error`, `error`.
+- At any time: `interrupted`, `stop_audio` (stop playing the last answer), `echo` (heard the
+  answer's own echo and ignored it), `speech_error`, `error`.
 
 The phone socket needs the device token as its first message, exactly like `/ws/stream`. On the
 Console, `OriginGuard` refuses pages from other sites.

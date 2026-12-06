@@ -4,20 +4,25 @@
         rgb/<t>.jpg              the colour JPEG exactly as the phone sent it (no re-encoding)
         depth/<t>.png            16-bit depth in millimetres (depth_scale 1000), upsampled with
                                  nearest-neighbour to the colour size so one set of intrinsics fits both
-        rgb.txt, depth.txt       TUM index files
-        groundtruth.txt          the ARCore pose T_world_cam: t tx ty tz qx qy qz qw
-        associations.txt         t rgb t depth
-        associations_with_gt.txt t rgb t depth t tx ty tz qx qy qz qw   (what TUMDatasetSource reads)
-        t_wall.txt               t <server wall-clock receipt time>
-        intrinsics.json          fx fy cx cy width height depth_scale, from the first frame
+        rgb.txt                  every frame: t rgb/<t>.jpg
+        depth.txt                frames with depth
+        groundtruth.txt          frames with a pose: the ARCore T_world_cam, t tx ty tz qx qy qz qw
+        associations.txt         frames with depth: t rgb t depth
+        associations_with_gt.txt frames with depth and a pose: t rgb t depth t tx ty tz qx qy qz qw
+        t_wall.txt               every frame: t <server wall-clock receipt time>
+        intrinsics.json          fx fy cx cy width height depth_scale, from the first frame that has them
         session.json             device, session id, start, frame counts
 
 `t` is the phone's own timestamp (seconds). Every text file is appended one line per frame and
 flushed, so a crash or a dropped connection loses nothing already written; recording again with
 the same session id appends to the same folder. Writing runs on one background thread with a
 bounded queue: the event loop never waits for the disk, and frames are dropped (and counted)
-if the disk falls behind. Frames without depth or without a pose are counted and skipped: the
-TUM layout needs both.
+if the disk falls behind.
+
+Colour-only streams (the camera mode: no depth, no pose, no intrinsics) are recorded too: they
+fill rgb.txt and t_wall.txt only, and `TUMDatasetSource` replays them from rgb.txt with
+`require_pose=False`. Frames with depth and a pose also go into the associations files, so an AR
+recording replays exactly like a TUM sequence.
 """
 
 from __future__ import annotations
@@ -97,8 +102,8 @@ class SessionRecorder:
         (self.root / "depth").mkdir(exist_ok=True)
         self.started = time.time()
         self.written = self._count_existing()
-        self.skipped_no_depth = 0
-        self.skipped_no_pose = 0
+        self.depth_frames = 0
+        self.pose_frames = 0
         self.dropped = 0
         self.error: str | None = None
         self._size: tuple[int, int] | None = None
@@ -117,12 +122,6 @@ class SessionRecorder:
 
     def submit(self, frame: RecordedFrame) -> None:
         """Queue one frame (never blocks)."""
-        if frame.depth is None or frame.depth_meta is None:
-            self.skipped_no_depth += 1
-            return
-        if frame.pose is None or frame.intrinsics is None:
-            self.skipped_no_pose += 1
-            return
         try:
             self._queue.put_nowait(frame)
         except queue.Full:
@@ -135,8 +134,9 @@ class SessionRecorder:
             "session": self.session_id,
             "folder": str(self.root),
             "frames": self.written,
-            "skipped_no_depth": self.skipped_no_depth,
-            "skipped_no_pose": self.skipped_no_pose,
+            "depth_frames": self.depth_frames,
+            "pose_frames": self.pose_frames,
+            "colour_only": self.depth_frames == 0 and self.pose_frames == 0,
             "dropped": self.dropped,
             "seconds": round(time.time() - self.started, 1),
             "error": self.error,
@@ -167,30 +167,29 @@ class SessionRecorder:
             self._write_session()
 
     def _write(self, frame: RecordedFrame) -> None:
-        assert frame.intrinsics is not None and frame.depth is not None and frame.depth_meta is not None
-        assert frame.pose is not None
         k = frame.intrinsics
-        size = (int(k["width"]), int(k["height"]))
-        if self._size is None:
-            self._size = size
+        if k is not None and self._size is None:
+            self._size = (int(k["width"]), int(k["height"]))
             if not (self.root / "intrinsics.json").is_file():
                 intrinsics = {key: float(k[key]) for key in ("fx", "fy", "cx", "cy")}
-                intrinsics |= {"width": size[0], "height": size[1], "depth_scale": DEPTH_SCALE}
+                intrinsics |= {"width": self._size[0], "height": self._size[1], "depth_scale": DEPTH_SCALE}
                 (self.root / "intrinsics.json").write_text(json.dumps(intrinsics, indent=2))
         t = f"{frame.timestamp:.6f}"
-        rgb, depth = f"rgb/{t}.jpg", f"depth/{t}.png"
+        rgb = f"rgb/{t}.jpg"
         (self.root / rgb).write_bytes(frame.jpeg)
-        if not cv2.imwrite(str(self.root / depth), depth_png(frame.depth, frame.depth_meta, self._size)):
-            raise OSError(f"could not write {depth}")
-        pose = pose_line(frame.timestamp, frame.pose)
-        lines = {
-            "rgb": f"{t} {rgb}",
-            "depth": f"{t} {depth}",
-            "groundtruth": pose,
-            "associations": f"{t} {rgb} {t} {depth}",
-            "associations_with_gt": f"{t} {rgb} {t} {depth} {pose}",
-            "t_wall": f"{t} {frame.received_wall:.6f}",
-        }
+        lines = {"rgb": f"{t} {rgb}", "t_wall": f"{t} {frame.received_wall:.6f}"}
+        pose = pose_line(frame.timestamp, frame.pose) if frame.pose is not None else None
+        if pose is not None:
+            lines["groundtruth"] = pose
+            self.pose_frames += 1
+        if frame.depth is not None and frame.depth_meta is not None and self._size is not None:
+            depth = f"depth/{t}.png"
+            if not cv2.imwrite(str(self.root / depth), depth_png(frame.depth, frame.depth_meta, self._size)):
+                raise OSError(f"could not write {depth}")
+            lines |= {"depth": f"{t} {depth}", "associations": f"{t} {rgb} {t} {depth}"}
+            if pose is not None:
+                lines["associations_with_gt"] = f"{t} {rgb} {t} {depth} {pose}"
+            self.depth_frames += 1
         for name, line in lines.items():
             self._files[name].write(line + "\n")
             self._files[name].flush()
@@ -218,10 +217,11 @@ class SessionRecorder:
             "source": "Basir phone page (WebXR, ARCore)",
             "started": self.started,
             "frames": self.written,
-            "skipped_no_depth": self.skipped_no_depth,
-            "skipped_no_pose": self.skipped_no_pose,
+            "depth_frames": self.depth_frames,
+            "pose_frames": self.pose_frames,
             "dropped": self.dropped,
             "depth_scale": DEPTH_SCALE,
+            "intrinsics": "intrinsics.json" if (self.root / "intrinsics.json").is_file() else "unknown (camera mode)",
             "error": self.error,
         }
         try:
@@ -230,7 +230,7 @@ class SessionRecorder:
             logger.warning("Could not write session.json for %s", self.session_id)
 
     def _count_existing(self) -> int:
-        path = self.root / "associations_with_gt.txt"
+        path = self.root / "rgb.txt"
         if not path.is_file():
             return 0
         return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#"))
