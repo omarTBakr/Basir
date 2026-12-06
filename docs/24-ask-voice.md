@@ -67,6 +67,21 @@ them first. `stack.sh up --voice` warns when it sees them.
 - Whisper moves itself to the CPU when the GPU has less than `SPEECH_GPU_MIN_FREE_MB` free.
   Transcripts then take a few seconds instead of half a second.
 
+### Measured (2026-12-06, RTX 4060 8 GB)
+
+Timed from the question's text reaching the session (Whisper's own decode, about half a second, comes before this):
+
+| Question | First text | First audio | Last audio generated |
+|---|---|---|---|
+| Where is my water bottle? | 0.46 s | 0.72 s | 1.01 s |
+| وين زجاجة المية؟ | 0.43 s | 0.87 s | 1.58 s |
+| Where are my keys? | 0.48 s | 0.68 s | 1.01 s |
+| فين مفاتيحي؟ | 0.42 s | 0.74 s | 1.51 s |
+
+Each answer includes one `find_object` call. GPU memory: 6.7 of 8 GB with Gemma (about 4 GB), Whisper,
+the Console's worker, notebookllm-minus's speech process (1.2 GB) and the browser. Only the base
+Whisper is installed; the Arabic-dialect model is not converted yet.
+
 ## Settings
 
 | Setting (`env/.env`) | Default | Does |
