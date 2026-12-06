@@ -102,21 +102,92 @@ async def test_bad_tool_calls_become_readable_answers() -> None:
 
 
 async def test_tool_passes_a_positive_time_window_only() -> None:
-    seen: list[tuple[str, float | None]] = []
+    seen: list[tuple[str, float | None, str | None]] = []
 
     class Spy:
-        async def find(self, phrase: str, since_minutes: float | None = None) -> FindResult:
-            seen.append((phrase, since_minutes))
+        async def find(
+            self, phrase: str, since_minutes: float | None = None, phrase_en: str | None = None
+        ) -> FindResult:
+            seen.append((phrase, since_minutes, phrase_en))
             return FindResult(phrase, "found", "ok", [Sighting(42.0, "realme-14", "kf-1", 0.9)])
 
-    await run_tool("find_object", {"phrase": "مفاتيح", "since_minutes": 30}, Spy())
+    await run_tool("find_object", {"phrase": "مفاتيح", "phrase_en": "keys", "since_minutes": 30}, Spy())
     await run_tool("find_object", {"phrase": "keys", "since_minutes": -5}, Spy())
-    assert seen == [("مفاتيح", 30.0), ("keys", None)]
+    assert seen == [("مفاتيح", 30.0, "keys"), ("keys", None, None)]
 
 
 def test_find_result_json_keeps_arabic_readable() -> None:
     payload = json.loads(FindResult("مفاتيح", "no_memory", "x").to_json())
     assert payload["phrase"] == "مفاتيح" and "مفاتيح" in FindResult("مفاتيح", "no_memory", "x").to_json()
+
+
+def test_the_model_reads_when_and_where_not_ids_or_boxes() -> None:
+    sighting = Sighting(130.0, "realme-14", "kf-1", 0.9, seen="2 minutes ago", det_score=0.6, box=[1.0, 2.0, 3.0, 4.0])
+    payload = json.loads(FindResult("keys", "found", "ok", [sighting]).to_json())
+    assert payload["sightings"] == [
+        {"seen": "2 minutes ago", "seen_seconds_ago": 130.0, "device": "realme-14", "score": 0.9}
+    ]
+
+
+def test_find_object_asks_for_the_english_name_too() -> None:
+    from basir.ask.tools import FIND_OBJECT
+
+    assert FIND_OBJECT["function"]["parameters"]["required"] == ["phrase", "phrase_en"]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [
+        (3, "just now"),
+        (45, "45 seconds ago"),
+        (60, "1 minute ago"),
+        (200, "3 minutes ago"),
+        (7300, "2 hours ago"),
+        (90000, "1 day ago"),
+    ],
+)
+def test_ages_read_naturally(seconds: float, text: str) -> None:
+    from basir.ask.tools import describe_age
+
+    assert describe_age(seconds) == text
+
+
+async def test_a_found_object_sends_a_sighting_with_its_image() -> None:
+    class Found:
+        async def find(
+            self, phrase: str, since_minutes: float | None = None, phrase_en: str | None = None
+        ) -> FindResult:
+            return FindResult(
+                phrase,
+                "found",
+                "ok",
+                [Sighting(130.0, "realme-14", "kf-1", 0.9, seen="2 minutes ago", box=[1, 2, 3, 4])],
+            )
+
+    llm = ScriptedLLM(
+        [ToolCall("c1", "find_object", '{"phrase": "keys", "phrase_en": "keys"}'), Finished("tool_calls")],
+        [TextDelta("On the desk."), Finished("stop")],
+    )
+    sent: list[Any] = []
+
+    async def send(event: Any) -> None:
+        sent.append(event)
+
+    session = AskSession(
+        llm, Found(), send, sighting_url=lambda s, phrase: f"/memory/sighting.jpg?k={s.keyframe_id}&p={phrase}"
+    )
+    await session.ask("where are my keys")
+    await session.wait()
+    sighting = next(e for e in sent if isinstance(e, dict) and e["type"] == "sighting")
+    assert sighting == {
+        "type": "sighting",
+        "phrase": "keys",
+        "seen": "2 minutes ago",
+        "seen_s_ago": 130.0,
+        "device": "realme-14",
+        "keyframe_id": "kf-1",
+        "image": "/memory/sighting.jpg?k=kf-1&p=keys",
+    }
 
 
 # --- the LLM client --------------------------------------------------------------------------

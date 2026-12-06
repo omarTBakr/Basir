@@ -51,6 +51,12 @@
     .caption:empty { display: none; }
     #overlay-heard { color: #d1d5db; font-size: 15px; }
     #overlay-answer { font-size: 18px; max-height: 30vh; overflow-y: auto; pointer-events: auto; }
+    /* Where the object was seen: the keyframe with its mask and box; tap to enlarge. */
+    .sighting { pointer-events: auto; max-width: 92%; padding: 6px; border-radius: 12px; background: rgba(0,0,0,.65); text-align: center; }
+    .sighting img { display: block; width: 100%; max-height: 26vh; object-fit: contain; border-radius: 8px; background: #000; }
+    .sighting.big { position: fixed; inset: 8vh 3vw auto; max-width: none; z-index: 20; }
+    .sighting.big img { max-height: 70vh; }
+    .sighting div { margin-top: 4px; font-size: 14px; color: #d1d5db; }
     #overlay .ask-state { margin: 0; padding: 3px 12px; border-radius: 999px; font-size: 15px; color: #fff; background: rgba(0,0,0,.6); }
     button.talk { background: #1e3a5f; border-color: var(--accent); touch-action: none; user-select: none; -webkit-user-select: none; }
     button.talk.on { background: #dc2626; border-color: #dc2626; color: #fff; }
@@ -129,6 +135,7 @@
       </div>
       <p id="ask-heard" class="muted" dir="auto"></p>
       <p id="ask-answer" dir="auto"></p>
+      <div class="sighting" id="ask-sighting" hidden><img id="ask-sighting-img" alt="Where it was seen"><div id="ask-sighting-text" dir="auto"></div></div>
     </section>
 
     <section class="card" id="s-error" hidden>
@@ -142,6 +149,7 @@
     <div class="bar top"><span id="overlay-text">Streaming…</span><span class="rec-dot" id="rec-dot" hidden>● REC</span></div>
     <div class="bad banner" id="overlay-warn" hidden></div>
     <div class="stage">
+      <div class="sighting" id="overlay-sighting" hidden><img id="overlay-sighting-img" alt="Where it was seen"><div id="overlay-sighting-text" dir="auto"></div></div>
       <div class="caption" id="overlay-heard" dir="auto"></div>
       <div class="caption" id="overlay-answer" dir="auto"></div>
       <div class="ask-state" id="overlay-state"></div>

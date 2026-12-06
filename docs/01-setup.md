@@ -65,6 +65,13 @@ Only what the built phases use is configurable. Each later phase adds its own se
 | `MAP_VOXEL_M` | `0.02` | Live map voxel size in metres |
 | `MAP_KEYFRAME_M`, `MAP_KEYFRAME_DEG` | `0.05`, `5` | A frame is fused into the live map after the camera moved this far or turned this much |
 | `MAP_MAX_POINTS` | `2000000` | Most voxels per live map |
+| `PERCEPTION_MODEL` | `siglip` | `siglip`: the GPU worker loads SigLIP 2 (and Grounding DINO / SAM 2 on demand) for the keyframe memory ([26](26-memory.md)); `stub`: no memory (tests) |
+| `MEMORY_DB_URL` | empty | Keyframe memory database; empty means the stack's Postgres on `POSTGRES_PORT` with `env/stack.env`'s credentials, database `basir` |
+| `KEYFRAME_DIR` | `~/.local/share/basir/keyframes` | Where keyframe JPEGs (and depth PNGs) are written; keep it off the USB drive |
+| `KEYFRAME_INTERVAL_S` | `1.0` | Colour only: at most one keyframe candidate per this many seconds per phone |
+| `KEYFRAME_BLUR_MIN` | `60` | Absolute sharpness floor; the main blur check is relative to the phone's recent frames |
+| `KEYFRAME_NOVELTY_MAX` | `0.92` | A candidate is stored only if its cosine to the phone's last keyframe is below this |
+| `LOCATE_TOP_K`, `LOCATE_DET_MIN` | `20`, `0.35` | Keyframes searched per question, and the detector score a sighting needs |
 
 Derived values are read-only properties on `Settings`, not settings: `datasets_dir`, `outputs_dir`, `mlflow_uri`, `mlflow_artifacts_dir`, `mlflow_ui_url`, `devices_file`, `certs_dir`, `live_map_dir`, `langfuse_enabled`, `effective_device` (with `auto` resolved) and `default_camera_intrinsics` (the TUM / Kinect v1 camera, used when a dataset has no calibration of its own; see [Geometry](02-geometry.md#camera-intrinsics)).
 

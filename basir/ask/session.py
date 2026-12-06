@@ -45,7 +45,7 @@ from basir.ask.llm import Finished, LLMClient, LLMError, TextDelta, ToolCall
 from basir.ask.prompts import system_prompt
 from basir.ask.sentences import SentenceBuffer
 from basir.ask.speech import SpeechUnavailable, SpokenAudio
-from basir.ask.tools import TOOLS, Locator, run_tool
+from basir.ask.tools import TOOLS, FindResult, Locator, Sighting, run_tool
 from utilities.tracing import observe
 
 logger = logging.getLogger("basir.ask")
@@ -95,8 +95,10 @@ class AskSession:
         default_lang: str = "en",
         mode: str = "voice",
         trace: Trace | None = None,
+        sighting_url: Callable[[Sighting, str], str] | None = None,
     ) -> None:
         self.llm = llm
+        self.sighting_url = sighting_url  # signs the image URL sent with a "sighting" event
         self.locator = locator
         self.send = send
         self.speaker = speaker
@@ -244,10 +246,27 @@ class AskSession:
                 ASK_TOOL_CALLS.labels(call.name, result.status).inc()
                 self.trace("tool", name=call.name, arguments=call.arguments, result=asdict(result))
                 await self.send({"type": "tool", "name": call.name, "phrase": result.phrase, "status": result.status})
+                if result.status == "found" and result.sightings:
+                    await self._show_sighting(result)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result.to_json()})
         if rest := buffer.flush():
             sentences.put_nowait(rest)
         return answer.strip()
+
+    async def _show_sighting(self, result: FindResult) -> None:
+        """Tell the page where the object was seen, with the keyframe image (box + mask) to show."""
+        best = result.sightings[0]
+        event: dict[str, Any] = {
+            "type": "sighting",
+            "phrase": result.phrase,
+            "seen": best.seen,
+            "seen_s_ago": best.seen_seconds_ago,
+            "device": best.device,
+            "keyframe_id": best.keyframe_id,
+        }
+        if self.sighting_url is not None:
+            event["image"] = self.sighting_url(best, result.phrase)
+        await self.send(event)
 
     async def _speak(self, sentences: asyncio.Queue[str | None], started: float) -> None:
         """Speak each sentence in order while the answer goes on being written."""

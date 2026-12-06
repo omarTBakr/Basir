@@ -1,0 +1,212 @@
+"""Perception models, inside the GPU worker process (never imported by the server process).
+
+- SigLIP 2 (base/256, 768-d): image and text embeddings in one space; multilingual text, so
+  Arabic phrases work. Loaded at start and kept resident (~0.4 GB fp16).
+- Grounding DINO tiny: open-vocabulary boxes for an English phrase, at question time only.
+- SAM 2.1 tiny: an instance mask from the winning box, at question time only.
+
+Grounding DINO and SAM 2 load on first use and are freed after `idle_unload_s` without use, so
+they only hold GPU memory around questions. Every model is pinned to a Hugging Face revision.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import time
+from typing import Any
+
+import cv2
+import numpy as np
+
+logger = logging.getLogger("basir.memory.models")
+
+SIGLIP = ("google/siglip2-base-patch16-256", "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab")
+DINO = ("IDEA-Research/grounding-dino-tiny", "a2bb814dd30d776dcf7e30523b00659f4f141c71")
+SAM = ("facebook/sam2.1-hiera-tiny", "de431c4043854a71d8101e17995dfe596bf101a5")
+TEXT_LENGTH = 64  # SigLIP 2 was trained with text padded to 64 tokens
+DETECTOR_NAME = "grounding-dino-tiny"
+# Keyframes are 640x480: detect at that size instead of the processor's default 800 px shortest side,
+# which upscales (no new detail) and roughly doubles the deformable attention's memory.
+DETECT_SIZE = {"shortest_edge": 480, "longest_edge": 800}
+
+
+def decode_rgb(jpeg: bytes) -> np.ndarray:
+    bgr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("undecodable JPEG")
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
+class PerceptionModel:
+    """What the worker runs for the keyframe memory."""
+
+    detector_name = DETECTOR_NAME
+
+    def __init__(self, device: str, idle_unload_s: float = 600.0) -> None:
+        import torch
+        from transformers import AutoModel, AutoProcessor
+
+        self.torch = torch
+        self.device = device
+        self.dtype = torch.float16 if device.startswith("cuda") else torch.float32
+        self.detector_dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
+        self.idle_unload_s = idle_unload_s
+        name, revision = SIGLIP
+        self.siglip_processor = AutoProcessor.from_pretrained(name, revision=revision)
+        self.siglip = AutoModel.from_pretrained(name, revision=revision, torch_dtype=self.dtype).to(device).eval()
+        self._dino: Any = None
+        self._sam: Any = None
+        self._last_query = 0.0
+        self.memory: dict[str, float] = {"siglip_gb": self._allocated_gb()}
+
+    # --- embeddings ----------------------------------------------------------------------
+
+    def embed_images(self, jpegs: list[bytes]) -> np.ndarray:
+        images = [decode_rgb(j) for j in jpegs]
+        with self.torch.inference_mode():
+            inputs = self.siglip_processor(images=images, return_tensors="pt").to(self.device)
+            features = self.siglip.get_image_features(pixel_values=inputs["pixel_values"].to(self.dtype))
+        return self._normalised(features)
+
+    def embed_text(self, texts: list[str]) -> np.ndarray:
+        with self.torch.inference_mode():
+            inputs = self.siglip_processor(
+                text=[t.lower() for t in texts],
+                padding="max_length",
+                max_length=TEXT_LENGTH,
+                truncation=True,
+                return_tensors="pt",
+            ).to(self.device)
+            features = self.siglip.get_text_features(**inputs)
+        return self._normalised(features)
+
+    def _normalised(self, features: Any) -> np.ndarray:
+        if not isinstance(features, self.torch.Tensor):  # newer transformers return an output object
+            features = features.pooler_output
+        features = features.float()
+        features = features / features.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+        return features.cpu().numpy().astype(np.float32)
+
+    # --- detection and segmentation (loaded on first question) ---------------------------
+
+    def detect(
+        self, jpegs: list[bytes], phrase: str, box_threshold: float = 0.25, batch: int = 1
+    ) -> list[list[dict[str, Any]]]:
+        """Boxes for `phrase` in each image: [{"box": [x0, y0, x1, y1], "score": s}, ...], best first."""
+        processor, model = self._load_dino()
+        text = phrase.strip().lower().rstrip(".") + "."
+        out: list[list[dict[str, Any]]] = []
+        for i in range(0, len(jpegs), batch):
+            images = [decode_rgb(j) for j in jpegs[i : i + batch]]
+            with self.torch.inference_mode():
+                inputs = processor(images=images, text=[text] * len(images), size=DETECT_SIZE, return_tensors="pt").to(
+                    self.device
+                )
+                inputs["pixel_values"] = inputs["pixel_values"].to(self.detector_dtype)
+                outputs = model(**inputs)
+                results = processor.post_process_grounded_object_detection(
+                    outputs,
+                    inputs["input_ids"],
+                    threshold=box_threshold,
+                    text_threshold=box_threshold,
+                    target_sizes=[img.shape[:2] for img in images],
+                )
+            for result in results:
+                pairs = sorted(
+                    (
+                        (round(float(score), 4), [round(float(v), 1) for v in box.tolist()])
+                        for box, score in zip(result["boxes"], result["scores"], strict=True)
+                    ),
+                    reverse=True,
+                )
+                out.append([{"box": box, "score": score} for score, box in pairs[:5]])
+        return out
+
+    def segment(self, jpeg: bytes, box: list[float]) -> bytes:
+        """The instance mask inside `box` as a PNG (0/255, the image's size)."""
+        processor, model = self._load_sam()
+        image = decode_rgb(jpeg)
+        with self.torch.inference_mode():
+            inputs = processor(images=image, input_boxes=[[box]], return_tensors="pt").to(self.device)
+            outputs = model(**inputs, multimask_output=False)
+            masks = processor.post_process_masks(outputs.pred_masks.cpu(), inputs["original_sizes"].cpu())[0]
+        mask = np.asarray(masks).reshape(-1, image.shape[0], image.shape[1])[0] > 0
+        ok, png = cv2.imencode(".png", mask.astype(np.uint8) * 255)
+        if not ok:
+            raise ValueError("could not encode the mask")
+        return png.tobytes()
+
+    def _load_dino(self) -> tuple[Any, Any]:
+        self._last_query = time.monotonic()
+        if self._dino is None:
+            from transformers import AutoProcessor, GroundingDinoForObjectDetection
+
+            name, revision = DINO
+            before = self._allocated_gb()
+            processor = AutoProcessor.from_pretrained(name, revision=revision)
+            # bfloat16 on the GPU: half the memory of fp32, and its range avoids fp16's overflow in
+            # Grounding DINO's deformable attention. The RTX 4060 (Ada) supports it natively.
+            model = GroundingDinoForObjectDetection.from_pretrained(
+                name, revision=revision, torch_dtype=self.detector_dtype
+            )
+            model = model.to(self.device).eval()  # type: ignore[arg-type]
+            self._dino = (processor, model)
+            self.memory["dino_gb"] = self._allocated_gb() - before
+            logger.info("Loaded %s (%.2f GB)", name, self.memory["dino_gb"])
+        return self._dino
+
+    def _load_sam(self) -> tuple[Any, Any]:
+        self._last_query = time.monotonic()
+        if self._sam is None:
+            from transformers import Sam2Model, Sam2Processor
+
+            name, revision = SAM
+            before = self._allocated_gb()
+            processor = Sam2Processor.from_pretrained(name, revision=revision)
+            model = Sam2Model.from_pretrained(name, revision=revision)
+            model = model.to(self.device).eval()  # type: ignore[arg-type]
+            self._sam = (processor, model)
+            self.memory["sam_gb"] = self._allocated_gb() - before
+            logger.info("Loaded %s (%.2f GB)", name, self.memory["sam_gb"])
+        return self._sam
+
+    def idle(self) -> None:
+        """Free Grounding DINO and SAM 2 after `idle_unload_s` without a question."""
+        if (self._dino or self._sam) and time.monotonic() - self._last_query > self.idle_unload_s:
+            self._dino = self._sam = None
+            if self.device.startswith("cuda"):
+                self.torch.cuda.empty_cache()
+            logger.info("Unloaded the detector and the segmenter after %.0f s idle", self.idle_unload_s)
+
+    def _allocated_gb(self) -> float:
+        if not self.device.startswith("cuda"):
+            return 0.0
+        return float(self.torch.cuda.memory_allocated()) / 1e9
+
+
+def mask_overlay(jpeg: bytes, box: list[float] | None, mask_png: bytes | None, label: str = "") -> bytes:
+    """The keyframe with the mask tinted and the box drawn, as a JPEG (for the phone and the Console)."""
+    bgr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("undecodable JPEG")
+    colour = np.array([255, 140, 30], np.float32)  # BGR: Basir blue
+    if mask_png:
+        mask = cv2.imdecode(np.frombuffer(mask_png, np.uint8), cv2.IMREAD_GRAYSCALE)
+        if mask is not None and mask.shape == bgr.shape[:2]:
+            on = mask > 127
+            bgr[on] = (bgr[on] * 0.45 + colour * 0.55).astype(np.uint8)
+            contours, _ = cv2.findContours(on.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            cv2.drawContours(bgr, contours, -1, (255, 255, 255), 2)
+    if box:
+        x0, y0, x1, y1 = (round(v) for v in box)
+        cv2.rectangle(bgr, (x0, y0), (x1, y1), (255, 160, 60), 2)
+        if label and label.isascii():  # OpenCV cannot draw Arabic script
+            cv2.putText(bgr, label, (x0 + 3, max(14, y0 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(
+                bgr, label, (x0 + 3, max(14, y0 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA
+            )
+    ok, out = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    if not ok:
+        raise ValueError("could not encode the overlay")
+    return io.BytesIO(out.tobytes()).getvalue()

@@ -1,39 +1,39 @@
 @startuml
 !include ../_style.iuml
-title Ingest — from a frame to a keyframe row in pgvector (Phase 1)
+title Ingest — from a streamed frame to a keyframe row in pgvector (Phase 1, as built)
 autonumber "<b>0"
 
-participant "FrameSource\n(phone / replay)" as src
-participant "KeyframeSelector" as ks
-queue "GPU queue\n(latest-frame, batched)" as q
-participant "Embedder\n(SigLIP 2 image)" as emb
-database "KeyframeStore\n(JPEG + depth PNG, NVMe)" as kfs
-database "MemoryStore\n(Postgres + pgvector)" as store
+participant "Phone ingest\n(basir/api/ingest.py)" as ing
+participant "KeyframeMemory.offer\n(basir/memory/service.py)" as mem
+participant "CandidateGate\n(per phone)" as gate
+queue "asyncio queue\n(32 candidates)" as q
+participant "embedder task" as task
+participant "GPU worker\n(SigLIP 2 image)" as gpu
+participant "Novelty\n(per phone)" as nov
+database "MemoryStore\n(pgvector + KEYFRAME_DIR)" as store
 
-src -> ks : Frame{rgb, depth?, K, pose?, t_sensor}\n+ device, session, t_wall
-alt pose moved ≥ 15 cm / 10°, or 2 s without pose\n(cap 2 per second per phone)
-  ks -> q : candidate
-  note right of q
-    Ingest never blocks: a phone's older
-    candidate is replaced by its newest.
-  end note
-else
-  ks -> ks : skip
+ing -> mem : offer(device, session, jpeg, wall, t_sensor,\npose?, intrinsics?, depth?)  — every frame
+mem -> gate : offer(jpeg, wall, pose)
+alt too soon (colour: < 1 s; pose: not moved 15 cm / 10°; > 2 per s)
+  gate --> mem : false
+else blurred: sharpness < 0.5 × median of the last 15,\nor < KEYFRAME_BLUR_MIN
+  gate --> mem : false (blurred += 1)
+else candidate
+  gate --> mem : true
+  mem -> q : put_nowait (full → dropped, never blocks ingest)
 end
-
-q -> emb : whole keyframe (batched across phones)
-emb --> q : 768-d embedding (normalised)
-alt cosine to the last stored keyframe < 0.92
-  q -> kfs : save JPEG + 16-bit depth PNG (mm)
-  kfs --> q : jpeg_path, depth_path
-  q -> store : INSERT keyframes(embedding, device, session,\nt_wall, pose, intrinsics, paths)
-else near-duplicate view
-  q -> q : drop (nothing stored)
+loop embedder task
+  task -> q : up to 8 candidates
+  task -> gpu : embed_images(jpegs) via ProcessBackend.request
+  gpu --> task : unit vectors (768-d)
+  loop each candidate
+    task -> nov : keep(embedding)
+    alt cosine to the phone's last keyframe ≥ 0.92
+      nov --> task : false (similar)
+    else new view
+      nov --> task : true
+      task -> store : insert(NewKeyframe): JPEG (+ depth PNG) on disk,\nrow with pose, intrinsics, embedding
+    end
+  end
 end
-
-note over emb, store
-  No detector and no segmenter run here: objects are found
-  only when someone asks (see query_where_is).
-  Pose and depth are stored now so Phase 3 can place a mask in 3D.
-end note
 @enduml

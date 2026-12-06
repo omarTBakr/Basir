@@ -54,6 +54,7 @@ def test_typed_question_gets_the_answer_and_the_tool_calls(client: TestClient) -
         "answer": "I have not seen it yet.",
         "lang": "en",
         "tools": [{"name": "find_object", "phrase": "water bottle", "status": "no_memory"}],
+        "sightings": [],
     }
 
 

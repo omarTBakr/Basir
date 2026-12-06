@@ -4,8 +4,9 @@ The **Ask** tab in the Console and a **Hold to ask** button on the phone page le
 "where is my water bottle?" by voice or by typing, in Arabic or English. Basir answers in the
 same language, in writing and out loud.
 
-Until Phase 1 builds the keyframe memory, the answer is honest: nothing has been remembered yet.
-The whole voice loop works today, and Phase 1's search plugs into one tool.
+The answer comes from the keyframe memory ([26](26-memory.md)): "I saw your chair 3 minutes ago,
+the picture is on your screen", with the keyframe and the object's mask shown on the phone and in
+the Ask tab. When the memory is off (no database), the answer says nothing has been remembered yet.
 
 ## How it works
 
@@ -16,7 +17,8 @@ Console Ask tab (mic, text) ── WS /ws/ask, POST /api/ask (:18000) ───�
   AskSession (basir/ask/session.py)
     speech → Whisper transcript (+ its language)            speech service :18090
     → Gemma 4 with the find_object tool                      llm (llama.cpp) :18085
-        find_object(phrase) → Locator                         NoMemoryYet until Phase 1
+        find_object(phrase, phrase_en) → MemoryLocator        keyframe memory (docs/26)
+    → a "sighting" event with the signed picture link
     → answer streamed as text, each sentence spoken            speech service /tts
 ```
 
@@ -27,8 +29,9 @@ Console Ask tab (mic, text) ── WS /ws/ask, POST /api/ask (:18000) ───�
 2. **Transcribing.** faster-whisper large-v3-turbo transcribes it and detects whether it was
    Arabic or English. Arabic goes to the Arabic-dialect Whisper when its model is installed.
 3. **Answering.** Gemma 4 E4B gets a system prompt in the question's language. It calls
-   `find_object(phrase)` when you ask where something is. The tool's answer comes from a
-   `Locator`; until Phase 1 that is `NoMemoryYet`. Thinking is off, because a spoken answer
+   `find_object(phrase, phrase_en)` when you ask where something is (`phrase_en` is the name in
+   English, for the detector). The tool's answer comes from the `MemoryLocator`, or `NoMemoryYet`
+   when the memory is off. Thinking is off, because a spoken answer
    would wait for every hidden token.
 4. **Speaking.** The answer streams to the page as text. Each finished sentence goes to the
    speech service's `/tts` while the next is still being written. Arabic sentences use the
@@ -88,7 +91,8 @@ Timed from the question's text reaching the session (Whisper's own decode, about
 | Where are my keys? | 0.48 s | 0.68 s | 1.01 s |
 | فين مفاتيحي؟ | 0.42 s | 0.74 s | 1.51 s |
 
-Each answer includes one `find_object` call. GPU memory: 6.7 of 8 GB with Gemma (about 4 GB), Whisper,
+Each answer includes one `find_object` call. These timings are from before the memory existed
+([26](26-memory.md#5-measured-rtx-4060-laptop-fr1_room-46-keyframes) has them with it). GPU memory then: 6.7 of 8 GB with Gemma (about 4 GB), Whisper,
 the Console's worker, notebookllm-minus's speech process (1.2 GB) and the browser. Only the base
 Whisper is installed; the Arabic-dialect model is not converted yet.
 

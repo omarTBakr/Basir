@@ -148,9 +148,21 @@ def test_airflow_runs_basir_steps_with_host_paths(compose_config: dict[str, Any]
     assert "temporal" not in json.dumps(compose_config).lower()
 
 
-def test_postgres_creates_the_airflow_database() -> None:
+def test_postgres_creates_the_airflow_and_memory_databases() -> None:
     script = (DOCKER / "postgres" / "init-databases.sh").read_text()
-    assert "for db in mlflow airflow; do" in script and "temporal" not in script
+    assert "for db in mlflow airflow basir; do" in script and "temporal" not in script
+
+
+def test_postgres_stays_on_alpine_with_a_pinned_pgvector(compose_config: dict[str, Any]) -> None:
+    """The volume's en_US.utf8 collation is musl's: a Debian (glibc) image would corrupt text indexes."""
+    service = compose_config["services"]["postgres"]
+    dockerfile = (DOCKER / "postgres" / "Dockerfile").read_text()
+    assert service["image"] == "basir/postgres:17.10-pgvector0.8.7"
+    assert "FROM postgres:17.10-alpine" in dockerfile
+    assert (
+        "PGVECTOR_VERSION=v0.8.7" in dockerfile
+        and "PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876" in dockerfile
+    )
 
 
 def test_mlflow_artifacts_default_to_the_project_folder(compose_config: dict[str, Any]) -> None:

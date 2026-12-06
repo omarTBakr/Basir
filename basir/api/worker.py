@@ -4,8 +4,11 @@ The server process never touches CUDA: torch is imported, and the model loaded, 
 inside the spawned child, once. Batches go over a pipe as lists of JPEG bytes; the
 child answers with the batch's inference time.
 
-`StubModel` stands in for perception until Phase 1: it decodes and resizes each JPEG and
-runs one convolution on the GPU (CPU if there is none), so timings are realistic.
+`StubModel` times every streamed batch: it decodes and resizes each JPEG and runs one
+convolution on the GPU (CPU if there is none). With `perception=True` the child also loads
+`basir.memory.models.PerceptionModel` (SigLIP 2 resident; Grounding DINO and SAM 2 on first
+question) and answers typed requests: `request("embed_images" | "embed_text" | "detect" |
+"segment", payload)`. Requests and batches share the pipe, one at a time.
 
 Lifecycle: `start` raises a clear `RuntimeError` (and cleans up the pipe and process) when the
 child does not come up within `startup_timeout` (WORKER_STARTUP_TIMEOUT_S) or dies while
@@ -18,6 +21,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import suppress
+import functools
 import logging
 import multiprocessing
 from multiprocessing.connection import Connection
@@ -88,12 +92,14 @@ class ProcessBackend:
         startup_timeout: float = DEFAULT_STARTUP_TIMEOUT_S,
         restarts: int = 1,
         target: Callable[[Connection, str], None] | None = None,
+        perception: bool = False,
     ) -> None:
         self.device = device
         self.requested_device = device
         self.startup_timeout = startup_timeout
         self.restarts_left = restarts
-        self._target = target or _serve
+        self.perception = perception
+        self._target = target or functools.partial(_serve, perception=perception)
         self._conn: Connection | None = None
         self._process: Any = None
         self._lock = threading.Lock()  # one batch in flight on the pipe at a time; stop() takes it too
@@ -128,7 +134,13 @@ class ProcessBackend:
         logger.info("GPU worker ready on %s (pid %d)", self.device, self._process.pid)
 
     async def infer(self, jpegs: list[bytes]) -> float:
-        return await asyncio.to_thread(self._roundtrip, jpegs)
+        return float(await asyncio.to_thread(self._roundtrip, jpegs))
+
+    async def request(self, kind: str, payload: Any) -> Any:
+        """A typed perception request (see the module docstring); raises WorkerDown or RuntimeError."""
+        if not self.perception:
+            raise RuntimeError("the GPU worker was started without the perception models")
+        return await asyncio.to_thread(self._roundtrip, ("req", kind, payload))
 
     def stop(self) -> None:
         """Ask the worker to exit; terminate it if it does not. Waits for a batch in flight (bounded)."""
@@ -158,19 +170,19 @@ class ProcessBackend:
                 self._process.join(timeout=5)
             self._process = None
 
-    def _roundtrip(self, jpegs: list[bytes]) -> float:
+    def _roundtrip(self, message: Any) -> Any:
         with self._lock:
             if self._conn is None:
                 raise WorkerDown("GPU worker is not running")
             try:
-                self._conn.send(jpegs)
+                self._conn.send(message)
                 status, value = self._conn.recv()
             except (EOFError, OSError) as e:
                 self._on_death()
                 raise WorkerDown("GPU worker exited") from e
         if status != "ok":
             raise RuntimeError(f"GPU worker failed: {value}")
-        return float(value)
+        return value
 
     def _on_death(self) -> None:
         """The child died mid-batch: log once, mark it down and restart it once (caller holds the lock)."""
@@ -190,22 +202,63 @@ class ProcessBackend:
             logger.error("Restarting the GPU worker failed: %s", e)
 
 
-def _serve(conn: Connection, device: str) -> None:
-    """Child process: load the model once, then answer batches until told to stop."""
+IDLE_CHECK_S = 30.0  # how often the child checks whether to free the question-time models
+
+
+def _serve(conn: Connection, device: str, perception: bool = False) -> None:
+    """Child process: load the model(s) once, then answer batches and requests until told to stop."""
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S"
+    )
     try:
         model = StubModel(device)
         model([_blank_jpeg()])  # warm-up: first CUDA call pays kernel and allocator setup
+        memory = None
+        if perception:
+            from basir.memory.models import PerceptionModel
+
+            memory = PerceptionModel(model.device)
+            memory.embed_images([_blank_jpeg()])
     except Exception as e:  # e.g. CUDA out of memory: tell the parent why instead of just dying
         conn.send(("error", repr(e)))
         return
     conn.send(("ready", model.device))
-    while (jpegs := conn.recv()) is not None:
+    while True:
+        if not conn.poll(IDLE_CHECK_S):
+            if memory is not None:
+                memory.idle()
+            continue
+        message = conn.recv()
+        if message is None:
+            return
         start = time.perf_counter()
         try:
-            model(jpegs)
-            conn.send(("ok", time.perf_counter() - start))
+            if isinstance(message, tuple) and message and message[0] == "req":
+                if memory is None:
+                    raise RuntimeError("perception models are not loaded")
+                _, kind, payload = message
+                conn.send(("ok", _perceive(memory, kind, payload)))
+            else:
+                model(message)
+                conn.send(("ok", time.perf_counter() - start))
         except Exception as e:
             conn.send(("error", repr(e)))
+
+
+def _perceive(memory: Any, kind: str, payload: Any) -> Any:
+    if kind == "embed_images":
+        return memory.embed_images(payload)
+    if kind == "embed_text":
+        return memory.embed_text(payload)
+    if kind == "detect":
+        jpegs, phrase = payload
+        return memory.detect(jpegs, phrase)
+    if kind == "segment":
+        jpeg, box = payload
+        return memory.segment(jpeg, box)
+    if kind == "memory":
+        return dict(memory.memory)
+    raise ValueError(f"unknown request {kind!r}")
 
 
 def _resolve_device(torch: Any, device: str) -> str:

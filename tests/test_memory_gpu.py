@@ -1,0 +1,57 @@
+"""The real perception models on TUM fr1_room frames: SigLIP 2 retrieval, Grounding DINO, SAM 2.
+
+Deselected by default; run with `uv run pytest -m gpu tests/test_memory_gpu.py` (needs ~1.7 GB of
+free VRAM and the pinned models in the Hugging Face cache, or the network to fetch them).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+pytestmark = [pytest.mark.gpu, pytest.mark.slow]
+
+ROOM = Path(__file__).resolve().parent.parent / "datasets" / "rgbd_dataset_freiburg1_room" / "rgb"
+
+
+@pytest.fixture(scope="module")
+def model():  # type: ignore[no-untyped-def]
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA GPU")
+    if not ROOM.is_dir():
+        pytest.skip("fr1_room is not downloaded (scripts/prepare_datasets.py)")
+    from basir.memory.models import PerceptionModel
+
+    return PerceptionModel("cuda")
+
+
+@pytest.fixture(scope="module")
+def frames() -> list[bytes]:
+    files = sorted(ROOM.glob("*.png"))[::25][:48]
+    return [cv2.imencode(".jpg", cv2.imread(str(f)))[1].tobytes() for f in files]
+
+
+def test_embeddings_are_unit_vectors_and_text_finds_matching_frames(model, frames: list[bytes]) -> None:  # type: ignore[no-untyped-def]
+    images = model.embed_images(frames)
+    assert images.shape == (len(frames), 768)
+    assert np.allclose(np.linalg.norm(images, axis=1), 1.0, atol=1e-3)
+    english, arabic = model.embed_text(["a computer monitor", "شاشة كمبيوتر"])
+    top_en = set(np.argsort(images @ english)[-5:])
+    top_ar = set(np.argsort(images @ arabic)[-5:])
+    assert len(top_en & top_ar) >= 2  # the multilingual text tower agrees across languages
+
+
+def test_the_detector_finds_a_monitor_and_sam_masks_it(model, frames: list[bytes]) -> None:  # type: ignore[no-untyped-def]
+    found = model.detect(frames[:10], "computer monitor")
+    best = max((b for boxes in found for b in boxes), key=lambda b: b["score"])
+    assert best["score"] >= 0.5
+    frame = frames[next(i for i, boxes in enumerate(found) if best in boxes)]
+    mask = cv2.imdecode(np.frombuffer(model.segment(frame, best["box"]), np.uint8), cv2.IMREAD_GRAYSCALE)
+    x0, y0, x1, y1 = (round(v) for v in best["box"])
+    inside = mask[y0:y1, x0:x1] > 0
+    assert inside.mean() > 0.2 and (mask > 0).sum() <= inside.sum() * 1.5  # mostly within its box
+    assert all(b["score"] < 0.35 for boxes in model.detect(frames[:4], "elephant") for b in boxes)

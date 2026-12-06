@@ -145,7 +145,7 @@ flowchart LR
 - **A separate GPU process** ([`worker.py`](../basir/api/worker.py)). The worker is started with `spawn`; torch is imported and the model loaded only there, once, with a warm-up call. The server process never initialises CUDA. Batches go over a pipe as lists of JPEG bytes, one batch in flight at a time.
 - **Results go back on the same socket**, tagged with the phone's own `seq`.
 - **Swappable.** The queues sit behind the `FrameBus` interface and the worker behind `InferenceBackend`, so Redis Streams or a second GPU can replace them without touching the WebSocket code.
-- **Stub model until Phase 1.** `StubModel` decodes each JPEG, resizes it to 224x224 and runs one 3x3 convolution on the GPU (CPU if there is none), so the timings are realistic while perception isn't built yet.
+- **Stub model plus the perception models.** `StubModel` decodes each JPEG, resizes it to 224x224 and runs one 3x3 convolution, so the live frame timings stay comparable. With `PERCEPTION_MODEL=siglip` (the default) the same process also holds SigLIP 2, Grounding DINO and SAM 2 and answers typed requests (`embed_images`, `embed_text`, `detect`, `segment`) through `ProcessBackend.request`, for the keyframe memory ([26](26-memory.md)). Tests use `PERCEPTION_MODEL=stub`.
 
 ## Wire protocol
 

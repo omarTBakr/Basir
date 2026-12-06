@@ -18,7 +18,7 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
   }
 
   frame "Docker Compose project `basir` (Docker/<service>/compose.yml)" as stack {
-    database "Postgres 17\n127.0.0.1:15433\ndbs mlflow, airflow" as pg
+    database "Postgres 17 + pgvector 0.8.7\n127.0.0.1:15433\ndbs mlflow, airflow, basir" as pg
     component "MLflow 3.18\n127.0.0.1:15000" as mlflow
     component "Airflow 3.3.2 api-server\n127.0.0.1:18080" as apiserver
     component "Airflow scheduler\n(LocalExecutor, 4 slots)" as scheduler

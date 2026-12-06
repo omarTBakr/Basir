@@ -54,7 +54,7 @@ env/
 | **Airflow** | http://127.0.0.1:18080 | Runs the [pipelines](07-pipelines.md): web UI and REST API (`/api/v2`), user `admin`, password `AIRFLOW_ADMIN_PASSWORD` in `env/stack.env` |
 | **Grafana** | http://127.0.0.1:13000 | Dashboards; anonymous viewers allowed and embedding on, admin login in `env/stack.env` |
 | **Prometheus** | http://127.0.0.1:19090 | Scrapes the host, GPU, Postgres, Airflow and the Basir server; keeps 30 days |
-| **Postgres** | `127.0.0.1:15433` | Databases `mlflow` and `airflow` (15433 because 5432 is often taken by a system Postgres) |
+| **Postgres** | `127.0.0.1:15433` | Databases `mlflow`, `airflow` and `basir` (the keyframe memory, with pgvector). Image `basir/postgres:17.10-pgvector0.8.7`, built from `Docker/postgres/Dockerfile`: Alpine plus a pinned pgvector, Alpine because the volume's collation is musl's ([26](26-memory.md#2-where-they-are-stored)). 15433 because 5432 is often taken by a system Postgres |
 | node-exporter | `127.0.0.1:19101` | Host metrics (CPU, memory, disks incl. the data drive, network) |
 | gpu-exporter | `127.0.0.1:19835` | NVIDIA GPU metrics (`nvidia-smi`) |
 | postgres-exporter | `127.0.0.1:19187` | Postgres metrics |

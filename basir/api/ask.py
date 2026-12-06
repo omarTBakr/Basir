@@ -64,17 +64,19 @@ class AskServices:
     locator: Locator
     settings: Settings
     monitor: AskMonitor = field(default_factory=AskMonitor)
+    sighting_url: Any = None  # (Sighting, phrase) -> signed image URL (basir.api.memory.SightingLinks.url)
 
     def __post_init__(self) -> None:
         attach_log_handler(self.monitor)  # the newest Console's monitor gets the Ask log lines
 
     @classmethod
-    def from_settings(cls, settings: Settings, locator: Locator | None = None) -> AskServices:
+    def from_settings(cls, settings: Settings, locator: Locator | None = None, sighting_url: Any = None) -> AskServices:
         return cls(
             llm=LLMClient(settings.llm_url, settings.llm_model, settings.llm_max_tokens, settings.llm_timeout_s),
             speech=SpeechClient(settings.speech_url),
             locator=locator or NoMemoryYet(),
             settings=settings,
+            sighting_url=sighting_url,
         )
 
     def session(self, send: Any, mode: str, speak: bool = True, conversation: Conversation | None = None) -> AskSession:
@@ -89,6 +91,7 @@ class AskServices:
             default_lang=s.ask_default_lang,
             mode=mode,
             trace=conversation.record if conversation else None,
+            sighting_url=self.sighting_url,
         )
 
 
@@ -112,7 +115,7 @@ def ask_page(request: Request) -> HTMLResponse:
 
 @router.post("/api/ask")
 async def ask_text(request: Request, question: Question) -> dict[str, Any]:
-    """Answer a typed question without speaking it: `{"answer", "lang", "tools"}`."""
+    """Answer a typed question without speaking it: `{"answer", "lang", "tools", "sightings"}`."""
     events: list[dict[str, Any]] = []
 
     async def collect(event: dict[str, Any] | bytes) -> None:
@@ -138,7 +141,8 @@ async def ask_text(request: Request, question: Question) -> dict[str, Any]:
         raise HTTPException(503, error["detail"])
     done = next((e for e in events if e["type"] == "done"), {"text": "", "lang": None})
     tools = [{k: e[k] for k in ("name", "phrase", "status")} for e in events if e["type"] == "tool"]
-    return {"answer": done["text"], "lang": done["lang"], "tools": tools}
+    sightings = [{k: v for k, v in e.items() if k != "type"} for e in events if e["type"] == "sighting"]
+    return {"answer": done["text"], "lang": done["lang"], "tools": tools, "sightings": sightings}
 
 
 @router.websocket("/ws/ask")

@@ -1,0 +1,80 @@
+"""MemoryStore against a real pgvector Postgres (the stack's), in a throwaway database.
+
+Marked `pg`: skipped when the stack's Postgres is not running.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+import time
+
+import numpy as np
+import pytest
+
+from basir.memory.store import MemoryStore, NewKeyframe, memory_dsn
+from utilities.config import Settings
+
+pytestmark = [pytest.mark.anyio, pytest.mark.pg]
+TEST_DB = "basir_test"
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def _unit(*values: float) -> np.ndarray:
+    v = np.zeros(768, np.float32)
+    v[: len(values)] = values
+    return v / np.linalg.norm(v)
+
+
+@pytest.fixture
+async def store(tmp_path: Path) -> AsyncIterator[MemoryStore]:
+    import psycopg
+
+    dsn = memory_dsn(Settings(_env_file=tmp_path / "none.env")).rsplit("/", 1)[0] + f"/{TEST_DB}"
+    try:
+        admin = dsn.rsplit("/", 1)[0] + "/postgres"
+        async with await psycopg.AsyncConnection.connect(admin, autocommit=True, connect_timeout=3) as conn:
+            await conn.execute(f"DROP DATABASE IF EXISTS {TEST_DB}")
+    except psycopg.OperationalError as e:
+        pytest.skip(f"the stack's Postgres is not reachable: {e}")
+    memory = MemoryStore(dsn, tmp_path / "keyframes")
+    await memory.open()  # creates the database and the schema
+    yield memory
+    await memory.close()
+    async with await psycopg.AsyncConnection.connect(admin, autocommit=True) as conn:
+        await conn.execute(f"DROP DATABASE IF EXISTS {TEST_DB}")
+
+
+def _frame(session: str, t: float, embedding: np.ndarray) -> NewKeyframe:
+    return NewKeyframe("realme-14", session, t, 1.5, b"\xff\xd8 jpeg", 640, 480, embedding)
+
+
+async def test_nearest_finds_the_most_similar_keyframes(store: MemoryStore) -> None:
+    now = time.time()
+    a = await store.insert(_frame("s1", now - 100, _unit(1, 0)))
+    b = await store.insert(_frame("s1", now - 50, _unit(0, 1)))
+    await store.insert(_frame("s2", now - 10, _unit(1, 1)))
+    assert await store.count() == 3
+    nearest = await store.nearest(_unit(1, 0.1), 2)
+    assert nearest[0].id == a.id and nearest[0].similarity > nearest[1].similarity
+    assert store.path(a).read_bytes() == b"\xff\xd8 jpeg"
+    assert (await store.nearest(_unit(0, 1), 5, since=now - 60))[0].id == b.id
+    assert all(kf.t_wall >= now - 60 for kf in await store.nearest(_unit(0, 1), 5, since=now - 60))
+
+
+async def test_detections_are_cached_and_go_with_their_session(store: MemoryStore) -> None:
+    kf = await store.insert(_frame("s1", time.time(), _unit(1)))
+    await store.cache_boxes(kf.id, "keys", "dino", [{"box": [1, 2, 3, 4], "score": 0.5}])
+    await store.cache_boxes(kf.id, "mouse", "dino", [])
+    cached = await store.cached_boxes([kf.id], "keys", "dino")
+    assert cached == {kf.id: [{"box": [1, 2, 3, 4], "score": 0.5}]}
+    assert (await store.cached_boxes([kf.id], "mouse", "dino")) == {kf.id: []}
+    sessions = await store.sessions()
+    assert sessions[0]["session"] == "s1" and sessions[0]["keyframes"] == 1 and sessions[0]["latest"] == [kf.id]
+    assert await store.delete_session("s1") == 1
+    assert await store.count() == 0 and not (store.keyframe_dir / "s1").exists()
+    assert await store.cached_boxes([kf.id], "keys", "dino") == {}

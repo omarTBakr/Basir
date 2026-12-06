@@ -3,7 +3,7 @@
 UML for Basir, written in PlantUML. Every `.puml` has its rendered `.png` committed next to it.
 Phase 0 and its infrastructure (`basir/core`, `basir/ingest`, `basir/spatial`, `basir/api`, `basir/pipelines`, `utilities/`,
 the Docker stack) are built on the [`phase_0` branch](https://github.com/omarTBakr/Basir/tree/phase_0); the diagrams marked
-*as built* below follow that code. The memory, query and guidance diagrams describe the **planned** design from the project's
+*as built* below follow that code, and so do the Phase 1 memory diagrams (`ingest_keyframe`, `query_where_is`, `memory`). The guidance and later-phase diagrams describe the **planned** design from the project's
 design plan, plus the deployment decision taken since: a realme phone running ARCore records and displays, and the laptop
 (RTX 4060, 8 GB) is the server. Update a diagram in the same change as the code that makes it true or different.
 
@@ -22,8 +22,9 @@ _Last updated: 2026-12-06._ ✅ built on [`phase_0`](https://github.com/omarTBak
 | Phone page: ask, record, stay connected | [phone_stream](3_sequence_diagrams/phone_stream.png), [04_phone_app](1_user_stories/04_phone_app.png) | 🔄 on `phone_side`: colour-only camera stream as the working mode; always-listening bubble in the middle of the stream with barge-in (echo-filtered); Record (TUM layout on the laptop, colour only or with depth and pose, resumes after a reconnect), stream reconnect with takeover, wake lock, adaptive frame rate, battery / CPU load on the Devices tab, Resume AR after backgrounding |
 | Live view and live map | [live_map](3_sequence_diagrams/live_map.png) | ✅ Live tab (colour + depth), 3D map tab (voxel fusion per phone, save to `.ply` + MLflow) |
 | Server, Console and observability | [api_console](4_class_diagrams/api_console.png), [local_stack](5_deployment_diagrams/local_stack.png) | ✅ FastAPI Console with tabs (HTMX), loopback-only Host + Origin checks, embedded MLflow / Airflow / Grafana; Docker stack (`Docker/<service>/`, one compose with `include`): Postgres, MLflow, Airflow, statsd-exporter, Prometheus, Grafana, exporters; CI (GitHub Actions + pre-commit) |
-| Ask: voice and text, Arabic and English | [ask_voice](3_sequence_diagrams/ask_voice.png), [ask](4_class_diagrams/ask.png), [querying](2_use_case_diagrams/querying.png), [local_stack](5_deployment_diagrams/local_stack.png) | 🔄 on `ask_voice`: hold-to-ask on the phone page and the Console Ask tab; Whisper speech to text, Gemma 4 E4B on llama.cpp with the `find_object` tool (answers "nothing remembered yet" until the Phase 1 locator), tiny-voca / Piper text to speech, barge-in; `llm` and `speech` containers in the stack's `voice` profile; **Conversations** tab: every conversation live with question audio, the exact LLM messages, tool calls, spoken sentences and timings |
-| Memory building, querying, guidance | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png), [query_where_is](3_sequence_diagrams/query_where_is.png), [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png), [perception](4_class_diagrams/perception.png), [memory](4_class_diagrams/memory.png), [query_and_guidance](4_class_diagrams/query_and_guidance.png) | ⏳ Phases 1–5. Re-planned 2026-12-06: keyframe embeddings in **pgvector** on the existing Postgres (not Qdrant); the object is detected (Grounding DINO) and segmented (SAM 2 box prompt) **at query time** on the top 20 keyframes, not at ingest |
+| Ask: voice and text, Arabic and English | [ask_voice](3_sequence_diagrams/ask_voice.png), [ask](4_class_diagrams/ask.png), [querying](2_use_case_diagrams/querying.png), [local_stack](5_deployment_diagrams/local_stack.png) | 🔄 on `ask_voice`: hold-to-ask on the phone page and the Console Ask tab; Whisper speech to text, Gemma 4 E4B on llama.cpp with the `find_object` tool (answered by the Phase 1 keyframe memory, below), tiny-voca / Piper text to speech, barge-in; `llm` and `speech` containers in the stack's `voice` profile; **Conversations** tab: every conversation live with question audio, the exact LLM messages, tool calls, spoken sentences and timings |
+| Keyframe memory (Phase 1) | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png), [query_where_is](3_sequence_diagrams/query_where_is.png), [memory](4_class_diagrams/memory.png), [local_stack](5_deployment_diagrams/local_stack.png) | 🔄 on `phase1_memory` (2026-12-06): keyframes from the stream (rate, move/turn, relative blur check, novelty), SigLIP 2 embeddings in **pgvector** (`basir/postgres:17.10-pgvector0.8.7`, Alpine), Grounding DINO on the top 20 at question time with a detections cache, SAM 2 mask on the signed sighting picture shown on the phone and in the Ask tab; Memory panel on Devices; 30-query evaluation ⏳ |
+| Querying (Phase 5), guidance (Phases 3–4) | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png), [perception](4_class_diagrams/perception.png), [query_and_guidance](4_class_diagrams/query_and_guidance.png) | ⏳ planned |
 | Robot integration | [06_robot_integration](1_user_stories/06_robot_integration.png) | ⏳ Phase 7 |
 
 ## Observability
@@ -69,8 +70,8 @@ different jar. `_style.iuml` holds the shared look.
 | Flow | Diagram |
 | --- | --- |
 | **Whole system**: remember → ask → directions → found it | [system_overview](3_sequence_diagrams/system_overview.png) |
-| Frame → keyframe → SigLIP 2 embedding → pgvector row (no detection at ingest) | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png) |
-| Query: retrieve top-20 keyframes → detect → rank → SAM 2 mask (→ directions in Phase 3) | [query_where_is](3_sequence_diagrams/query_where_is.png) |
+| Ingest (as built): frame → gate → SigLIP 2 embedding → novelty → pgvector row (no detection at ingest) | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png) |
+| Query (as built): find_object → top-20 keyframes → Grounding DINO (cached) → rank → signed picture with the SAM 2 mask | [query_where_is](3_sequence_diagrams/query_where_is.png) |
 | Guidance loop: live directions, re-acquisition, tracking, next sighting | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png) |
 | Ask (as built): hold to talk → Whisper → Gemma 4 + find_object → spoken answer, barge-in | [ask_voice](3_sequence_diagrams/ask_voice.png) |
 | Phone page (as built): WebXR session, token auth, WebSocket stream, recording, reconnect, resume | [phone_stream](3_sequence_diagrams/phone_stream.png) |
@@ -88,7 +89,7 @@ different jar. `_style.iuml` holds the shared look.
 | Core data model and geometry (`basir.core`) | [core_types](4_class_diagrams/core_types.png) |
 | Frame sources, keyframes, localization (`basir.ingest`, `basir.spatial`) | [ingest_and_spatial](4_class_diagrams/ingest_and_spatial.png) |
 | Model adapters (`basir.perception`) | [perception](4_class_diagrams/perception.png) |
-| pgvector store, detections cache, keyframe store (`basir.memory`) | [memory](4_class_diagrams/memory.png) |
+| Keyframe memory as built: gate, service, pgvector store, locator, GPU models, sighting links (`basir.memory`, `basir.api.memory`) | [memory](4_class_diagrams/memory.png) |
 | Query engine, LLM clients, guidance, server (`basir.query`, `basir.guidance`, `basir.api`) | [query_and_guidance](4_class_diagrams/query_and_guidance.png) |
 | Server and Console as built: apps, ingest, devices, live map, views, middleware (`basir.api`) | [api_console](4_class_diagrams/api_console.png) |
 | Pipelines as built: the Airflow DAG file, steps, runner, Airflow client (`basir.pipelines`, `dags/`) | [pipelines](4_class_diagrams/pipelines.png) |

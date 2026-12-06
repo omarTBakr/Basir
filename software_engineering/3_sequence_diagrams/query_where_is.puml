@@ -1,45 +1,48 @@
 @startuml
 !include ../_style.iuml
-title Query — "where is the water bottle?" (Phase 1; Phase 3 adds directions)
+title Query — "where is the chair?" (Phase 1, as built; Phase 3 adds directions)
 autonumber "<b>0"
 
 actor User as user
-participant "Console Ask tab\n/ phone page" as ui
-participant "FastAPI server" as api
-participant "Locator" as loc
-participant "Embedder\n(SigLIP 2 text)" as emb
+participant "Phone page /\nConsole Ask tab" as ui
+participant "AskSession\n(basir/ask/session.py)" as ask
+participant "Gemma 4\n(llama.cpp)" as llm
+participant "MemoryLocator\n(basir/memory/locator.py)" as loc
+participant "WorkerPerception →\nGPU worker" as gpu
 database "MemoryStore\n(Postgres + pgvector)" as store
-participant "Detector\n(Grounding DINO)" as det
-participant "Segmenter\n(SAM 2, box prompt)" as sam
-participant "DirectionsPlanner\n(Phase 3)" as dir
+participant "SightingLinks\n(basir/api/memory.py)" as links
 
-user -> ui : "Where is the water bottle?"
-ui -> api : POST /api/ask {text}
-api -> loc : locate(text)
-loc -> loc : phrase = "water bottle"\n(rule now; LLM parse in Phase 5)
-loc -> emb : embed_text(phrase)
-emb --> loc : text vector
-loc -> store : top-20 keyframes by cosine\n(optional time / session filter)
+user -> ui : "Where is the chair?" (voice or text)
+ui -> ask : transcript / text
+ask -> llm : question + find_object tool
+llm --> ask : find_object(phrase, phrase_en = "chair")
+ask -> loc : find(phrase, since_minutes, phrase_en)
+loc -> gpu : embed_text([phrase]) (SigLIP 2, multilingual)
+gpu --> loc : text vector
+loc -> store : nearest(vector, k = 20, since)\n(HNSW cosine)
 store --> loc : keyframes + similarity
-loc -> store : cached detections for (keyframe, phrase)
+loc -> store : cached_boxes(ids, phrase_en, grounding-dino-tiny)
 store --> loc : hits; the rest are misses
 opt keyframes without a cached result
-  loc -> det : detect(frames, phrase) batched
-  det --> loc : boxes + scores (or none)
-  loc -> store : cache results, misses included
+  loc -> gpu : detect(jpegs, phrase_en) (Grounding DINO, bf16, 480 px)
+  gpu --> loc : boxes + scores per frame
+  loc -> store : cache_boxes (a miss is cached as [])
 end
-loc -> loc : keep the best box per frame with score ≥ τ_det;\nscore = w1·similarity + w2·det_score + w3·recency
-alt nothing passes τ_det
-  loc --> api : no sighting
-  api --> ui : "I haven't seen a water bottle."
-else sightings
-  loc -> sam : winner keyframe + box
-  sam --> loc : instance mask
-  opt Phase 3
-    loc -> dir : mask + depth + pose → position_home;\ndirections from the current pose
-    dir --> loc : "turn right ~120°, ~2.3 m"
-  end
-  loc --> api : Sighting + up to 2 older sightings
-  api --> ui : keyframe with box + mask,\n"seen 42 s ago", older sightings
+loc -> loc : rank(): frames with det ≥ 0.35;\nscore = 0.4·sim + 0.4·det + 0.2·recency;\npick(): best + up to 2 older, ≥ 2 min apart
+alt nothing passes 0.35
+  loc --> ask : FindResult(not_found)
+  ask -> llm : tool result
+  llm --> ask : "I have not seen it."
+else found
+  loc --> ask : FindResult(found, sightings)
+  ask -> llm : tool result (how long ago, device, scores; no ids or boxes)
+  ask -> links : url(best sighting, phrase)
+  links -> links : sign (HMAC, 24 h);\nprefetch(): start render_sighting
+  links -> gpu : segment(keyframe, box) (SAM 2.1 tiny)
+  ask --> ui : {"type": "sighting", seen, image}
+  llm --> ask : "I saw your chair 3 minutes ago.\nThe picture is on your screen."
+  ask --> ui : answer text + speech
+  ui -> links : GET /memory/sighting.jpg?…&s=signature
+  links --> ui : keyframe with the mask and box\n(already rendered, or awaited)
 end
 @enduml

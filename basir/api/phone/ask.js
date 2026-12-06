@@ -94,6 +94,19 @@ function render() {
 function setState(next) { state = next; render(); }
 
 function showAnswer(text) { $("ask-answer").textContent = text; $("overlay-answer").textContent = text; }
+// Where the object was seen: the keyframe (mask + box drawn by the laptop) and how long ago.
+function showSighting(e) {
+  for (const prefix of ["overlay", "ask"]) {
+    const card = $(`${prefix}-sighting`);
+    if (!e) { card.hidden = true; card.classList.remove("big"); continue; }
+    $(`${prefix}-sighting-text`).textContent = `${e.phrase} · seen ${e.seen}${e.device ? ` · ${e.device}` : ""}`;
+    if (e.image) $(`${prefix}-sighting-img`).src = e.image;
+    $(`${prefix}-sighting-img`).hidden = !e.image;
+    card.hidden = false;
+  }
+}
+for (const prefix of ["overlay", "ask"]) $(`${prefix}-sighting`).addEventListener("click", (ev) => ev.currentTarget.classList.toggle("big"));
+
 function showHeard(text) { $("ask-heard").textContent = text; $("overlay-heard").textContent = text; }
 
 // The orb's liquid follows your voice while listening and Basir's voice while speaking.
@@ -126,7 +139,9 @@ function onEvent(e) {
     case "partial": showHeard(e.text); break;
     case "discarded": talking = false; if (!inTurn) { showHeard("Didn't catch that."); setState(listening ? "listening" : "idle"); } break;
     case "echo": talking = false; break; // the laptop heard the answer coming back out of the speaker and ignored it
+    case "sighting": vibrate([20, 30, 20]); showSighting(e); break;
     case "user":
+      showSighting(null);
       talking = false;
       inTurn = true;
       answer = "";

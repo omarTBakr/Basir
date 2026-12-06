@@ -68,7 +68,8 @@ datasets/phone_<device>_<YYYYmmdd-HHMMSS>/
 - **Colour only for now.** The camera stream sends colour only: no depth, no pose, no camera
   intrinsics. Its recordings fill `rgb.txt` and `t_wall.txt` only, `session.json` says
   `"intrinsics": "unknown (camera mode)"`, and `replay.py` plays them, reporting "colour only".
-  That is all Phase 1 needs (keyframes, SigLIP 2 embeddings, detection and masks run on colour);
+  That is all Phase 1 needs (keyframes, SigLIP 2 embeddings, detection and masks run on colour;
+  see [26](26-memory.md));
   depth and poses matter again for 3D positions and guidance (Phase 3). An AR stream adds the
   rest. Frames with depth go into `depth.txt` and `associations.txt`, frames with depth and a
   pose into `associations_with_gt.txt`, which is what the Phase 0 gate replays.

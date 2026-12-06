@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+import functools
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -24,18 +25,23 @@ from fastapi.staticfiles import StaticFiles
 
 from basir import __version__
 from basir.api import ask, devices_page, ingest, mapping, metrics, ui, viewer
+from basir.api import memory as memory_api
 from basir.api.airflow_view import AirflowView
 from basir.api.batcher import Batcher
 from basir.api.devices import DeviceRegistry
 from basir.api.framebus import InProcessFrameBus
 from basir.api.ingest import IngestState
 from basir.api.mapping import MapManager
+from basir.api.memory import SightingLinks, render_sighting
 from basir.api.middleware import LOOPBACK_HOSTS, TEST_HOSTS, add_standard_middleware
 from basir.api.mlflow_view import MLflowView
 from basir.api.pairing import PairingRequests
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
 from basir.api.worker import InferenceBackend, ProcessBackend
+from basir.ask.tools import NoMemoryYet
+from basir.memory.locator import MemoryLocator
+from basir.memory.service import open_memory
 from basir.pipelines.airflow_client import credentials
 from utilities.config import Settings, get_settings
 
@@ -46,14 +52,32 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        engine = backend or ProcessBackend(settings.device, settings.worker_startup_timeout_s)
+        engine = backend or ProcessBackend(
+            settings.device, settings.worker_startup_timeout_s, perception=settings.perception_model == "siglip"
+        )
         await asyncio.to_thread(engine.start)
+        memory, why = await open_memory(settings, engine)
+        app.state.memory, app.state.memory_off_reason = memory, why
+        if memory is not None:
+            app.state.ask.locator = MemoryLocator(
+                memory.store, memory.perception, settings.locate_top_k, settings.locate_det_min
+            )
+        else:
+            app.state.ask.locator = NoMemoryYet(why)
         bus = InProcessFrameBus(settings.ingest_queue_size)
         devices = DeviceRegistry()
         maps = MapManager(settings)
         tokens = TokenStore(settings.devices_file, settings.token_ttl_days)  # TOKEN_TTL_DAYS
         app.state.ingest = IngestState(
-            bus, devices, engine.device, LatestFrames(), maps, tokens, PairingRequests(), settings.datasets_dir
+            bus,
+            devices,
+            engine.device,
+            LatestFrames(),
+            maps,
+            tokens,
+            PairingRequests(),
+            settings.datasets_dir,
+            memory=memory,
         )
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
         task = asyncio.create_task(batcher.run())
@@ -66,19 +90,26 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             with suppress(asyncio.CancelledError):
                 await task
             await maps.stop()
+            if memory is not None:
+                await memory.stop()
+                await memory.store.close()
             await asyncio.to_thread(engine.stop)
 
     app = FastAPI(title="Basir", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.mlflow = MLflowView(settings.mlflow_uri, settings.mlflow_ui_url)
     app.state.airflow = AirflowView(settings.airflow_url, credentials(settings))
-    app.state.ask = ask.AskServices.from_settings(settings)  # LLM + speech clients; Phase 1 adds the locator
+    app.state.sighting_links = SightingLinks(renderer=functools.partial(render_sighting, app))
+    app.state.memory, app.state.memory_off_reason = None, "the Console is starting"
+    app.state.ask = ask.AskServices.from_settings(settings, sighting_url=app.state.sighting_links.url)
     add_standard_middleware(app, trusted_hosts=[*LOOPBACK_HOSTS, *TEST_HOSTS])
     app.include_router(metrics.router)
     app.include_router(ingest.router)
     app.include_router(viewer.router)
     app.include_router(mapping.router)
     app.include_router(devices_page.router)
+    app.include_router(memory_api.router)
+    app.include_router(memory_api.phone_router)
     app.include_router(ask.router)  # before ui.router, whose /{key} catches the rest
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")

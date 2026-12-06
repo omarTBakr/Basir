@@ -7,8 +7,11 @@
 <div class="unreachable"><strong>The phone listener is off.</strong> <span class="muted">Restart <code>scripts/serve.py</code> without <code>--no-lan</code>.</span></div>
 {% endif %}
 <div class="devices-grid">
-  <div id="devices" hx-get="/partials/devices" hx-trigger="load, every 2s [!document.querySelector('.token')]" hx-swap="innerHTML">
-    <p class="muted">Loading…</p>
+  <div>
+    <div id="devices" hx-get="/partials/devices" hx-trigger="load, every 2s [!document.querySelector('.token')]" hx-swap="innerHTML">
+      <p class="muted">Loading…</p>
+    </div>
+    <div id="memory" hx-get="/partials/memory" hx-trigger="load, every 5s" hx-swap="innerHTML"></div>
   </div>
   <div>
     {% for net in networks %}

@@ -1,5 +1,6 @@
-# Postgres: one server for MLflow (db mlflow) and Airflow's metadata (db airflow).
-# init-databases.sh creates those databases on the first start of an empty volume.
+# Postgres: one server for MLflow (db mlflow), Airflow's metadata (db airflow) and Basir's keyframe
+# memory (db basir, with pgvector). init-databases.sh creates those databases on the first start of an
+# empty volume; the Console creates `basir` and its tables itself on an older volume (basir/memory/schema.sql).
 
 x-logging: &logging
   driver: json-file
@@ -9,7 +10,10 @@ x-logging: &logging
 
 services:
   postgres:
-    image: postgres:17.10-alpine
+    image: basir/postgres:17.10-pgvector0.8.7
+    build:
+      context: .
+      dockerfile: Dockerfile
     restart: unless-stopped
     logging: *logging
     environment:

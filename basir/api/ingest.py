@@ -41,7 +41,7 @@ from basir.api.pairing import PairingRequests
 from basir.api.protocol import DEVICE_ID, ProtocolError, decode_frame, valid_device_id
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
-from basir.ingest.recorder import RecordedFrame, SessionRecorder, valid_session_id
+from basir.ingest.recorder import RecordedFrame, SessionRecorder, new_session_id, valid_session_id
 
 logger = logging.getLogger("basir.ingest")
 
@@ -69,6 +69,7 @@ class IngestState:
     pairing: PairingRequests
     datasets_dir: Path | None = None  # where recordings go (settings.datasets_dir)
     recordings: dict[str, SessionRecorder] = field(default_factory=dict)  # by device
+    memory: Any = None  # basir.memory.service.KeyframeMemory, when the keyframe memory is on
 
     def stop_recording(self, device: str) -> dict[str, Any] | None:
         recorder = self.recordings.pop(device, None)
@@ -95,6 +96,9 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
     from basir.api.ask import phone_router  # basir.api.ask imports this module
 
     app.include_router(phone_router)
+    from basir.api.memory import phone_router as memory_phone_router
+
+    app.include_router(memory_phone_router)
     app.mount("/phone", RevalidatedStaticFiles(directory=PHONE_PAGE), name="phone")
     app.mount("/static/ask", RevalidatedStaticFiles(directory=PHONE_PAGE.parent / "static" / "ask"), name="ask-assets")
 
@@ -268,6 +272,7 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     device = session.device
     owner = getattr(websocket.app.state, "console", websocket.app)
     max_side = owner.state.settings.ingest_max_image_side
+    memory_session = new_session_id(device, session.connected_at)  # keyframes of this connection
     while True:
         message = await websocket.receive()
         if message["type"] == "websocket.disconnect":
@@ -293,6 +298,18 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 RecordedFrame(
                     header.timestamp, frame.received_wall, jpeg, header.pose, header.intrinsics, depth, header.depth
                 )
+            )
+        if state.memory is not None:
+            state.memory.offer(
+                device,
+                memory_session,
+                jpeg,
+                frame.received_wall,
+                header.timestamp,
+                header.pose,
+                header.intrinsics,
+                depth,
+                header.depth,
             )
         dropped = state.bus.put(frame)
         session.record_received(dropped, frame.received_wall)

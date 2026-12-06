@@ -1,55 +1,121 @@
 @startuml
 !include ../_style.iuml
-title Memory — keyframes in pgvector, detections cache, keyframe files
+title Memory — basir/memory (as built, Phase 1)
 
-class MemoryStore {
-  -pool: AsyncConnectionPool  ' psycopg 3 + pgvector
-  +migrate()  ' plain SQL files at startup
-  +add_keyframe(keyframe)
-  +last_embedding(device): ndarray | None
-  +search(vector, filters, k): list[(Keyframe, similarity)]
-  +cached_detections(keyframe_ids, phrase, model): dict
-  +cache_detections(keyframe_id, phrase, model, boxes)
-  +delete_session(session)
-  +expire(older_than)
+package "basir.memory.gate" {
+  class CandidateGate {
+    interval_s = 1.0
+    max_per_s = 2.0
+    blur_min = 60
+    blur_ratio = 0.5
+    move_m = 0.15
+    turn_deg = 10
+    blurred: int
+    +offer(jpeg, wall, pose): bool
+  }
+  class Novelty {
+    max_similarity = 0.92
+    +keep(embedding): bool
+  }
+  class "sharpness(jpeg)" as sharp << (F,#dddddd) function >>
 }
 
-class KeyframeStore {
-  -root: Path  ' KEYFRAME_DIR on the NVMe
-  +save(frame): (jpeg_path, depth_path)
-  +load_rgb(keyframe): ndarray
-  +load_depth(keyframe): ndarray | None
-  +delete_session(session)
+package "basir.memory.service" {
+  class KeyframeMemory {
+    store: MemoryStore
+    perception: WorkerPerception
+    queue: asyncio.Queue
+    +start() / stop()
+    +offer(device, session, jpeg, wall, ...): bool
+    +status(): dict
+  }
+  class WorkerPerception {
+    detector_name = "grounding-dino-tiny"
+    +embed_images(jpegs) / embed_text(texts)
+    +detect(jpegs, phrase) / segment(jpeg, box)
+  }
+  class "open_memory(settings, backend)" as open << (F,#dddddd) function >>
 }
 
-class KeyframeSelector {
-  -gate: KeyframeGate  ' 15 cm / 10°, or 2 s without pose
-  -tau_dup: float  ' 0.92 cosine
-  +candidate(frame): bool
-  +is_duplicate(embedding, last): bool
+package "basir.memory.store" {
+  class MemoryStore {
+    dsn
+    keyframe_dir: Path
+    +open() / close()
+    +insert(NewKeyframe): Keyframe
+    +nearest(text_emb, k, since): list[Keyframe]
+    +cached_boxes(ids, phrase, model) / cache_boxes(...)
+    +get(id) / count() / sessions(limit)
+    +delete_session(session): int
+    +path(keyframe): Path
+  }
+  class Keyframe {
+    id, device, session, t_wall
+    jpeg_path, width, height
+    pose?, depth_path?, similarity
+  }
+  class NewKeyframe
 }
 
-class SearchFilters <<dataclass>> {
-  +since: datetime | None
-  +until: datetime | None
-  +sessions: list[str] | None
+package "basir.memory.locator" {
+  class MemoryLocator {
+    top_k = 20
+    det_min = 0.35
+    last_timings: LocateTimings
+    +find(phrase, since_minutes, phrase_en): FindResult
+  }
+  class "rank() / pick()" as rank << (F,#dddddd) function >>
 }
 
-class Keyframe
-class Sighting
+package "basir.memory.models (GPU worker process)" {
+  class PerceptionModel {
+    siglip (resident, fp16)
+    dino, sam (lazy, unloaded after 10 idle min)
+    +embed_images / embed_text
+    +detect(jpegs, phrase): boxes
+    +segment(jpeg, box): mask PNG
+    +idle()
+  }
+  class "mask_overlay(jpeg, box, mask, label)" as overlay << (F,#dddddd) function >>
+}
 
-MemoryStore ..> SearchFilters
+package "basir.api.memory" {
+  class SightingLinks {
+    secret (per process)
+    renderer = render_sighting
+    +url(sighting, phrase): signed link, starts the render
+    +verify(k, b, p, e, s): bool
+    +image(k, b, p): JPEG
+  }
+}
+
+package "basir.ask.tools" {
+  interface Locator {
+    +find(phrase, since_minutes, phrase_en): FindResult
+  }
+  class NoMemoryYet
+  class FindResult {
+    status: found | not_found | no_memory
+    sightings: list[Sighting]
+  }
+}
+
+KeyframeMemory *-- "per phone" CandidateGate
+KeyframeMemory *-- "per phone" Novelty
+CandidateGate ..> sharp
+KeyframeMemory --> MemoryStore
+KeyframeMemory --> WorkerPerception
+MemoryLocator --> MemoryStore
+MemoryLocator --> WorkerPerception
+MemoryLocator ..> rank
+MemoryLocator ..|> Locator
+NoMemoryYet ..|> Locator
+MemoryLocator ..> FindResult
 MemoryStore ..> Keyframe
-KeyframeStore ..> Keyframe : files of
-KeyframeSelector ..> MemoryStore : last_embedding
-Sighting ..> Keyframe : keyframe_id
-
-note right of MemoryStore
-  Postgres 17 + pgvector (database "basir"):
-  keyframes(embedding vector(768), HNSW cosine,
-  device, session, t_wall, pose, intrinsics, paths)
-  detections(keyframe_id, phrase, model → boxes),
-  deleted with their keyframe.
-  No object tracks: a Sighting is built at query time.
-end note
+MemoryStore ..> NewKeyframe
+WorkerPerception ..> PerceptionModel : ProcessBackend.request\n(pipe to the worker)
+SightingLinks ..> MemoryStore : render_sighting
+SightingLinks ..> WorkerPerception : segment
+SightingLinks ..> overlay
+open ..> KeyframeMemory
 @enduml

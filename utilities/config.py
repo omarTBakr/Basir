@@ -94,6 +94,26 @@ class Settings(BaseModel):
     voice_ar: str = Field(default="", description="Arabic voice id (blank = the speech service's default)")
     voice_en: str = Field(default="", description="English voice id (blank = the speech service's default)")
 
+    # Keyframe memory (Phase 1): what the camera saw, searchable by text
+    perception_model: str = Field(
+        default="siglip", pattern="^(siglip|stub)$", description="siglip: SigLIP 2 + Grounding DINO + SAM 2; stub: none"
+    )
+    memory_db_url: str | None = Field(
+        default=None, description="Postgres with pgvector (blank = the stack's, database basir, from env/stack.env)"
+    )
+    keyframe_dir: str | None = Field(
+        default=None, description="Keyframe JPEGs (default ~/.local/share/basir/keyframes: keep it off the USB drive)"
+    )
+    keyframe_interval_s: float = Field(
+        default=1.0, gt=0, description="Colour only: at most one keyframe candidate per N s"
+    )
+    keyframe_blur_min: float = Field(default=60.0, ge=0, description="Variance of the Laplacian below this = blurred")
+    keyframe_novelty_max: float = Field(
+        default=0.92, gt=0, le=1, description="Keep a keyframe only if its cosine to the last one is below this"
+    )
+    locate_top_k: int = Field(default=20, ge=1, description="Keyframes checked by the detector per question")
+    locate_det_min: float = Field(default=0.35, gt=0, lt=1, description="Grounding DINO score that counts as seen")
+
     def __init__(self, _env_file: Path | str | None = None, **values: Any):
         """Load settings. An explicit `_env_file` is used on its own: if it does not
         exist, no env file is read (it never falls back to the project's env/.env)."""
@@ -157,6 +177,12 @@ class Settings(BaseModel):
     def devices_file(self) -> Path:
         """Hashed per-phone tokens (git-ignored)."""
         return self.base_data_dir / "devices.json"
+
+    @property
+    def keyframe_path(self) -> Path:
+        if self.keyframe_dir and self.keyframe_dir.strip():
+            return Path(self.keyframe_dir.strip()).expanduser()
+        return Path.home() / ".local" / "share" / "basir" / "keyframes"
 
     @property
     def certs_dir(self) -> Path:

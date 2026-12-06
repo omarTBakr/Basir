@@ -1,9 +1,11 @@
 """The tools the Ask LLM may call. One for now: `find_object`.
 
-The LLM never sees memory directly; it asks a `Locator`. Until Phase 1 builds the real one
-(top-k keyframes from pgvector → Grounding DINO → SAM 2 mask; PLAN.md §7 "Locate") the
-answer comes from `NoMemoryYet`, so the whole voice loop can be built and tested now and the
-locator plugs in later without touching the session.
+The LLM never sees memory directly; it asks a `Locator`: `basir.memory.locator.MemoryLocator`
+(top-k keyframes from pgvector → Grounding DINO → SAM 2 mask; PLAN.md §7 "Locate"), or
+`NoMemoryYet` when the memory is off or its database is unreachable.
+
+Grounding DINO reads English only, so the tool asks the model for the object's English name too
+(`phrase_en`); the SigLIP 2 search uses the phrase as the user said it (it reads Arabic).
 """
 
 from __future__ import annotations
@@ -30,12 +32,16 @@ FIND_OBJECT = {
                     "type": "string",
                     "description": "The object in a few words, as the user named it: 'water bottle', 'مفاتيح'.",
                 },
+                "phrase_en": {
+                    "type": "string",
+                    "description": "The same object's name in English, in a few words: 'water bottle', 'keys'.",
+                },
                 "since_minutes": {
                     "type": "number",
                     "description": "Only sightings from the last N minutes, when the user gave a time.",
                 },
             },
-            "required": ["phrase"],
+            "required": ["phrase", "phrase_en"],
         },
     },
 }
@@ -43,15 +49,34 @@ FIND_OBJECT = {
 TOOLS = [FIND_OBJECT]
 
 
+def describe_age(seconds: float) -> str:
+    """'just now', '40 seconds ago', '3 minutes ago', '2 hours ago', '3 days ago'."""
+    s = max(0.0, seconds)
+    if s < 10:
+        return "just now"
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
+        if s >= size:
+            n = int(s // size)
+            return f"{n} {unit}{'s' if n != 1 else ''} ago"
+    return "just now"
+
+
 @dataclass(frozen=True)
 class Sighting:
-    """One place the object was seen (Phase 1 fills these from a `basir.query` Sighting)."""
+    """One keyframe where the object was found (by `basir.memory.locator.MemoryLocator`)."""
 
     seen_seconds_ago: float
     device: str
     keyframe_id: str
     score: float
+    seen: str = ""  # describe_age(seen_seconds_ago), so the model can say it as is
+    det_score: float = 0.0
+    box: list[float] = field(default_factory=list)  # x0, y0, x1, y1 in keyframe pixels
     directions: str | None = None  # Phase 3: "turn right ~120°, about 2.3 m"
+
+
+# What the model reads of a sighting (ids and boxes are for the page, not for the answer).
+LLM_SIGHTING_FIELDS = ("seen", "seen_seconds_ago", "device", "score", "directions")
 
 
 @dataclass(frozen=True)
@@ -64,23 +89,29 @@ class FindResult:
     sightings: list[Sighting] = field(default_factory=list)
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False)
+        """For the model: the sightings without keyframe ids and boxes."""
+        data = asdict(self)
+        data["sightings"] = [{k: s[k] for k in LLM_SIGHTING_FIELDS if s.get(k) is not None} for s in data["sightings"]]
+        return json.dumps(data, ensure_ascii=False)
 
 
 class Locator(Protocol):
-    """Where an object was seen. Phase 1's pgvector locator implements this."""
+    """Where an object was seen."""
 
-    async def find(self, phrase: str, since_minutes: float | None = None) -> FindResult: ...
+    async def find(
+        self, phrase: str, since_minutes: float | None = None, phrase_en: str | None = None
+    ) -> FindResult: ...
 
 
 class NoMemoryYet:
     """The locator until Phase 1: there are no keyframes in memory yet."""
 
-    async def find(self, phrase: str, since_minutes: float | None = None) -> FindResult:
+    def __init__(self, reason: str = "the keyframe memory is off") -> None:
+        self.reason = reason
+
+    async def find(self, phrase: str, since_minutes: float | None = None, phrase_en: str | None = None) -> FindResult:
         return FindResult(
-            phrase=phrase,
-            status="no_memory",
-            message="Nothing has been remembered yet: the keyframe memory is not built (Phase 1).",
+            phrase=phrase, status="no_memory", message=f"Nothing can be remembered right now: {self.reason}."
         )
 
 
@@ -97,6 +128,7 @@ async def run_tool(name: str, arguments: str | dict[str, Any], locator: Locator)
         return FindResult(phrase="", status="error", message="No object was named.")
     since = args.get("since_minutes")
     since = float(since) if isinstance(since, int | float) and since > 0 else None
-    result = await locator.find(phrase[:120], since)
-    logger.info("find_object(%r, since=%s) -> %s", phrase, since, result.status)
+    phrase_en = str(args.get("phrase_en") or "").strip()[:120] or None
+    result = await locator.find(phrase[:120], since, phrase_en)
+    logger.info("find_object(%r, en=%r, since=%s) -> %s", phrase, phrase_en, since, result.status)
     return result

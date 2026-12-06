@@ -1,0 +1,233 @@
+"""The keyframe memory as a running service: streamed frames in, keyframes stored, questions answered.
+
+    ingest (every frame) → offer(): CandidateGate per phone (rate, move/turn, blur), never blocks
+      → bounded queue → embedder task: SigLIP 2 image embeddings in the GPU worker, batched
+      → Novelty per phone (cosine to its last stored keyframe) → MemoryStore.insert (row + JPEG)
+
+`WorkerPerception` gives the locator the worker's text embedding, detection and segmentation.
+If the database cannot be reached at start, the memory stays off and `find_object` says why.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+import logging
+from typing import Any
+
+import cv2
+import numpy as np
+from prometheus_client import Counter, Gauge
+
+from basir.memory.gate import CandidateGate, Novelty
+from basir.memory.models import DETECTOR_NAME
+from basir.memory.store import MemoryStore, NewKeyframe
+
+logger = logging.getLogger("basir.memory")
+
+QUEUE_SIZE = 32
+EMBED_BATCH = 8
+
+CANDIDATES = Counter(
+    "basir_keyframes_candidates_total", "Frames offered to the memory that passed the gate", ["device"]
+)
+STORED = Counter("basir_keyframes_stored_total", "Keyframe candidates, by outcome", ["outcome"])
+KEYFRAMES = Gauge("basir_keyframes", "Keyframes in the memory")
+
+
+class WorkerPerception:
+    """The locator's `Perception`, answered by the GPU worker process."""
+
+    detector_name = DETECTOR_NAME
+
+    def __init__(self, backend: Any) -> None:
+        self.backend = backend
+
+    async def embed_images(self, jpegs: list[bytes]) -> np.ndarray:
+        return np.asarray(await self.backend.request("embed_images", jpegs), dtype=np.float32)
+
+    async def embed_text(self, texts: list[str]) -> np.ndarray:
+        return np.asarray(await self.backend.request("embed_text", texts), dtype=np.float32)
+
+    async def detect(self, jpegs: list[bytes], phrase: str) -> list[list[dict[str, Any]]]:
+        return list(await self.backend.request("detect", (jpegs, phrase)))
+
+    async def segment(self, jpeg: bytes, box: list[float]) -> bytes:
+        return bytes(await self.backend.request("segment", (jpeg, box)))
+
+
+@dataclass
+class Candidate:
+    device: str
+    session: str
+    wall: float
+    t_sensor: float | None
+    jpeg: bytes
+    pose: list[float] | None
+    intrinsics: dict[str, float] | None
+    depth: bytes | None
+    depth_meta: dict[str, float] | None
+
+
+@dataclass
+class _Phone:
+    gate: CandidateGate
+    novelty: Novelty
+    stored: int = 0
+
+
+@dataclass
+class KeyframeMemory:
+    store: MemoryStore
+    perception: WorkerPerception
+    interval_s: float = 1.0
+    max_per_s: float = 2.0
+    blur_min: float = 60.0
+    novelty_max: float = 0.92
+    phones: dict[str, _Phone] = field(default_factory=dict)
+    queue: asyncio.Queue[Candidate] = field(default_factory=lambda: asyncio.Queue(QUEUE_SIZE))
+    dropped: int = 0
+    errors: int = 0
+    _task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._run(), name="keyframe-memory")
+
+    async def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
+
+    def offer(
+        self,
+        device: str,
+        session: str,
+        jpeg: bytes,
+        wall: float,
+        t_sensor: float | None = None,
+        pose: list[float] | None = None,
+        intrinsics: dict[str, float] | None = None,
+        depth: bytes | None = None,
+        depth_meta: dict[str, float] | None = None,
+    ) -> bool:
+        """Called for every received frame; True when it was queued as a keyframe candidate."""
+        phone = self.phones.get(device)
+        if phone is None:
+            phone = self.phones[device] = _Phone(
+                CandidateGate(self.interval_s, self.max_per_s, self.blur_min), Novelty(self.novelty_max)
+            )
+        matrix = np.asarray(pose, dtype=np.float64).reshape(4, 4) if pose else None
+        if not phone.gate.offer(jpeg, wall, matrix):
+            return False
+        try:
+            self.queue.put_nowait(Candidate(device, session, wall, t_sensor, jpeg, pose, intrinsics, depth, depth_meta))
+        except asyncio.QueueFull:
+            self.dropped += 1
+            STORED.labels("dropped").inc()
+            return False
+        CANDIDATES.labels(device).inc()
+        return True
+
+    async def _run(self) -> None:
+        while True:
+            batch = [await self.queue.get()]
+            while len(batch) < EMBED_BATCH and not self.queue.empty():
+                batch.append(self.queue.get_nowait())
+            try:
+                embeddings = await self.perception.embed_images([c.jpeg for c in batch])
+            except Exception as e:
+                self.errors += 1
+                STORED.labels("error").inc()
+                if self.errors in (1, 10, 100):
+                    logger.warning(
+                        "Embedding %d keyframe candidates failed (%d so far): %s", len(batch), self.errors, e
+                    )
+                continue
+            for candidate, embedding in zip(batch, embeddings, strict=True):
+                await self._keep(candidate, embedding)
+
+    async def _keep(self, c: Candidate, embedding: np.ndarray) -> None:
+        phone = self.phones[c.device]
+        if not phone.novelty.keep(embedding):
+            STORED.labels("similar").inc()
+            return
+        width, height = _size(c)
+        try:
+            await self.store.insert(
+                NewKeyframe(
+                    device=c.device,
+                    session=c.session,
+                    t_wall=c.wall,
+                    t_sensor=c.t_sensor,
+                    jpeg=c.jpeg,
+                    width=width,
+                    height=height,
+                    embedding=embedding,
+                    pose=c.pose,
+                    intrinsics=c.intrinsics,
+                    depth_png=_depth_png(c, (width, height)),
+                )
+            )
+        except Exception as e:
+            self.errors += 1
+            STORED.labels("error").inc()
+            logger.warning("Storing a keyframe from %s failed: %s", c.device, e)
+            return
+        phone.stored += 1
+        STORED.labels("stored").inc()
+        KEYFRAMES.inc()
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "phones": {d: {"stored": p.stored, "blurred": p.gate.blurred} for d, p in self.phones.items()},
+            "queued": self.queue.qsize(),
+            "dropped": self.dropped,
+            "errors": self.errors,
+        }
+
+
+def _size(c: Candidate) -> tuple[int, int]:
+    if c.intrinsics and c.intrinsics.get("width") and c.intrinsics.get("height"):
+        return int(c.intrinsics["width"]), int(c.intrinsics["height"])
+    image = cv2.imdecode(np.frombuffer(c.jpeg, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_2)
+    if image is None:
+        return 0, 0
+    return image.shape[1] * 2, image.shape[0] * 2
+
+
+def _depth_png(c: Candidate, size: tuple[int, int]) -> bytes | None:
+    if c.depth is None or c.depth_meta is None or not all(size):
+        return None
+    from basir.ingest.recorder import depth_png
+
+    ok, png = cv2.imencode(".png", depth_png(c.depth, c.depth_meta, size))
+    return png.tobytes() if ok else None
+
+
+async def open_memory(settings: Any, backend: Any) -> tuple[KeyframeMemory | None, str]:
+    """Open the store and start the service; (None, why) if it cannot run."""
+    from basir.memory.store import memory_dsn
+
+    if not getattr(backend, "perception", False):
+        return None, "the GPU worker runs without the perception models (PERCEPTION_MODEL=stub)"
+    store = MemoryStore(memory_dsn(settings), settings.keyframe_path)
+    try:
+        await store.open()
+        count = await store.count()
+    except Exception as e:
+        logger.warning("Keyframe memory is off: cannot open its database (%s)", e)
+        return None, f"its database cannot be reached ({type(e).__name__})"
+    KEYFRAMES.set(count)
+    memory = KeyframeMemory(
+        store,
+        WorkerPerception(backend),
+        interval_s=settings.keyframe_interval_s,
+        blur_min=settings.keyframe_blur_min,
+        novelty_max=settings.keyframe_novelty_max,
+    )
+    memory.start()
+    logger.info(
+        "Keyframe memory on: %d keyframes in %s, files in %s", count, store.dsn.rsplit("@", 1)[-1], store.keyframe_dir
+    )
+    return memory, ""

@@ -172,6 +172,8 @@ def server_settings(data_dir: Path, **overrides: object) -> Settings:
         "llm_url": f"http://{UNREACHABLE}",
         "speech_url": f"http://{UNREACHABLE}",
         "batch_max_wait_ms": 5.0,
+        "perception_model": "stub",
+        "keyframe_dir": str(data_dir / "keyframes"),
         **overrides,
     }
     return Settings(_env_file=data_dir / "no.env", **values)
