@@ -19,10 +19,17 @@ pytestmark = pytest.mark.network
 TIMEOUT_S = 60 * 60
 
 
-def test_phase0_on_airflow_logs_a_parent_and_seven_children() -> None:
+def test_phase0_on_airflow_logs_a_parent_and_seven_children(monkeypatch: pytest.MonkeyPatch) -> None:
     from mlflow.tracking import MlflowClient
 
+    # This test is about the real stack, so it reads the real env/.env: the autouse
+    # `isolated_settings` fixture would point MLflow at a throwaway SQLite file, where
+    # the parent run the Airflow tasks logged to the MLflow server can never be found.
+    for key in ("ENV_FILE", "BASIR_MLFLOW_TRACKING_URI", "BASIR_DATA_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    get_settings.cache_clear()
     settings = get_settings()
+    assert settings.mlflow_uri.startswith("http"), f"env/.env must name the stack MLflow, not {settings.mlflow_uri}"
     run_id = f"phase0-e2e-{int(time.time())}"
     with AirflowClient(settings.airflow_url, credentials(settings)) as airflow:
         airflow.unpause(DAG_ID)
