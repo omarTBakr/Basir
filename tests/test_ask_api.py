@@ -140,8 +140,10 @@ def test_paired_phone_can_ask(client: TestClient, phones: TestClient) -> None:
 
 
 def test_phone_listener_serves_the_shared_voice_module(phones: TestClient) -> None:
-    for path in ("/static/ask/voice.js", "/static/ask/worklet.js", "/phone/ask.js"):
-        assert phones.get(path).status_code == 200, path
+    for path in ("/static/ask/voice.js", "/static/ask/worklet.js", "/phone/ask.js", "/phone/phone.js"):
+        response = phones.get(path)
+        assert response.status_code == 200, path
+        assert response.headers["cache-control"] == "no-cache", path  # never a stale script
     assert 'id="talk"' in phones.get("/").text
 
 

@@ -22,11 +22,13 @@ import json
 import logging
 from pathlib import Path
 import time
+from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.responses import Response
 from starlette.websockets import WebSocketState
 
 from basir import __version__
@@ -84,8 +86,8 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
     from basir.api.ask import phone_router  # basir.api.ask imports this module
 
     app.include_router(phone_router)
-    app.mount("/phone", StaticFiles(directory=PHONE_PAGE), name="phone")
-    app.mount("/static/ask", StaticFiles(directory=PHONE_PAGE.parent / "static" / "ask"), name="ask-assets")
+    app.mount("/phone", RevalidatedStaticFiles(directory=PHONE_PAGE), name="phone")
+    app.mount("/static/ask", RevalidatedStaticFiles(directory=PHONE_PAGE.parent / "static" / "ask"), name="ask-assets")
 
     @app.get("/", include_in_schema=False)
     def phone_page(request: Request) -> FileResponse:
@@ -122,6 +124,19 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
         return answer
 
     return app
+
+
+class RevalidatedStaticFiles(StaticFiles):
+    """Static files the browser must revalidate on every load (`no-cache` + the ETag).
+
+    Without a Cache-Control header Chrome reuses a script by heuristic for hours, so a phone
+    kept running yesterday's `phone.js` against today's page (and never showed the Ask card).
+    """
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def _ready(request: Request) -> IngestState:
