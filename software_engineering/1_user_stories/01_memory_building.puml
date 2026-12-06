@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Epic 1 — Building the spatial memory
+title Epic 1 — Building the memory
 
 rectangle "Memory building" {
   card US1_1 [
@@ -9,32 +9,32 @@ rectangle "Memory building" {
     so that it can find things I never told it to look for.
     ----
     * The phone streams continuously; ingest never blocks and drops frames under load.
-    * Keyframes are kept (1–3 per second, or when the view or pose changes enough), not every frame.
+    * Keyframes are kept (at most 2 per second, when the pose changes enough or every 2 s), not every frame.
     * Memory covers minutes to hours, not only the last few seconds.
   ]
   card US1_2 [
-    **US-1.2  Objects, not just frames**
-    As a //user//, I want small objects (keys, remote, mug) remembered on their own,
-    so that they are found even when they fill a tiny part of the picture.
+    **US-1.2  Searchable keyframes**
+    As a //user//, I want every kept view stored so it can be searched by what is in it,
+    so that a question in words finds the frames that show the object.
     ----
-    * Each keyframe is run through an open-vocabulary detector with ~200 household nouns.
-    * Every detection gets a SAM mask and a SigLIP embedding of its crop (an Observation).
+    * Each keyframe gets a SigLIP 2 embedding, stored in pgvector on the stack's Postgres.
+    * Near-duplicate views (cosine ≥ 0.92 to the last one) are not stored twice.
+    * Nothing is detected while recording: objects are found at query time, so any phrase works.
   ]
   card US1_3 [
-    **US-1.3  Each object has a place in the room**
-    As a //user//, I want every remembered object to have a 3D position,
-    so that Basir can tell me where it is from where I stand now.
+    **US-1.3  Ready for 3D later**
+    As a //user//, I want each keyframe to keep its camera pose and depth,
+    so that Basir can later tell me where the object is from where I stand.
     ----
-    * Position = median masked depth back-projected with the frame's camera pose.
     * Pose and depth come from ARCore on the phone (or dataset ground truth in development).
+    * Depth is saved as a 16-bit PNG beside the JPEG; pose and intrinsics in the row.
   ]
   card US1_4 [
-    **US-1.4  One object, one memory entry**
-    As a //user//, I want the same bottle seen 50 times to be one object,
-    so that answers are not cluttered with duplicates.
+    **US-1.4  My data, my retention**
+    As a //user//, I want old keyframes to expire and any session to be deletable,
+    so that a camera in my home keeps only what I allow.
     ----
-    * A new observation joins a track if embedding similarity > τ_sim and distance < τ_dist (≈0.5 m).
-    * A track keeps first_seen, last_seen, a running position and its clearest crop.
+    * Kept 30 days by default; deleting a session removes its files, rows and cached detections.
   ]
 }
 US1_1 -[hidden]down- US1_2

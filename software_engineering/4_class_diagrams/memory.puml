@@ -1,56 +1,55 @@
 @startuml
 !include ../_style.iuml
-title Memory — fusion, vector store, keyframe store
-
-class Fusion {
-  -store: MemoryStore
-  -tau_sim: float
-  -tau_dist_m: float  ' ≈ 0.5
-  +add(observation): ObjectTrack
-  -match(observation): ObjectTrack | None
-  +merge_duplicates()  ' periodic DBSCAN on position + embedding
-}
+title Memory — keyframes in pgvector, detections cache, keyframe files
 
 class MemoryStore {
-  -client: QdrantClient
-  -collection: str
-  +upsert_observation(obs)
-  +upsert_track(track)
-  +get_track(id): ObjectTrack
-  +nearby_tracks(position, radius): list[ObjectTrack]
-  +search(vector, filters, k): list[(ObjectTrack, score)]
-  +keyword_search(text, filters, k): list[ObjectTrack]
-  +mark_stale(track_id)
-  +expire_observations(ttl_s)
+  -pool: AsyncConnectionPool  ' psycopg 3 + pgvector
+  +migrate()  ' plain SQL files at startup
+  +add_keyframe(keyframe)
+  +last_embedding(device): ndarray | None
+  +search(vector, filters, k): list[(Keyframe, similarity)]
+  +cached_detections(keyframe_ids, phrase, model): dict
+  +cache_detections(keyframe_id, phrase, model, boxes)
+  +delete_session(session)
+  +expire(older_than)
 }
 
 class KeyframeStore {
-  -root: Path
-  +save(frame): str  ' JPEG path
-  +load(frame_id): ndarray
-  +crop(observation): ndarray
+  -root: Path  ' KEYFRAME_DIR on the NVMe
+  +save(frame): (jpeg_path, depth_path)
+  +load_rgb(keyframe): ndarray
+  +load_depth(keyframe): ndarray | None
+  +delete_session(session)
+}
+
+class KeyframeSelector {
+  -gate: KeyframeGate  ' 15 cm / 10°, or 2 s without pose
+  -tau_dup: float  ' 0.92 cosine
+  +candidate(frame): bool
+  +is_duplicate(embedding, last): bool
 }
 
 class SearchFilters <<dataclass>> {
-  +since: float | None
-  +until: float | None
-  +labels: list[str] | None
-  +include_stale: bool
+  +since: datetime | None
+  +until: datetime | None
+  +sessions: list[str] | None
 }
 
-Fusion --> MemoryStore
-MemoryStore ..> SearchFilters
-MemoryStore ..> ObjectTrack
-MemoryStore ..> Observation
-KeyframeStore ..> Observation : crop source
+class Keyframe
+class Sighting
 
-class ObjectTrack
-class Observation
+MemoryStore ..> SearchFilters
+MemoryStore ..> Keyframe
+KeyframeStore ..> Keyframe : files of
+KeyframeSelector ..> MemoryStore : last_embedding
+Sighting ..> Keyframe : keyframe_id
 
 note right of MemoryStore
-  Qdrant (local Docker) holds two collections:
-  observations (raw, TTL) and tracks (fused).
-  Payload = time, 3D position, label, frame ref.
-  Data on the NVMe; keyframe JPEGs on disk.
+  Postgres 17 + pgvector (database "basir"):
+  keyframes(embedding vector(768), HNSW cosine,
+  device, session, t_wall, pose, intrinsics, paths)
+  detections(keyframe_id, phrase, model → boxes),
+  deleted with their keyframe.
+  No object tracks: a Sighting is built at query time.
 end note
 @enduml

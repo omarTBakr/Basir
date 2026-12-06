@@ -15,7 +15,7 @@ participant "Embedder" as emb
 participant "Tracker\n(SAM 2 video)" as trk
 database "MemoryStore" as store
 
-api -> guide : start(target track)
+api -> guide : start(target sighting)
 loop every new frame + pose
   phone -> api : frame + pose
   api -> guide : on_pose(frame)
@@ -30,7 +30,7 @@ loop every new frame + pose
     sam --> reacq : mask
     reacq -> emb : embed masked crop
     emb --> reacq : vector
-    alt similarity to target track > τ
+    alt similarity to the target's crop > τ
       reacq --> guide : found(mask)
       guide --> phone : "Found it!" + mask
       guide -> trk : start(frame, mask)

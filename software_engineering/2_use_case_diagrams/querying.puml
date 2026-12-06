@@ -4,34 +4,44 @@ left to right direction
 title Use cases — Asking "where is my ...?"
 
 actor User as user
-actor "LLM\n(query parser)" as llm <<system>>
-actor "VLM\n(reranker)" as vlm <<system>>
 actor "SigLIP 2\n(text embedding)" as emb <<system>>
+actor "Postgres + pgvector" as pg <<system>>
+actor "Detector\n(Grounding DINO)" as det <<system>>
+actor "Segmenter\n(SAM 2)" as sam <<system>>
+actor "LLM / VLM\n(Phase 5)" as llm <<system>>
 
 rectangle "Querying" {
   usecase "Ask where an object is" as UC_ask
-  usecase "Parse the question\n(object, attributes, time, place)" as UC_parse
-  usecase "Retrieve candidate tracks\n(vector + keyword + filters)" as UC_retrieve
-  usecase "Verify candidates\nby looking at the crops" as UC_verify
-  usecase "Rank: similarity, verification,\nrecency, stale" as UC_rank
-  usecase "Compute bearing, distance,\nheight from current pose" as UC_dir
-  usecase "Answer: text + keyframe\n+ directions" as UC_answer
-  usecase "Mention other sightings" as UC_others
+  usecase "Take the object phrase\n(rule; LLM parse in Phase 5)" as UC_parse
+  usecase "Retrieve the top-20 keyframes" as UC_retrieve
+  usecase "Detect the object\nin those frames" as UC_detect
+  usecase "Rank: similarity, detection\nscore, recency" as UC_rank
+  usecase "Segment the object\n(box-prompted mask)" as UC_seg
+  usecase "Compute bearing, distance,\nheight (Phase 3)" as UC_dir
+  usecase "Answer: keyframe with box\n+ mask, seen X s ago" as UC_answer
+  usecase "Mention older sightings" as UC_others
   usecase "Say it was never seen" as UC_none
+  usecase "Verify the crop (Phase 5)" as UC_verify
 }
 
 user --> UC_ask
 
 UC_ask ..> UC_parse : <<include>>
 UC_parse ..> UC_retrieve : <<include>>
-UC_retrieve ..> UC_verify : <<include>>
-UC_verify ..> UC_rank : <<include>>
-UC_rank ..> UC_dir : <<include>>
-UC_dir ..> UC_answer : <<include>>
-UC_others .> UC_answer : <<extend>>\n[sightings disagree]
-UC_none .> UC_retrieve : <<extend>>\n[no candidate]
+UC_retrieve ..> UC_detect : <<include>>
+UC_detect ..> UC_rank : <<include>>
+UC_rank ..> UC_seg : <<include>>
+UC_seg ..> UC_answer : <<include>>
+UC_dir .> UC_answer : <<extend>>\n[pose + depth stored]
+UC_others .> UC_answer : <<extend>>\n[older sightings]
+UC_none .> UC_detect : <<extend>>\n[nothing above τ_det]
+UC_verify .> UC_rank : <<extend>>
 
-UC_parse --> llm
 UC_retrieve --> emb
-UC_verify --> vlm
+UC_retrieve --> pg
+UC_detect --> det
+UC_detect --> pg : cache
+UC_seg --> sam
+UC_parse --> llm
+UC_verify --> llm
 @enduml

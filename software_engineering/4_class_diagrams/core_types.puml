@@ -27,31 +27,31 @@ class Frame <<dataclass>> {
   +pose: Pose | None
 }
 
-class Observation <<dataclass>> {
+class Keyframe <<dataclass>> {
+  ' Phase 1: one row in pgvector
   +id: str
-  +frame_id: int
-  +timestamp: float
-  +label: str
-  +bbox: tuple[int, int, int, int]
-  +mask_rle: str
-  +score: float
-  +embedding: ndarray
-  +position_world: ndarray[3] | None
-  +track_id: str | None
+  +device: str
+  +session: str
+  +t_sensor: float
+  +t_wall: float  ' clock for "seen X s ago"
+  +jpeg_path: str
+  +depth_path: str | None  ' 16-bit PNG, mm
+  +pose: Pose | None
+  +intrinsics: CameraIntrinsics
+  +embedding: ndarray  ' SigLIP 2, 768-d
 }
 
-class ObjectTrack <<dataclass>> {
-  +id: str
-  +label: str
-  +caption: str | None
-  +embedding: ndarray  ' running mean, normalised
-  +position_world: ndarray[3]  ' robust running mean
-  +position_cov: float
-  +first_seen: float
-  +last_seen: float
-  +n_observations: int
-  +best_observation_id: str
-  +stale: bool
+class Sighting <<dataclass>> {
+  ' Phase 1: built at query time, never at ingest
+  +keyframe_id: str
+  +phrase: str
+  +t_wall: float
+  +bbox: tuple[int, int, int, int]
+  +det_score: float
+  +similarity: float
+  +score: float
+  +mask_rle: str | None  ' SAM 2 instance mask
+  +position_home: ndarray[3] | None  ' Phase 3
 }
 
 class ParsedQuery <<dataclass>> {
@@ -70,11 +70,10 @@ class Directions <<dataclass>> {
 }
 
 class QueryResult <<dataclass>> {
-  +track: ObjectTrack | None
-  +score: float
+  +sighting: Sighting | None
   +keyframe_path: str | None
-  +directions: Directions | None
-  +other_sightings: list[ObjectTrack]
+  +directions: Directions | None  ' Phase 3
+  +other_sightings: list[Sighting]
   +answer_text: str
 }
 
@@ -92,9 +91,9 @@ class geometry <<module>> {
 
 Frame *-- Pose
 Frame o-- CameraIntrinsics
-Observation ..> Frame : frame_id
-Observation "many" --> "0..1" ObjectTrack : track_id
-ObjectTrack ..> Observation : best_observation_id
-QueryResult o-- ObjectTrack
+Keyframe ..> Frame : selected from
+Keyframe o-- Pose
+Sighting ..> Keyframe : keyframe_id
+QueryResult o-- Sighting
 QueryResult *-- Directions
 @enduml

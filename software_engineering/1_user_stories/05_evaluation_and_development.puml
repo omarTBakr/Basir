@@ -31,9 +31,9 @@ rectangle "Evaluation and development" {
     As a //developer//, I want the whole server to fit an RTX 4060 with 8 GB VRAM,
     so that I do not need extra hardware.
     ----
-    * Light detector always on; heavy models (Grounding DINO / SAM 3, VLM rerank) only at query time.
+    * Only SigLIP 2 runs on every keyframe; Grounding DINO and SAM 2 run at query time, on the top 20 frames.
     * fp16 models; the LLM / VLM can be the Claude API instead of a local model.
-    * Models, venv and Qdrant on the NVMe; datasets and recordings on the HDD.
+    * Models, venv, keyframes and the Postgres (pgvector) volume on the NVMe; datasets and recordings on the HDD.
   ]
 }
 US5_1 -[hidden]down- US5_2

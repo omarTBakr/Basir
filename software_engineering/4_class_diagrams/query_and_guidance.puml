@@ -2,14 +2,24 @@
 !include ../_style.iuml
 title Query and guidance — answering and guiding to the object
 
+class Locator {
+  ' Phase 1
+  -retriever: Retriever
+  -detector: Detector  ' Grounding DINO, query time only
+  -segmenter: Segmenter  ' SAM 2 box prompt
+  -store: MemoryStore  ' detections cache
+  +locate(phrase, filters): list[Sighting]
+  -rank(sightings): list[Sighting]
+}
+
 class QueryEngine {
-  -parser: QueryParser
+  -locator: Locator
+  -parser: QueryParser  ' Phase 5
   -retriever: Retriever
   -reranker: Reranker
   -directions: DirectionsPlanner
   -localization: LocalizationProvider
   +ask(text): QueryResult
-  -rank(candidates, verify_scores): list
 }
 
 class QueryParser {
@@ -20,13 +30,13 @@ class QueryParser {
 class Retriever {
   -store: MemoryStore
   -embedder: Embedder
-  +retrieve(query, k): list[(ObjectTrack, score)]
+  +retrieve(text, filters, k): list[(Keyframe, similarity)]
 }
 
 class Reranker {
   -vlm: LLMClient
   -keyframes: KeyframeStore
-  +verify(query, tracks): list[float]
+  +verify(query, sightings): list[float]  ' Phase 5
 }
 
 class DirectionsPlanner {
@@ -46,12 +56,12 @@ LLMClient <|-- ClaudeClient
 LLMClient <|-- LocalVLMClient
 
 class GuidanceLoop {
-  -target: ObjectTrack
+  -target: Sighting
   -directions: DirectionsPlanner
   -reacquirer: Reacquirer
   -tracker: Tracker
   -publish: Callable
-  +start(track)
+  +start(sighting)
   +on_frame(frame)
   +stop()
 }
@@ -61,8 +71,8 @@ class Reacquirer {
   -segmenter: Segmenter
   -embedder: Embedder
   -tau_confirm: float
-  +in_view(track, frame): (u, v) | None
-  +search(frame, pixel, track): mask | None
+  +in_view(target, frame): (u, v) | None
+  +search(frame, pixel, target): mask | None
 }
 
 class Tracker {
@@ -78,8 +88,9 @@ class Server {
   +get_keyframe(id)    ' Phase 1
 }
 
+QueryEngine --> Locator
+Locator --> Retriever
 QueryEngine --> QueryParser
-QueryEngine --> Retriever
 QueryEngine --> Reranker
 QueryEngine --> DirectionsPlanner
 QueryParser --> LLMClient

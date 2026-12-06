@@ -25,7 +25,7 @@ rectangle "Guidance" {
     As a //user//, I want Basir to tell me when the object is no longer where it was,
     so that I do not keep searching an empty table.
     ----
-    * If the spot is in view and the object is not found, the track is marked stale.
+    * If the spot is in view and the object is not found, that sighting is dropped and the next one offered.
     * Basir says "it may have moved" and offers the next candidate.
   ]
 }

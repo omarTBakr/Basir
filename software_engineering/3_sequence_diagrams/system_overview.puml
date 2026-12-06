@@ -8,7 +8,7 @@ participant "Phone app\n(realme + ARCore)" as phone
 participant "FastAPI server\n(WebSocket)" as api
 queue "Keyframe queue" as kq
 participant "Perception worker" as perc
-database "Spatial memory\n(Qdrant + keyframes on disk)" as mem
+database "Keyframe memory\n(Postgres + pgvector,\nJPEG + depth on disk)" as mem
 participant "Query engine" as query
 participant "LLM / VLM\n(Claude API or local)" as llm
 participant "Guidance loop" as guide
@@ -23,27 +23,28 @@ loop every camera frame
   end
 end
 kq -> perc : keyframe
-perc -> perc : detect → segment → embed crops
-perc -> perc : back-project masks → 3D world positions
-perc -> mem : fuse into ObjectTracks; save keyframe JPEG
+perc -> perc : SigLIP 2 embedding of the whole keyframe
+perc -> mem : store row (embedding, time, pose) + JPEG + depth\n(near-duplicates skipped)
 
 == Ask ==
 user -> phone : "Where is my water bottle?"
 phone -> api : query
 api -> query : ask(text, current pose)
-query -> llm : parse → {object, attributes, time, place}
-query -> mem : retrieve top-k tracks
-query -> llm : verify candidate crops
-query -> query : rank; bearing + distance from current pose
+query -> mem : top-20 keyframes by text embedding
+query -> query : detect "water bottle" on those frames (Grounding DINO)\nrank; SAM 2 mask on the winner
+query -> query : (Phase 3) mask + depth + pose → 3D;\nbearing + distance from current pose
+opt Phase 5
+  query -> llm : parse attributes / time / place; verify the crop
+end
 query --> api : QueryResult
-api --> phone : "Turn right ~120°, ~2.3 m, on the desk, 45 s ago" + keyframe
+api --> phone : keyframe with box + mask, "seen 45 s ago"\n(+ "turn right ~120°, ~2.3 m" from Phase 3)
 note over phone, api
   A single phone WebSocket carries frames up and answers down.
   Frames keep streaming during the query, so memory keeps updating.
 end note
 
 == Guide until found ==
-api -> guide : start(track)
+api -> guide : start(sighting)
 loop every pose update
   guide -> guide : recompute directions
   guide --> phone : directions
@@ -52,7 +53,7 @@ loop every pose update
     alt confirmed
       guide --> phone : "Found it!" + mask (then SAM video tracking)
     else not there
-      guide -> mem : mark track stale
+      guide -> query : drop this sighting
       guide --> phone : "It may have moved" + next candidate
     end
   end

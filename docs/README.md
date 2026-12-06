@@ -23,7 +23,7 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 
 | Page | Covers |
 |---|---|
-| [20 Phase 1: L1 temporal memory](20-planned-phase1-temporal-memory.md) | Keyframes, SigLIP embeddings in Qdrant, "seen 42 s ago" |
+| [20 Phase 1: L1 temporal memory](20-planned-phase1-temporal-memory.md) | Keyframes, SigLIP embeddings in pgvector, query-time detection + SAM 2 mask, "seen 42 s ago" |
 | [21 Phases 2 to 5](21-planned-perception-memory-query.md) | Object-level memory, 3D spatial memory and directions, re-acquisition, smart querying |
 | [22 ARCore phone app](22-planned-arcore-phone-app.md) | The Android app that streams pose, depth and video to the server |
 | [23 Robot integration](23-planned-robot-integration.md) | ROS 2 and Nav2 paths to remembered objects |
@@ -33,9 +33,9 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 | Phase | Status |
 |---|---|
 | 0 Setup: environment, TUM data, geometry, frame source, replay, point-cloud check, MLflow + Langfuse wiring, DVC, Airflow pipeline, local stack | **Built**, final visual check pending |
-| 1 L1 temporal memory: keyframes, SigLIP embeddings in Qdrant, "seen 42 s ago" answers, Gradio UI | Planned |
-| 2 Object-level memory: open-vocabulary detection, SAM masks, per-object embeddings, 2D fusion | Planned |
-| 3 L2 spatial memory: 3D object positions, 3D fusion, bearing + distance directions | Planned |
+| 1 L1 temporal memory: keyframes, SigLIP embeddings in pgvector, query-time detection + SAM 2 mask, "seen 42 s ago" answers, Console Ask tab | Planned |
+| 2 Small objects and speed: more frames searched, tile embeddings, ingest detection only if needed | Planned |
+| 3 L2 spatial memory: 3D positions from mask + depth + pose, grouped sightings, bearing + distance directions | Planned |
 | 4 Re-acquisition and segmentation: live guidance, "Found it!" mask, tracking, moved-object handling | Planned |
 | 5 Smart querying: LLM query parsing, hybrid retrieval, VLM reranking | Planned |
 | 6 Real-time live pipeline: ARCore phone app streaming to the laptop, async workers, latency budget | Server side built: multi-phone ingest, GPU worker, metrics and UI ([09](09-server-and-ui.md)); phone app planned |

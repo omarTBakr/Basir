@@ -9,11 +9,11 @@ design plan, plus the deployment decision taken since: a realme phone running AR
 
 ## Implementation status (living section, updated as work lands)
 
-_Last updated: 2026-11-13._ ✅ built on [`phase_0`](https://github.com/omarTBakr/Basir/tree/phase_0) · 🔄 being built on a work branch · ⏳ designed, not built.
+_Last updated: 2026-12-06._ ✅ built on [`phase_0`](https://github.com/omarTBakr/Basir/tree/phase_0) · 🔄 being built on a work branch · ⏳ designed, not built.
 
 | Area | Diagrams | Status |
 |---|---|---|
-| Core data model and geometry | [core_types](4_class_diagrams/core_types.png) | ✅ `Frame`, `Pose`, `CameraIntrinsics`, geometry; `Observation` / `ObjectTrack` / `QueryResult` ⏳ |
+| Core data model and geometry | [core_types](4_class_diagrams/core_types.png) | ✅ `Frame`, `Pose`, `CameraIntrinsics`, geometry; `Keyframe` / `Sighting` / `QueryResult` ⏳ (no object tracks since the 2026-12-06 re-plan) |
 | Frame sources and datasets | [ingest_and_spatial](4_class_diagrams/ingest_and_spatial.png) | ✅ `FrameSource`, `TUMDatasetSource`, dataset prep, voxel map; `RecordingSource` ⏳ |
 | Data versioning | — | ✅ DVC: one `.dvc` per TUM sequence, local remote `dvc-remotes/Basir` |
 | Replay and evaluation | [replay_eval](3_sequence_diagrams/replay_eval.png), [evaluation](2_use_case_diagrams/evaluation.png) | ✅ replay, point-cloud check with MLflow, depth-consistency gate |
@@ -21,7 +21,7 @@ _Last updated: 2026-11-13._ ✅ built on [`phase_0`](https://github.com/omarTBak
 | Multi-phone streaming | [async_ingest](3_sequence_diagrams/async_ingest.png), [phone_pairing](3_sequence_diagrams/phone_pairing.png), [phone_stream](3_sequence_diagrams/phone_stream.png), [phone_app](2_use_case_diagrams/phone_app.png) | ✅ per-phone latest-frame queues → one GPU worker with micro-batching (stub model); pairing with hashed, expiring tokens; phone **page** (WebXR colour + depth + pose); native app ⏳ |
 | Live view and live map | [live_map](3_sequence_diagrams/live_map.png) | ✅ Live tab (colour + depth), 3D map tab (voxel fusion per phone, save to `.ply` + MLflow) |
 | Server, Console and observability | [api_console](4_class_diagrams/api_console.png), [local_stack](5_deployment_diagrams/local_stack.png) | ✅ FastAPI Console with tabs (HTMX), loopback-only Host + Origin checks, embedded MLflow / Airflow / Grafana; Docker stack (`Docker/<service>/`, one compose with `include`): Postgres, MLflow, Airflow, statsd-exporter, Prometheus, Grafana, exporters; CI (GitHub Actions + pre-commit) |
-| Memory building, querying, guidance | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png), [query_where_is](3_sequence_diagrams/query_where_is.png), [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png), [perception](4_class_diagrams/perception.png), [memory](4_class_diagrams/memory.png), [query_and_guidance](4_class_diagrams/query_and_guidance.png) | ⏳ Phases 1–5 |
+| Memory building, querying, guidance | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png), [query_where_is](3_sequence_diagrams/query_where_is.png), [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png), [perception](4_class_diagrams/perception.png), [memory](4_class_diagrams/memory.png), [query_and_guidance](4_class_diagrams/query_and_guidance.png) | ⏳ Phases 1–5. Re-planned 2026-12-06: keyframe embeddings in **pgvector** on the existing Postgres (not Qdrant); the object is detected (Grounding DINO) and segmented (SAM 2 box prompt) **at query time** on the top 20 keyframes, not at ingest |
 | Robot integration | [06_robot_integration](1_user_stories/06_robot_integration.png) | ⏳ Phase 7 |
 
 ## Observability
@@ -67,9 +67,9 @@ different jar. `_style.iuml` holds the shared look.
 | Flow | Diagram |
 | --- | --- |
 | **Whole system**: remember → ask → directions → found it | [system_overview](3_sequence_diagrams/system_overview.png) |
-| Frame → keyframe → detect / segment / embed → 3D → fusion | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png) |
-| Query: parse → retrieve → VLM verify → rank → directions | [query_where_is](3_sequence_diagrams/query_where_is.png) |
-| Guidance loop: live directions, re-acquisition, tracking, stale | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png) |
+| Frame → keyframe → SigLIP 2 embedding → pgvector row (no detection at ingest) | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png) |
+| Query: retrieve top-20 keyframes → detect → rank → SAM 2 mask (→ directions in Phase 3) | [query_where_is](3_sequence_diagrams/query_where_is.png) |
+| Guidance loop: live directions, re-acquisition, tracking, next sighting | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png) |
 | Phone page (as built): WebXR session, token auth, WebSocket stream, results back | [phone_stream](3_sequence_diagrams/phone_stream.png) |
 | Async ingest (as built): per-phone queues → batcher → GPU worker → results, live view and map fan-out | [async_ingest](3_sequence_diagrams/async_ingest.png) |
 | Phone pairing (as built): QR code, 4-digit code, approve on the laptop, hashed expiring token | [phone_pairing](3_sequence_diagrams/phone_pairing.png) |
@@ -85,7 +85,7 @@ different jar. `_style.iuml` holds the shared look.
 | Core data model and geometry (`basir.core`) | [core_types](4_class_diagrams/core_types.png) |
 | Frame sources, keyframes, localization (`basir.ingest`, `basir.spatial`) | [ingest_and_spatial](4_class_diagrams/ingest_and_spatial.png) |
 | Model adapters (`basir.perception`) | [perception](4_class_diagrams/perception.png) |
-| Fusion, Qdrant store, keyframe store (`basir.memory`) | [memory](4_class_diagrams/memory.png) |
+| pgvector store, detections cache, keyframe store (`basir.memory`) | [memory](4_class_diagrams/memory.png) |
 | Query engine, LLM clients, guidance, server (`basir.query`, `basir.guidance`, `basir.api`) | [query_and_guidance](4_class_diagrams/query_and_guidance.png) |
 | Server and Console as built: apps, ingest, devices, live map, views, middleware (`basir.api`) | [api_console](4_class_diagrams/api_console.png) |
 | Pipelines as built: the Airflow DAG file, steps, runner, Airflow client (`basir.pipelines`, `dags/`) | [pipelines](4_class_diagrams/pipelines.png) |

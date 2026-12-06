@@ -15,7 +15,7 @@ rectangle "Guidance" {
   usecase "Confirm by embedding\nsimilarity" as UC_confirm
   usecase "Show \"Found it!\" + mask" as UC_found
   usecase "Keep tracking the mask" as UC_track
-  usecase "Mark the track stale" as UC_stale
+  usecase "Drop the sighting,\noffer the next one" as UC_stale
   usecase "Offer the next candidate" as UC_next
 }
 

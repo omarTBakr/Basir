@@ -1,43 +1,45 @@
 @startuml
 !include ../_style.iuml
-title Query — "where is the black charger?"
+title Query — "where is the water bottle?" (Phase 1; Phase 3 adds directions)
 autonumber "<b>0"
 
 actor User as user
-participant "Phone app" as phone
+participant "Console Ask tab\n/ phone page" as ui
 participant "FastAPI server" as api
-participant "QueryParser" as parser
-participant "LLM\n(structured output)" as llm
-participant "Retriever" as ret
+participant "Locator" as loc
 participant "Embedder\n(SigLIP 2 text)" as emb
-database "MemoryStore\n(Qdrant)" as store
-participant "Reranker\n(VLM)" as rr
-participant "DirectionsPlanner" as dir
-participant "LocalizationProvider" as loc
+database "MemoryStore\n(Postgres + pgvector)" as store
+participant "Detector\n(Grounding DINO)" as det
+participant "Segmenter\n(SAM 2, box prompt)" as sam
+participant "DirectionsPlanner\n(Phase 3)" as dir
 
-user -> phone : question
-phone -> api : query(text)
-api -> parser : parse(text)
-parser -> llm : extract object, attributes, time, place, relation
-llm --> parser : ParsedQuery{object: charger, attributes: [black], ...}
-api -> ret : retrieve(ParsedQuery)
-ret -> emb : embed_text("black charger")
-emb --> ret : text vector
-ret -> store : vector search + label / caption keywords + time filter
-store --> ret : top-k ObjectTracks
-alt no candidates
-  api --> phone : "I haven't seen a black charger yet."
-else candidates
-  api -> rr : rerank(query, best crop of each track)
-  rr --> api : verification scores
-  api -> api : score = w1·sim + w2·verify + w3·recency − w4·stale
-  api -> loc : current pose T_world_cam
-  api -> dir : directions(track.position_world, pose)
-  dir -> dir : p_cam = T⁻¹ · p_world; bearing = atan2(x, z);\ndistance = ‖(x, z)‖; height = −y
-  dir --> api : "turn left ~90°, ~1.8 m, waist height"
-  api --> phone : answer + keyframe with mask + directions
-  opt older sightings elsewhere
-    api --> phone : "also seen in the kitchen 10 min ago"
+user -> ui : "Where is the water bottle?"
+ui -> api : POST /api/ask {text}
+api -> loc : locate(text)
+loc -> loc : phrase = "water bottle"\n(rule now; LLM parse in Phase 5)
+loc -> emb : embed_text(phrase)
+emb --> loc : text vector
+loc -> store : top-20 keyframes by cosine\n(optional time / session filter)
+store --> loc : keyframes + similarity
+loc -> store : cached detections for (keyframe, phrase)
+store --> loc : hits; the rest are misses
+opt keyframes without a cached result
+  loc -> det : detect(frames, phrase) batched
+  det --> loc : boxes + scores (or none)
+  loc -> store : cache results, misses included
+end
+loc -> loc : keep the best box per frame with score ≥ τ_det;\nscore = w1·similarity + w2·det_score + w3·recency
+alt nothing passes τ_det
+  loc --> api : no sighting
+  api --> ui : "I haven't seen a water bottle."
+else sightings
+  loc -> sam : winner keyframe + box
+  sam --> loc : instance mask
+  opt Phase 3
+    loc -> dir : mask + depth + pose → position_home;\ndirections from the current pose
+    dir --> loc : "turn right ~120°, ~2.3 m"
   end
+  loc --> api : Sighting + up to 2 older sightings
+  api --> ui : keyframe with box + mask,\n"seen 42 s ago", older sightings
 end
 @enduml
