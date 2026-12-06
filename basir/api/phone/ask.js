@@ -1,4 +1,4 @@
-// The phone's Ask: Basir's bubble in the middle of the stream, and the Ask card when not streaming.
+// The phone's Ask: Basir's mic bubble at the bottom of the stream, and the Ask card when not streaming.
 // Both share one connection and one state.
 //
 // While streaming (the "basir-stream" event from phone.js), the bubble listens all the time: just

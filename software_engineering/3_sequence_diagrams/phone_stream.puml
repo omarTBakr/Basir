@@ -23,7 +23,7 @@ listener --> page : accepted (1008 if wrong, expired or missing)
 page -> listener : {"type": "status", battery, charging, pressure, fps_target} every 10 s
 note right of page
   screen wake lock held while streaming; the camera fills the
-  screen with Basir's always-listening bubble in the middle
+  screen with Basir's always-listening mic bubble at the bottom
   (Ask on /ws/ask/{device_id}, see ask_voice)
 end note
 

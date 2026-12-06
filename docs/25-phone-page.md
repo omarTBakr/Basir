@@ -16,11 +16,11 @@ Code: `basir/api/phone/index.html`, `phone.js` (pairing, streaming, recording, r
 
 ### The bubble (while streaming)
 
-A stream (camera or AR) fills the screen with the camera, and Basir's **bubble** sits in the
-middle.
+A stream (camera or AR) fills the screen with the camera. Basir's mic **bubble** sits centred at
+the bottom, just above the controls, so it never covers what the camera sees.
 - **It listens all the time:** no button to hold. The speech service's voice activity
   detection ends each question by itself.
-- **Captions** under the bubble show what Whisper heard and the answer, which is also spoken.
+- **Captions** above the bubble show what Whisper heard and the answer, which is also spoken.
 - **Talking over an answer interrupts it,** whether you ask something new or just chat:
   - the answer's volume drops as soon as you start talking;
   - the laptop stops the answer once Whisper hears real words that aren't the answer coming

@@ -3,7 +3,7 @@
 // falls behind or the phone runs hot, report battery and CPU load, record the session on the laptop
 // (colour only from the camera, colour + depth + pose in AR), and offer to resume AR after the page
 // was in the background. While streaming, the screen shows the camera with Basir's always-listening
-// bubble in the middle (phone/ask.js), told about the stream by a "basir-stream" window event.
+// mic bubble at the bottom (phone/ask.js), told about the stream by a "basir-stream" window event.
 (() => {
   const $ = (id) => document.getElementById(id);
   const store = {
@@ -186,7 +186,7 @@
     if (m.session && m.on) recSession = m.session;
     for (const id of ["record", "overlay-record"]) {
       $(id).classList.toggle("on", recording);
-      $(id).textContent = recording ? `■ Stop rec · ${m.frames || 0}` : "● Record";
+      $(id).textContent = recording ? `■ Rec ${m.frames || 0}` : "● Record";
     }
     $("rec-dot").hidden = !recording;
     let text = "";

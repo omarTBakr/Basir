@@ -27,7 +27,7 @@ rectangle "Phone app (realme, ARCore)" {
     As a //user//, I want to type or say my question on the phone and see the reply there,
     so that the phone is the only thing I hold.
     ----
-    * While streaming, a bubble in the middle of the camera view listens all the time;
+    * While streaming, a mic bubble at the bottom of the camera view listens all the time;
       talking over an answer interrupts it. The answer is shown and spoken, in Arabic or English.
     * The screen shows the answer text, the last-seen keyframe, live directions and the mask overlay.
     * Query to first answer in under 2 seconds.
