@@ -7,6 +7,10 @@
 //   ask.question("where is my water bottle?");
 //   await ask.startMic(); ... ask.stopMic();   // hold to talk: release decodes what was said
 //   ask.interrupt();                            // stop the answer
+//   ask.setPaused(true);                        // keep the mic open but send nothing (hands-free, while speaking)
+//
+// Besides the server's events, onEvent gets {type: "playback", playing} when answer audio starts and
+// when the last scheduled clip has finished.
 
 const TARGET_RATE = 16000;
 
@@ -39,6 +43,7 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
   let audio = null; // AudioContext, created on the first user gesture (browsers require one)
   let mic = null; // { stream, source, node }
   let sending = false;
+  let paused = false;
   let sampleRate = 22050; // of the sentence being received
   let playAt = 0;
   const playing = new Set();
@@ -49,10 +54,17 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
     return audio;
   }
 
+  function playbackChanged(wasPlaying) {
+    const now = playing.size > 0;
+    if (now !== wasPlaying) onEvent({ type: "playback", playing: now });
+  }
+
   function stopPlayback() {
+    const was = playing.size > 0;
     for (const node of playing) { try { node.stop(); } catch (e) { /* already ended */ } }
     playing.clear();
     playAt = 0;
+    playbackChanged(was);
   }
 
   function play(buffer) {
@@ -67,8 +79,10 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
     playAt = Math.max(playAt, ctx.currentTime + 0.05);
     node.start(playAt);
     playAt += clip.duration;
+    const was = playing.size > 0;
     playing.add(node);
-    node.onended = () => playing.delete(node);
+    playbackChanged(was);
+    node.onended = () => { if (playing.delete(node)) playbackChanged(true); };
   }
 
   function handle(message) {
@@ -96,6 +110,9 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
       });
     },
     get open() { return !!socket && socket.readyState === WebSocket.OPEN; },
+    get playing() { return playing.size > 0; },
+    get listening() { return sending; },
+    setPaused(value) { paused = !!value; },
     question(text) { ensureAudio(); send(JSON.stringify({ type: "ask", text })); },
     configure(settings) { send(JSON.stringify({ type: "config", ...settings })); },
     interrupt() { stopPlayback(); send(JSON.stringify({ type: "interrupt" })); },
@@ -108,7 +125,7 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
         await ctx.audioWorklet.addModule(workletUrl);
         const source = ctx.createMediaStreamSource(stream);
         const node = new AudioWorkletNode(ctx, "mic-capture");
-        node.port.onmessage = (e) => { if (sending) send(downsampleTo16k(e.data, ctx.sampleRate).buffer); };
+        node.port.onmessage = (e) => { if (sending && !paused) send(downsampleTo16k(e.data, ctx.sampleRate).buffer); };
         source.connect(node);
         mic = { stream, source, node };
       }

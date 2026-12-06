@@ -18,6 +18,7 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 | [10 Async processing](10-async-processing.md) | Why live frames use asyncio and pipelines use Airflow, and why not Celery |
 | [11 Testing and code quality](11-testing.md) | pytest and the `network` marker, fixtures, ruff, mypy, CI and pre-commit |
 | [12 Architecture and project structure](12-architecture.md) | Module map, the design rules, the file tree |
+| [25 The phone page](25-phone-page.md) | Hold-to-ask and hands-free Ask on the phone, recording sessions in the TUM layout (Phase 0b), reconnecting, wake lock, adaptive frame rate, battery and heat, resuming AR |
 | [24 Ask: voice and text, Arabic and English](24-ask-voice.md) | Speech to text (Whisper), Gemma 4 on llama.cpp with the `find_object` tool, text to speech, barge-in, the phone's hold-to-ask button, GPU memory |
 
 ## Planned, not built

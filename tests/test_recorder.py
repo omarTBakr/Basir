@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 import numpy as np
 import pytest
 from starlette.websockets import WebSocketDisconnect
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import connect
 
 from basir.api.ingest import create_ingest_app
 from basir.api.protocol import FrameHeader, encode_frame
@@ -25,6 +27,7 @@ from basir.ingest.recorder import (
     valid_session_id,
 )
 from basir.ingest.sources.tum import TUMDatasetSource
+from tests.conftest import LanServer
 
 W, H, DW, DH = 64, 48, 16, 12  # colour and depth sizes (the phone sends 640x480 and 160x120)
 INTRINSICS = {"fx": 50.0, "fy": 51.0, "cx": 32.0, "cy": 24.0, "width": W, "height": H}
@@ -206,28 +209,31 @@ def phones(client: TestClient) -> Iterator[TestClient]:
         yield phone
 
 
-@pytest.mark.skip(
-    reason="TODO: the takeover cancels inside TestClient's portal; rewrite on lan_server (one event loop)"
-)
-def test_a_reconnect_with_the_token_replaces_the_stale_connection(client: TestClient, phones: TestClient) -> None:
-    token = client.app.state.ingest.tokens.create("realme-14")  # type: ignore[attr-defined]
+def test_a_reconnect_with_the_token_replaces_the_stale_connection(lan_server: LanServer) -> None:
+    token = lan_server.console.state.ingest.tokens.create("realme-14")
     auth = json.dumps({"type": "auth", "token": token})
-    with phones.websocket_connect(f"{PHONE_WS}/ws/stream/realme-14") as old:
-        old.send_text(auth)
-        old.send_text(json.dumps({"type": "record_status"}))
-        _until(old, "recording")  # the old connection is up
-        with phones.websocket_connect(f"{PHONE_WS}/ws/stream/realme-14") as new:
-            new.send_text(auth)
-            with pytest.raises(WebSocketDisconnect) as replaced:
-                old.receive_text()
-            assert replaced.value.code == 4001
-            new.send_text(json.dumps({"type": "record_status"}))
-            assert _until(new, "recording")["on"] is False  # the new one works
-            assert "realme-14" in client.app.state.ingest.devices.sessions  # type: ignore[attr-defined]
+    url = lan_server.phone_url.replace("http", "ws") + "/ws/stream/realme-14"
+    status = json.dumps({"type": "record_status"})
+    with connect(url) as old:
+        old.send(auth)
+        old.send(status)
+        assert json.loads(old.recv(timeout=10))["type"] == "recording"  # the old connection is up
+        with connect(url) as new:
+            new.send(auth)
+            with pytest.raises(ConnectionClosed) as replaced:
+                while True:
+                    old.recv(timeout=10)
+            assert replaced.value.rcvd is not None and replaced.value.rcvd.code == 4001
+            new.send(status)
+            assert json.loads(new.recv(timeout=10))["on"] is False  # the new one works
+            assert "realme-14" in lan_server.console.state.ingest.devices.sessions
 
 
 def test_without_the_token_a_second_connection_is_still_refused(client: TestClient) -> None:
-    with client.websocket_connect("/ws/stream/dup-z"):
-        with pytest.raises(WebSocketDisconnect) as refused, client.websocket_connect("/ws/stream/dup-z") as ws:
-            ws.receive_text()
+    with (
+        client.websocket_connect("/ws/stream/dup-z"),
+        pytest.raises(WebSocketDisconnect) as refused,
+        client.websocket_connect("/ws/stream/dup-z") as ws,
+    ):
+        ws.receive_text()
     assert refused.value.code == 1008

@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Phone page — connect, stream and display (as built; a native app comes later)
+title Phone page — connect, stream, record, reconnect (as built; a native app comes later)
 autonumber "<b>0"
 
 actor User as user
@@ -8,6 +8,8 @@ participant "Phone page\n(Chrome on the phone)" as page
 participant "WebXR session\n(immersive-ar: camera-access, depth-sensing)" as xr
 participant "Phone listener\n(https://<LAN IP>:18001)" as listener
 participant "Console\n(127.0.0.1:18000)" as console
+participant "SessionRecorder\n(writer thread)" as rec
+database "datasets/phone_<device>_<time>/\n(TUM layout)" as disk
 
 user -> page : open the QR-code URL from the Devices tab
 page -> listener : GET / (phone page); pair once (see phone_pairing)
@@ -18,13 +20,25 @@ page -> xr : requestSession("immersive-ar", depth-sensing, camera-access)
 page -> listener : WebSocket wss://…/ws/stream/{device_id}
 page -> listener : {"type": "auth", "token": "bsr_…"} (first message)
 listener --> page : accepted (1008 if wrong, expired or missing)
+page -> listener : {"type": "status", battery, charging, pressure, fps_target} every 10 s
+note right of page : screen wake lock held while streaming
 
-loop each XR frame (≈ 5 fps with depth, ≈ 10 fps colour only)
+opt user taps ● Record (AR)
+  page -> listener : {"type": "record", "on": true}
+  listener -> rec : SessionRecorder(device) on a background thread
+  listener --> page : {"type": "recording", session, folder, frames: 0}
+end
+
+loop each XR frame (adaptive: 1–5 fps AR, up to 10 colour only; lowered on latency > 600 ms, backlog or CPU pressure)
   xr --> page : camera image, viewer pose (6-DoF), depth (160 columns), projection matrix
   alt tracking
     page -> page : WebXR camera (y up, −z forward) → Basir camera (y down, z forward)\nintrinsics from the projection matrix, depth in mm
     page -> listener : binary: u32 length | JSON{seq, t, intrinsics, pose, depth{w, h, scale}} | JPEG | depth16
     listener -> console : QueuedFrame → bus, live view, live map (see async_ingest)
+    opt recording
+      listener -> rec : submit (never blocks; dropped and counted if the disk lags)
+      rec -> disk : rgb/<t>.jpg, depth/<t>.png (mm, nearest-neighbour to colour size),\nappend + flush groundtruth, associations_with_gt, t_wall
+    end
     console --> listener : FrameResult
     listener --> page : JSON{seq, latency_ms, queue_ms, batch_size, dropped}
     page --> user : fps, latency, dropped
@@ -37,6 +51,20 @@ loop each XR frame (≈ 5 fps with depth, ≈ 10 fps colour only)
   end
 end
 
+group Wi-Fi drop or laptop restart
+  listener -x page : connection lost
+  page -> page : camera / AR keeps running; "Reconnecting…", retry with growing waits (≤ 3 min)
+  page -> listener : new WebSocket + {"type": "auth", token}
+  listener -> listener : token verified, device still "connected": close the stale socket (4001), wait for its cleanup
+  listener --> page : accepted
+  page -> listener : {"type": "record", "on": true, "session": <same id>} (appends to the same folder)
+end
+
+group page sent to the background (AR)
+  xr --> page : session ended by Android
+  page -> page : keep the socket and the recording; show **Resume AR stream** (a tap restarts AR)
+end
+
 user -> console : Live tab: colour + depth of this phone\n3D map tab: the fused voxel map
 console -> listener : /ws/view/{device_id}, /ws/map/{device_id}
 listener --> console : JPEG + depth PNG at VIEW_MAX_FPS, points
@@ -46,10 +74,8 @@ page -> listener : close
 listener -> console : disconnect: registry, bus, map session (idle TTL)
 
 note over page, listener
-  Later (Phase 1+): the same socket carries
-  {"type": "query", text} and the answers back
-  (see system_overview and query_where_is).
-  The planned native ARCore app speaks this
-  same protocol and pairing.
+  Asking runs on its own socket, /ws/ask/{device_id}
+  (see ask_voice). The planned native ARCore app
+  speaks this same protocol and pairing.
 end note
 @enduml

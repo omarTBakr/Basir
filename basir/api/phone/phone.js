@@ -1,4 +1,7 @@
 // Basir phone page: pair with the laptop, then stream colour (+ depth and pose with WebXR AR) over the wire protocol v2.
+// While streaming: keep the screen on, reconnect after a Wi-Fi drop, lower the frame rate when the laptop
+// falls behind or the phone runs hot, report battery and CPU load, record the session on the laptop
+// (AR), and offer to resume AR after the page was in the background.
 (() => {
   const $ = (id) => document.getElementById(id);
   const store = {
@@ -6,7 +9,40 @@
     set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} },
     del: (k) => { try { localStorage.removeItem(k); } catch (e) {} },
   };
-  const AR_FPS = 5, CAMERA_FPS = 10, COLOUR_WIDTH = 640, DEPTH_WIDTH = 160, MAX_BUFFERED = 1 << 20;
+  const AR_FPS = 5, CAMERA_FPS = 10, MIN_FPS = 1, COLOUR_WIDTH = 640, DEPTH_WIDTH = 160, MAX_BUFFERED = 1 << 20;
+  const RECONNECT_FOR_MS = 3 * 60 * 1000, STATUS_EVERY_MS = 10000, ADAPT_EVERY_MS = 2000;
+
+  // ---- keep the screen on while streaming or listening (phone/ask.js uses it too) ------
+  const wake = {
+    reasons: new Set(), lock: null,
+    async update() {
+      const want = this.reasons.size > 0 && document.visibilityState === "visible";
+      if (want && !this.lock && navigator.wakeLock) {
+        try {
+          this.lock = await navigator.wakeLock.request("screen");
+          this.lock.addEventListener("release", () => { this.lock = null; });
+        } catch (e) { /* low battery mode or no permission: the screen may dim */ }
+      } else if (!want && this.lock) { this.lock.release(); this.lock = null; }
+    },
+    hold(reason) { this.reasons.add(reason); this.update(); },
+    release(reason) { this.reasons.delete(reason); this.update(); },
+  };
+  window.BasirWake = wake;
+
+  // ---- battery and CPU load (Chrome on Android) ----------------------------------------
+  let battery = null, pressure = null;
+  if (navigator.getBattery) navigator.getBattery().then((b) => { battery = b; showHealth(); b.addEventListener("levelchange", showHealth); b.addEventListener("chargingchange", showHealth); }).catch(() => {});
+  if ("PressureObserver" in window) {
+    try { new PressureObserver((records) => { pressure = records[records.length - 1].state; showHealth(); }).observe("cpu", { sampleInterval: 2000 }); } catch (e) { /* not allowed here */ }
+  }
+  function showHealth() {
+    const low = battery && battery.level < 0.2 && !battery.charging;
+    const hot = pressure === "serious" || pressure === "critical";
+    $("battery").textContent = battery ? `${Math.round(battery.level * 100)}%${battery.charging ? " ⚡" : ""}` : "–";
+    const warn = [low ? `Battery low (${Math.round(battery.level * 100)}%): plug the phone in for long sessions.` : "",
+                  hot ? "The phone is working hard (hot): the frame rate is lowered." : ""].filter(Boolean).join(" ");
+    for (const id of ["warn", "overlay-warn"]) { $(id).textContent = warn; $(id).hidden = !warn; }
+  }
 
   const model = (navigator.userAgentData && navigator.userAgentData.platform) || (navigator.userAgent.match(/;\s*([^;)]+)\s+Build/) || [])[1] || "phone";
   let device = store.get("basir-device");
@@ -54,6 +90,13 @@
 
   // ---- wire protocol v2 -------------------------------------------------------
   let ws = null, seq = 0, sent = 0, sentTimes = [], busy = false;
+  let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null;
+  let reconnectStarted = 0, reconnectTimer = null, adaptTimer = null, statusTimer = null;
+  let recording = false, recSession = null, recTimer = null;
+  const streaming = () => !!(session || stream || resumeAR);
+
+  function setStreamText(text) { $("overlay-text").textContent = text; }
+
   function openSocket() {
     return new Promise((resolve, reject) => {
       // The token goes in the first message, never in the URL (URLs end up in server logs).
@@ -64,15 +107,91 @@
       socket.onerror = () => reject(new Error("connection failed"));
       socket.onmessage = (e) => {
         const m = JSON.parse(e.data);
-        if (m.latency_ms !== undefined) $("latency").textContent = Math.round(m.latency_ms);
+        if (m.latency_ms !== undefined) { latency = m.latency_ms; $("latency").textContent = Math.round(m.latency_ms); }
+        if (m.type === "recording") onRecording(m);
       };
       socket.onclose = (e) => {
         if (ws !== socket) return;
-        stop();
-        if (e.code === 1008) { store.del("basir-token"); fail("The laptop no longer knows this phone, or its token expired. Tap Try again to pair it again."); }
-        else fail(`The connection closed (${e.code}). Tap Try again.`);
+        ws = null;
+        if (e.code === 1008) {
+          stop();
+          store.del("basir-token");
+          return fail("The laptop no longer knows this phone, or its token expired. Tap Try again to pair it again.");
+        }
+        if (e.code === 4001) { stop(); return fail("This phone connected again from another tab or page, which took over the stream."); }
+        if (!streaming()) { stop(); return fail(`The connection closed (${e.code}). Tap Try again.`); }
+        reconnect();  // Wi-Fi dropped or the laptop restarted: keep the camera running and retry
       };
     });
+  }
+
+  function reconnect() {
+    if (!reconnectStarted) reconnectStarted = performance.now();
+    if (performance.now() - reconnectStarted > RECONNECT_FOR_MS) { stop(); return fail("Lost the laptop for 3 minutes. Check the Wi-Fi and tap Try again."); }
+    const delay = Math.min(10000, 1000 * 2 ** Math.floor((performance.now() - reconnectStarted) / 15000));
+    setStreamText("Reconnecting to the laptop…");
+    $("mode-text").textContent = "Reconnecting to the laptop… (the camera keeps running)";
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(async () => {
+      if (!streaming()) return;
+      try {
+        ws = await openSocket();
+        reconnectStarted = 0;
+        $("mode-text").textContent = modeText();
+        if (recording) ws.send(JSON.stringify({ type: "record", on: true, session: recSession }));  // resume the same folder
+        sendStatus();
+      } catch (e) { reconnect(); }
+    }, delay);
+  }
+
+  // Lower the frame rate when the laptop falls behind, the upload backs up or the phone runs hot;
+  // raise it again slowly when things are fine.
+  function adapt() {
+    const buffered = ws ? ws.bufferedAmount : 0;
+    const hot = pressure === "serious" || pressure === "critical";
+    if ((latency !== null && latency > 600) || buffered > 256 * 1024 || hot) fps = Math.max(MIN_FPS, fps * 0.7);
+    else if ((latency === null || latency < 300) && buffered < 64 * 1024) fps = Math.min(maxFps, fps + 0.5);
+    $("fps-target").textContent = fps.toFixed(1);
+  }
+
+  function sendStatus() {
+    if (!ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({ type: "status", battery: battery ? battery.level : null, charging: battery ? battery.charging : null,
+                             pressure, fps_target: Math.round(fps * 10) / 10, mode }));
+  }
+
+  function streamStarted(kind) {
+    mode = kind; maxFps = kind === "ar" ? AR_FPS : CAMERA_FPS; fps = maxFps; latency = null;
+    wake.hold("stream");
+    clearInterval(adaptTimer); clearInterval(statusTimer);
+    adaptTimer = setInterval(adapt, ADAPT_EVERY_MS);
+    statusTimer = setInterval(sendStatus, STATUS_EVERY_MS);
+    sendStatus();
+    adapt();
+    for (const id of ["record", "overlay-record"]) $(id).hidden = kind !== "ar";
+  }
+
+  // ---- recording (AR: colour + depth + pose) on the laptop, in the TUM layout ----------
+  function toggleRecord() {
+    if (!ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify(recording ? { type: "record", on: false } : { type: "record", on: true }));
+  }
+  function onRecording(m) {
+    recording = !!m.on;
+    if (m.session && m.on) recSession = m.session;
+    for (const id of ["record", "overlay-record"]) {
+      $(id).classList.toggle("on", recording);
+      $(id).textContent = recording ? `■ Stop recording (${m.frames || 0})` : "● Record";
+    }
+    let text = "";
+    if (m.error) text = `Recording: ${m.error}`;
+    else if (recording && !m.frames && m.skipped_no_depth) text = "No depth from this phone, so nothing is being recorded (the TUM layout needs depth).";
+    else if (recording) text = `Recording ${m.session}: ${m.frames} frames, ${Math.round(m.seconds)} s${m.dropped ? `, ${m.dropped} dropped (laptop disk too slow)` : ""}`;
+    else if (m.session) text = `Saved ${m.frames} frames to ${m.folder} on the laptop.`;
+    $("rec-text").textContent = text; $("rec-text").hidden = !text;
+    clearInterval(recTimer);
+    if (recording) recTimer = setInterval(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "record_status" })); }, 2000);
+    else recSession = null;
   }
 
   function message(header, jpeg, depth) {
@@ -94,32 +213,50 @@
     sentTimes = sentTimes.filter((t) => now - t < 2000).concat(now);
     $("sent").textContent = sent;
     $("fps").textContent = (sentTimes.length / 2).toFixed(1);
-    $("overlay-text").textContent = `Streaming · ${(sentTimes.length / 2).toFixed(1)} frames/s · latency ${$("latency").textContent} ms`;
+    setStreamText(`${recording ? "● REC · " : ""}Streaming · ${(sentTimes.length / 2).toFixed(1)} frames/s · latency ${$("latency").textContent} ms`);
   }
 
   const jpegOf = (canvas) => new Promise((ok) => canvas.toBlob((b) => b.arrayBuffer().then(ok), "image/jpeg", 0.7));
 
   // ---- camera only (any browser) ----------------------------------------------
-  let stream = null, timer = null;
+  let stream = null, timer = null, resumeAR = false, hasDepthMode = false;
+  const modeText = () => (mode === "ar" ? `AR: colour${hasDepthMode ? ", depth" : ""} and position.` : "Camera: colour only (no depth or position).");
+  const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
   async function startCamera() {
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
-      ws = await openSocket();
+      stream = await openCamera();
+      if (!ws) ws = await openSocket();
     } catch (e) { return fail(`Could not start the camera (${e.message}).`); }
     const video = $("video");
     video.srcObject = stream; video.hidden = false; await video.play();
     const canvas = document.createElement("canvas");
-    $("mode-text").textContent = "Camera: colour only (no depth or position).";
+    mode = "camera";
+    $("mode-text").textContent = modeText();
     $("depth").textContent = "none";
     show("streaming");
-    timer = setInterval(async () => {
-      if (busy || !video.videoWidth) return;
-      busy = true;
-      canvas.width = COLOUR_WIDTH; canvas.height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
-      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-      send({}, await jpegOf(canvas), null);
-      busy = false;
-    }, 1000 / CAMERA_FPS);
+    streamStarted("camera");
+    const tick = async () => {
+      if (!stream) return;
+      if (!busy && video.videoWidth) {
+        busy = true;
+        canvas.width = COLOUR_WIDTH; canvas.height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
+        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+        send({}, await jpegOf(canvas), null);
+        busy = false;
+      }
+      timer = setTimeout(tick, 1000 / fps);
+    };
+    tick();
+  }
+
+  // The camera track usually ends while the page is in the background: reopen it on return.
+  async function restoreCamera() {
+    const track = stream && stream.getVideoTracks()[0];
+    if (!track || track.readyState !== "ended") return;
+    try {
+      stream = await openCamera();
+      const video = $("video"); video.srcObject = stream; await video.play();
+    } catch (e) { stop(); fail(`Could not reopen the camera (${e.message}).`); }
   }
 
   // ---- WebXR AR: colour (camera-access), depth (depth-sensing), pose -------------
@@ -188,8 +325,10 @@
         depthSensing: { usagePreference: ["cpu-optimized"], dataFormatPreference: ["luminance-alpha", "float32"] },
         domOverlay: { root: $("overlay") },
       });
-      ws = await openSocket();
+      if (!ws) ws = await openSocket();
     } catch (e) { if (session) session.end(); return fail(`Could not start AR (${e.message}).`); }
+    resumeAR = false;
+    $("resume").hidden = true;
     $("overlay").hidden = false;
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl", { xrCompatible: true });
@@ -199,16 +338,33 @@
     const binding = typeof XRWebGLBinding === "function" ? new XRWebGLBinding(session, gl) : null;
     const glp = program(gl), target = {}, out = document.createElement("canvas");
     const hasDepth = (session.enabledFeatures || []).includes("depth-sensing");
-    $("mode-text").textContent = `AR: colour${hasDepth ? ", depth" : ""} and position.`;
+    hasDepthMode = hasDepth;
+    mode = "ar";
+    $("mode-text").textContent = modeText();
     $("depth").textContent = hasDepth ? "on" : "off";
     show("streaming");
+    if (recording === false) onRecording({ on: false });
+    streamStarted("ar");
     let last = 0;
-    session.addEventListener("end", () => { session = null; $("overlay").hidden = true; if (ws) stop(); });
+    session.addEventListener("end", () => {
+      session = null;
+      $("overlay").hidden = true;
+      if (!ws && !reconnectTimer) return;  // stop() ended it
+      if (document.visibilityState === "hidden" || performance.now() - hiddenAt < 3000) {
+        // Android ends AR when the page goes to the background; keep the connection (and the
+        // recording) and offer to resume: starting AR again needs a tap.
+        resumeAR = true;
+        $("resume").hidden = false;
+        $("mode-text").textContent = "AR paused while the page was in the background. Tap Resume AR stream.";
+        return;
+      }
+      stop();
+    });
     session.requestAnimationFrame(function onFrame(time, frame) {
       if (!session) return;
       session.requestAnimationFrame(onFrame);
       const pose = frame.getViewerPose(space);
-      if (!pose || busy || time - last < 1000 / AR_FPS) return;
+      if (!pose || busy || time - last < 1000 / fps) return;
       const view = pose.views[0];
       if (!view.camera || !binding) return;
       last = time; busy = true;
@@ -235,9 +391,17 @@
 
   function stop() {
     const socket = ws; ws = null;
-    if (socket) socket.close();
-    if (timer) clearInterval(timer);
-    timer = null;
+    if (socket) {
+      if (recording && socket.readyState === 1) socket.send(JSON.stringify({ type: "record", on: false }));
+      socket.close();
+    }
+    clearTimeout(timer); timer = null;
+    clearTimeout(reconnectTimer); reconnectTimer = null; reconnectStarted = 0;
+    clearInterval(adaptTimer); clearInterval(statusTimer); clearInterval(recTimer);
+    recording = false; recSession = null; resumeAR = false; mode = null;
+    $("resume").hidden = true; $("rec-text").hidden = true;
+    for (const id of ["record", "overlay-record"]) { $(id).hidden = true; $(id).classList.remove("on"); $(id).textContent = "● Record"; }
+    wake.release("stream");
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null;
     if (session) session.end();
@@ -250,6 +414,14 @@
   $("start-camera").addEventListener("click", startCamera);
   $("stop").addEventListener("click", stop);
   $("overlay-stop").addEventListener("click", stop);
+  $("record").addEventListener("click", toggleRecord);
+  $("overlay-record").addEventListener("click", toggleRecord);
+  $("resume").addEventListener("click", startAR);
+  let hiddenAt = -1e9;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") hiddenAt = performance.now();
+    else { wake.update(); if (stream) restoreCamera(); }
+  });
   $("retry").addEventListener("click", pairFlow);
   if (!window.isSecureContext) fail("Open this page with https:// (the address the laptop shows), not http://.");
   else pairFlow();
