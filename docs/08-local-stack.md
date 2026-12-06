@@ -1,14 +1,15 @@
 # Local stack
 
-One Docker Compose project runs the services around Basir: experiment tracking (MLflow), pipeline orchestration (Apache Airflow) and monitoring (Prometheus, Grafana and exporters). Everything binds to `127.0.0.1`, images are pinned, every long-running container has a healthcheck, and data lives in named volumes (MLflow artifacts stay on the host, in `mlartifacts/`).
+One Docker Compose project runs the services around Basir: experiment tracking (MLflow), pipeline orchestration (Apache Airflow), monitoring (Prometheus, Grafana and exporters) and, in the `voice` profile, the [Ask](24-ask-voice.md) feature's LLM and speech services. Everything binds to `127.0.0.1`, images are pinned, every long-running container has a healthcheck, and data lives in named volumes (MLflow artifacts stay on the host, in `mlartifacts/`).
 
 ## Commands
 
 ```bash
-scripts/stack.sh up             # build, start, wait until every container is healthy (up to 10 min), print the URLs
+scripts/stack.sh up             # build, start, wait until every container is healthy (up to 20 min), print the URLs
+scripts/stack.sh up --voice     # also llm (llama.cpp, Gemma 4) and speech (Whisper + TTS), on the GPU
 scripts/stack.sh status         # containers, URLs and Prometheus target health
 scripts/stack.sh logs mlflow    # follow one or more services' logs (all without a name)
-scripts/stack.sh down           # stop; volumes are kept
+scripts/stack.sh down           # stop (voice services too); volumes are kept
 ```
 
 Then point Basir at the MLflow server with `MLFLOW_TRACKING_URI=http://127.0.0.1:15000` in `env/.env`. Without it, runs go to the local SQLite file as before (the tests always use SQLite).
@@ -58,6 +59,8 @@ env/
 | gpu-exporter | `127.0.0.1:19835` | NVIDIA GPU metrics (`nvidia-smi`) |
 | postgres-exporter | `127.0.0.1:19187` | Postgres metrics |
 | statsd-exporter | `127.0.0.1:19102` | Airflow's StatsD metrics (UDP 9125 inside the network) as Prometheus metrics |
+| **llm** (`--voice`) | http://127.0.0.1:18085 | llama.cpp server (`server-cuda12-b11749`) with Gemma 4 E4B Q4_0 (`ggml-org/gemma-4-E4B-it-GGUF`), OpenAI-compatible API with tool calls; model in the `llm-models` volume (4.6 GB on first start) |
+| **speech** (`--voice`) | http://127.0.0.1:18090 | Whisper large-v3-turbo speech to text and tiny-voca / Piper text to speech, Arabic and English ([speech/](../speech/README.md)); models in the `speech-models` volume (about 2 GB) |
 
 ### Prometheus targets
 
@@ -69,6 +72,7 @@ env/
 | `postgres` | `127.0.0.1:19187` | 15 s |
 | `airflow` | `127.0.0.1:19102` (statsd-exporter) | 15 s |
 | `basir` | `127.0.0.1:18000` (`/metrics`) | 5 s |
+| `llm` | `127.0.0.1:18085` (llama.cpp `/metrics`; DOWN without `--voice`) | 15 s |
 
 **The `basir` target is DOWN** until the Basir server runs on port 18000 (`uv run python scripts/serve.py`). That's expected. `uv run pytest -m network` checks that every other target is up.
 
@@ -135,6 +139,10 @@ Five services from one image (`basir/airflow:3.3.2`, built from `apache/airflow:
 | `AIRFLOW_FERNET_KEY` | random | Encrypts connections and variables in Airflow's database; keep it, or they can't be read |
 | `AIRFLOW_JWT_SECRET` | random | Signs the JWTs Airflow's components and API clients use |
 | `AIRFLOW_API_SECRET_KEY` | random | The API server's secret key |
+
+| `LLM_GPU_LAYERS` | `99` (all) | Gemma 4 layers on the GPU; lower it if the 8 GB run out ([GPU memory](24-ask-voice.md#gpu-memory)) |
+| `SPEECH_DEVICE`, `SPEECH_GPU_MIN_FREE_MB` | `auto`, `1500` | Whisper on the GPU while that much is free, else the CPU |
+| `SPEECH_CPU_THREADS`, `SPEECH_ARABIC_WHISPER` | `8`, `auto` | CPU threads for Whisper on the CPU; use the Arabic-dialect Whisper when its model is installed |
 
 `scripts/stack.sh` fills in any blank or missing `AIRFLOW_*` value, including in an `env/stack.env` made before Airflow joined the stack, and never changes an existing one.
 

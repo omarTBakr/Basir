@@ -169,6 +169,8 @@ def server_settings(data_dir: Path, **overrides: object) -> Settings:
         "airflow_url": f"http://{UNREACHABLE}",
         "grafana_url": f"http://{UNREACHABLE}",
         "prometheus_url": f"http://{UNREACHABLE}",
+        "llm_url": f"http://{UNREACHABLE}",
+        "speech_url": f"http://{UNREACHABLE}",
         "batch_max_wait_ms": 5.0,
         **overrides,
     }

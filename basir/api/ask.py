@@ -1,0 +1,207 @@
+"""Ask routes: the Console's Ask tab, a typed-question API and the voice WebSockets.
+
+    GET  /ask                       the Ask tab (Console, loopback)
+    POST /api/ask {text, lang?}     a typed question; the whole answer as JSON (no audio)
+    WS   /ws/ask                    voice and typed questions from the Console page
+    WS   /ws/ask/{device_id}        the same from a paired phone, on the phone listener (token first)
+
+Both WebSockets speak one protocol. Client → server: binary 16 kHz mono 16-bit PCM from the
+microphone, and JSON `{"type": "ask", "text"}`, `{"type": "end"}` (released the talk button:
+decode now), `{"type": "interrupt"}`, `{"type": "config", "lang", "muted"}`. Server → client:
+the events in `basir.ask.session` plus `{"type": "ready", "speech": bool}` once connected.
+
+The microphone stream is relayed to the speech service only while the session has one; typed
+questions work even when the speech service is down.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import AsyncExitStack, suppress
+from dataclasses import dataclass
+import json
+import logging
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+from starlette.websockets import WebSocketState
+
+from basir.api.ingest import POLICY_VIOLATION, TRY_AGAIN_LATER, _authenticate, _state
+from basir.api.middleware import get_request_id
+from basir.api.protocol import valid_device_id
+from basir.api.ui import templates
+from basir.ask import AskSession, LLMClient, Locator, NoMemoryYet, SpeechClient, SpeechUnavailable
+from basir.ask.speech import Transcript
+from utilities.config import Settings
+
+logger = logging.getLogger("basir.api.ask")
+
+MAX_QUESTION_CHARS = 500
+TEXT_TURN_TIMEOUT_S = 90.0
+
+router = APIRouter()
+phone_router = APIRouter()
+
+
+@dataclass
+class AskServices:
+    """What every Ask session shares; one per Console (`app.state.ask`)."""
+
+    llm: LLMClient
+    speech: SpeechClient
+    locator: Locator
+    settings: Settings
+
+    @classmethod
+    def from_settings(cls, settings: Settings, locator: Locator | None = None) -> AskServices:
+        return cls(
+            llm=LLMClient(settings.llm_url, settings.llm_model, settings.llm_max_tokens, settings.llm_timeout_s),
+            speech=SpeechClient(settings.speech_url),
+            locator=locator or NoMemoryYet(),
+            settings=settings,
+        )
+
+    def session(self, send: Any, mode: str, speak: bool = True) -> AskSession:
+        s = self.settings
+        return AskSession(
+            self.llm,
+            self.locator,
+            send,
+            speaker=self.speech if speak else None,
+            lang=None if s.ask_lang == "auto" else s.ask_lang,
+            voices={"ar": s.voice_ar, "en": s.voice_en},
+            default_lang=s.ask_default_lang,
+            mode=mode,
+        )
+
+
+class Question(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    lang: str | None = Field(default=None, pattern="^(auto|ar|en)$")
+
+
+def _services(app: Any) -> AskServices:
+    owner = getattr(app.state, "console", app)
+    return owner.state.ask
+
+
+@router.get("/ask", include_in_schema=False)
+def ask_page(request: Request) -> HTMLResponse:
+    settings = request.app.state.settings
+    return templates.TemplateResponse(
+        request, "ask.html", {"page": "ask", "title": "Ask", "ask_lang": settings.ask_lang}
+    )
+
+
+@router.post("/api/ask")
+async def ask_text(request: Request, question: Question) -> dict[str, Any]:
+    """Answer a typed question without speaking it: `{"answer", "lang", "tools"}`."""
+    events: list[dict[str, Any]] = []
+
+    async def collect(event: dict[str, Any] | bytes) -> None:
+        if isinstance(event, dict):
+            events.append(event)
+
+    session = _services(request.app).session(collect, mode="text", speak=False)
+    if question.lang in ("ar", "en"):
+        session.configure({"lang": question.lang})
+    await session.ask(question.text.strip())
+    try:
+        await asyncio.wait_for(session.wait(), TEXT_TURN_TIMEOUT_S)
+    except TimeoutError as e:
+        await session.close()
+        raise HTTPException(504, "the language model took too long") from e
+    if error := next((e for e in events if e["type"] == "error"), None):
+        raise HTTPException(503, error["detail"])
+    done = next((e for e in events if e["type"] == "done"), {"text": "", "lang": None})
+    tools = [{k: e[k] for k in ("name", "phrase", "status")} for e in events if e["type"] == "tool"]
+    return {"answer": done["text"], "lang": done["lang"], "tools": tools}
+
+
+@router.websocket("/ws/ask")
+async def ask_console(websocket: WebSocket) -> None:
+    """The Console's Ask tab (loopback; `OriginGuard` refuses other sites' pages)."""
+    await websocket.accept()
+    await _converse(websocket, mode="console")
+
+
+@phone_router.websocket("/ws/ask/{device_id}")
+async def ask_phone(websocket: WebSocket, device_id: str) -> None:
+    """A paired phone's hold-to-talk button: the device token comes first, as on `/ws/stream`."""
+    if not valid_device_id(device_id):
+        await websocket.close(POLICY_VIOLATION, "invalid device id")
+        return
+    state = _state(websocket)
+    if state is None:
+        await websocket.close(TRY_AGAIN_LATER, "server is starting")
+        return
+    if getattr(websocket.app.state, "require_token", False) and not await _authenticate(websocket, state, device_id):
+        return
+    if websocket.client_state is WebSocketState.CONNECTING:
+        await websocket.accept()
+    logger.info("Phone %s opened Ask (request %s)", device_id, get_request_id())
+    await _converse(websocket, mode="phone")
+
+
+async def _converse(websocket: WebSocket, mode: str) -> None:
+    services = _services(websocket.app)
+    send_lock = asyncio.Lock()
+
+    async def send(event: dict[str, Any] | bytes) -> None:
+        async with send_lock:  # the turn, the speaker and the transcript relay all send
+            if isinstance(event, bytes):
+                await websocket.send_bytes(event)
+            else:
+                await websocket.send_text(json.dumps(event, ensure_ascii=False))
+
+    session = services.session(send, mode=mode)
+    async with AsyncExitStack() as stack:
+        transcript: Transcript | None = None
+        listener: asyncio.Task[None] | None = None
+        try:
+            transcript = await stack.enter_async_context(services.speech.transcribe(session.lang))
+            listener = asyncio.create_task(session.listen(transcript))
+        except SpeechUnavailable as e:
+            logger.info("Ask without voice: %s", e)
+            session.speaker = None  # no transcripts means no voice either: answers come as text only
+            session.muted = True
+        with suppress(WebSocketDisconnect, RuntimeError):
+            await send({"type": "ready", "speech": transcript is not None})
+            await _receive(websocket, session, transcript)
+        await session.close()
+        if listener is not None:
+            listener.cancel()
+            with suppress(asyncio.CancelledError):
+                await listener
+
+
+async def _receive(websocket: WebSocket, session: AskSession, transcript: Transcript | None) -> None:
+    while True:
+        message = await websocket.receive()
+        if message["type"] == "websocket.disconnect":
+            return
+        if (audio := message.get("bytes")) is not None:
+            if transcript is not None:
+                await transcript.send_audio(audio)
+            continue
+        try:
+            body = json.loads(message.get("text") or "")
+        except ValueError:
+            continue
+        if not isinstance(body, dict):
+            continue
+        kind = body.get("type")
+        if kind == "ask":
+            text = str(body.get("text") or "").strip()[:MAX_QUESTION_CHARS]
+            if text:
+                await session.ask(text)
+        elif kind == "end" and transcript is not None:
+            await transcript.end()
+        elif kind == "interrupt":
+            await session.interrupt()
+        elif kind == "config":
+            session.configure(body)
+            if transcript is not None and "lang" in body:
+                await transcript.set_lang(session.lang)

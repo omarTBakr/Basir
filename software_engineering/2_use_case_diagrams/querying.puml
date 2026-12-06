@@ -9,9 +9,16 @@ actor "Postgres + pgvector" as pg <<system>>
 actor "Detector\n(Grounding DINO)" as det <<system>>
 actor "Segmenter\n(SAM 2)" as sam <<system>>
 actor "LLM / VLM\n(Phase 5)" as llm <<system>>
+actor "Speech service\n(Whisper, TTS)" as speech <<system>>
+actor "Gemma 4\n(llama.cpp)" as gemma <<system>>
 
 rectangle "Querying" {
   usecase "Ask where an object is" as UC_ask
+  usecase "Ask by voice, Arabic or English\n(built)" as UC_voice
+  usecase "Ask by typing\n(built)" as UC_type
+  usecase "Hear the answer\nin the question's language (built)" as UC_hear
+  usecase "Interrupt the answer\n(built)" as UC_stop
+  usecase "Call find_object\n(built; answers 'nothing yet')" as UC_tool
   usecase "Take the object phrase\n(rule; LLM parse in Phase 5)" as UC_parse
   usecase "Retrieve the top-20 keyframes" as UC_retrieve
   usecase "Detect the object\nin those frames" as UC_detect
@@ -24,7 +31,17 @@ rectangle "Querying" {
   usecase "Verify the crop (Phase 5)" as UC_verify
 }
 
-user --> UC_ask
+user --> UC_voice
+user --> UC_type
+user --> UC_stop
+UC_voice ..> UC_ask : <<include>>
+UC_type ..> UC_ask : <<include>>
+UC_ask ..> UC_tool : <<include>>
+UC_tool ..> UC_parse : <<include>>\n[Phase 1 locator]
+UC_hear .> UC_ask : <<extend>>\n[voice on]
+UC_voice --> speech
+UC_hear --> speech
+UC_tool --> gemma
 
 UC_ask ..> UC_parse : <<include>>
 UC_parse ..> UC_retrieve : <<include>>

@@ -1,0 +1,327 @@
+"""The Ask package: language, sentences, the find_object tool, the LLM client and the session."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+from basir.ask import AskSession, LLMClient, LLMError, NoMemoryYet
+from basir.ask.language import answer_language, pick_lang, script_lang, with_answer_line
+from basir.ask.llm import Finished, TextDelta, ToolCall
+from basir.ask.prompts import system_prompt
+from basir.ask.sentences import SentenceBuffer
+from basir.ask.speech import SpokenAudio
+from basir.ask.tools import FindResult, Sighting, run_tool
+
+pytestmark = pytest.mark.anyio  # async tests run on AnyIO's pytest plugin (installed with anyio)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+# --- language --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "lang"),
+    [
+        ("Where is my water bottle?", "en"),
+        ("وين زجاجة المية؟", "ar"),
+        ("فين الـ charger بتاعي؟", "ar"),  # mostly Arabic letters
+        ("Où sont mes clés ?", None),  # French: not one of the two
+        ("", None),
+        ("123?", None),
+    ],
+)
+def test_answer_language(text: str, lang: str | None) -> None:
+    assert answer_language(text) == lang
+
+
+def test_script_lang_picks_the_voice_by_letters() -> None:
+    assert script_lang("It is on the desk.") == "en"
+    assert script_lang("إنها على المكتب.") == "ar"
+    assert script_lang("12:30") == "en"  # no Arabic letters: the English voice reads digits
+
+
+def test_pick_lang_prefers_the_hint_then_the_script_then_the_default() -> None:
+    assert pick_lang("where are my keys", "ar") == "ar"  # the user pinned Arabic, or Whisper heard it
+    assert pick_lang("وين مفاتيحي", None) == "ar"
+    assert pick_lang("¿Dónde?", None, default="ar") == "ar"
+    assert pick_lang("¿Dónde?", "fr") == "en"  # an unknown hint is ignored
+
+
+def test_answer_line_closes_the_question() -> None:
+    assert with_answer_line("وين مفاتيحي؟", "ar").endswith("أجب باللغة العربية.")
+    assert with_answer_line("Where are my keys?", "en").endswith("Answer in English.")
+
+
+def test_system_prompts_exist_for_both_languages() -> None:
+    assert "find_object" in system_prompt("en") and "find_object" in system_prompt("ar")
+    assert system_prompt("fr") == system_prompt("en")
+
+
+# --- sentences -------------------------------------------------------------------------------
+
+
+def test_sentence_buffer_releases_whole_sentences() -> None:
+    buffer = SentenceBuffer()
+    assert buffer.feed("I have not seen your water ") == []
+    assert buffer.feed("bottle yet. Walk around with ") == ["I have not seen your water bottle yet."]
+    assert buffer.feed("the phone streaming") == []
+    assert buffer.flush() == "Walk around with the phone streaming"
+    assert buffer.flush() == ""
+
+
+def test_sentence_buffer_splits_arabic_and_keeps_short_ones_together() -> None:
+    buffer = SentenceBuffer()
+    assert buffer.feed("نعم. لم أرَ زجاجة الماء بعد؟ ") == ["نعم. لم أرَ زجاجة الماء بعد؟"]
+    assert buffer.feed("Version 3.5 is out. ") == []  # "3.5" is not a sentence end, and the rest is short
+
+
+# --- the tool --------------------------------------------------------------------------------
+
+
+async def test_no_memory_yet_says_so() -> None:
+    result = await run_tool("find_object", '{"phrase": "water bottle"}', NoMemoryYet())
+    assert (result.phrase, result.status, result.sightings) == ("water bottle", "no_memory", [])
+
+
+async def test_bad_tool_calls_become_readable_answers() -> None:
+    locator = NoMemoryYet()
+    assert (await run_tool("delete_everything", "{}", locator)).status == "error"
+    assert (await run_tool("find_object", "{not json", locator)).status == "error"
+    assert (await run_tool("find_object", '{"phrase": "  "}', locator)).status == "error"
+
+
+async def test_tool_passes_a_positive_time_window_only() -> None:
+    seen: list[tuple[str, float | None]] = []
+
+    class Spy:
+        async def find(self, phrase: str, since_minutes: float | None = None) -> FindResult:
+            seen.append((phrase, since_minutes))
+            return FindResult(phrase, "found", "ok", [Sighting(42.0, "realme-14", "kf-1", 0.9)])
+
+    await run_tool("find_object", {"phrase": "مفاتيح", "since_minutes": 30}, Spy())
+    await run_tool("find_object", {"phrase": "keys", "since_minutes": -5}, Spy())
+    assert seen == [("مفاتيح", 30.0), ("keys", None)]
+
+
+def test_find_result_json_keeps_arabic_readable() -> None:
+    payload = json.loads(FindResult("مفاتيح", "no_memory", "x").to_json())
+    assert payload["phrase"] == "مفاتيح" and "مفاتيح" in FindResult("مفاتيح", "no_memory", "x").to_json()
+
+
+# --- the LLM client --------------------------------------------------------------------------
+
+
+def _sse(*chunks: dict[str, Any]) -> bytes:
+    lines = [f"data: {json.dumps(c)}\n\n" for c in chunks] + ["data: [DONE]\n\n"]
+    return "".join(lines).encode()
+
+
+def _delta(**delta: Any) -> dict[str, Any]:
+    return {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+
+
+def _client(handler: Any) -> LLMClient:
+    return LLMClient("http://llm.test", transport=httpx.MockTransport(handler))
+
+
+async def _events(client: LLMClient, tools: list[dict[str, Any]] | None = None) -> list[Any]:
+    return [e async for e in client.stream([{"role": "user", "content": "hi"}], tools)]
+
+
+async def test_llm_streams_text_and_turns_thinking_off() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        body = _sse(_delta(role="assistant"), _delta(content="Not "), _delta(content="yet."))
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    events = await _events(_client(handler))
+    assert events == [TextDelta("Not "), TextDelta("yet."), Finished("stop")]
+    assert bodies[0]["chat_template_kwargs"] == {"enable_thinking": False} and bodies[0]["stream"] is True
+    assert "tools" not in bodies[0]
+
+
+async def test_llm_assembles_a_tool_call_streamed_in_pieces() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["tools"][0]["function"]["name"] == "find_object"
+        call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "find_object", "arguments": ""}}
+        body = _sse(
+            _delta(tool_calls=[call]),
+            _delta(tool_calls=[{"index": 0, "function": {"arguments": '{"phrase": "wat'}}]),
+            _delta(tool_calls=[{"index": 0, "function": {"arguments": 'er bottle"}'}}]),
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+        )
+        return httpx.Response(200, content=body)
+
+    events = await _events(_client(handler), tools=[{"type": "function", "function": {"name": "find_object"}}])
+    assert events == [ToolCall("call_1", "find_object", '{"phrase": "water bottle"}'), Finished("tool_calls")]
+
+
+async def test_llm_errors_are_llm_errors() -> None:
+    with pytest.raises(LLMError, match="503"):
+        await _events(_client(lambda r: httpx.Response(503, text="Loading model")))
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(LLMError, match="not reachable"):
+        await _events(_client(down))
+    assert not await _client(down).health()
+
+
+# --- the session -----------------------------------------------------------------------------
+
+
+class ScriptedLLM:
+    """Plays back one scripted list of events per call, and records the messages it was sent."""
+
+    def __init__(self, *rounds: list[Any], delay: float = 0.0) -> None:
+        self.rounds = list(rounds)
+        self.calls: list[tuple[list[dict[str, Any]], Any]] = []
+        self.delay = delay
+
+    async def stream(self, messages: list[dict[str, Any]], tools: Any = None) -> AsyncIterator[Any]:
+        self.calls.append(([dict(m) for m in messages], tools))
+        for event in self.rounds.pop(0) if self.rounds else [Finished("stop")]:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            yield event
+
+
+class FakeSpeaker:
+    def __init__(self) -> None:
+        self.spoken: list[tuple[str, str | None]] = []
+
+    @asynccontextmanager
+    async def speak(self, text: str, voice: str | None = None, lang: str | None = None, speed: float = 1.0):  # type: ignore[no-untyped-def]
+        self.spoken.append((text, lang))
+
+        async def chunks() -> AsyncIterator[bytes]:
+            yield b"\x01\x00\x02"  # an odd byte count: the last byte waits for the next chunk
+            yield b"\x00"
+
+        yield SpokenAudio(22050, voice or "piper-en-lessac", chunks())
+
+
+def _session(llm: Any, speaker: Any = None, **kwargs: Any) -> tuple[AskSession, list[Any]]:
+    sent: list[Any] = []
+
+    async def send(event: Any) -> None:
+        sent.append(event)
+
+    return AskSession(llm, NoMemoryYet(), send, speaker=speaker, **kwargs), sent
+
+
+def _types(sent: list[Any]) -> list[str]:
+    return ["<pcm>" if isinstance(e, bytes) else e["type"] for e in sent]
+
+
+async def test_a_turn_calls_the_tool_then_answers_and_speaks() -> None:
+    llm = ScriptedLLM(
+        [ToolCall("c1", "find_object", '{"phrase": "water bottle"}'), Finished("tool_calls")],
+        [
+            TextDelta("I have not seen your water bottle yet. "),
+            TextDelta("Walk around with the phone."),
+            Finished("stop"),
+        ],
+    )
+    speaker = FakeSpeaker()
+    session, sent = _session(llm, speaker)
+    await session.ask("Where is my water bottle?")
+    await session.wait()
+
+    types = _types(sent)
+    # The text is done before the last sentence has been spoken; turn_end waits for the voice.
+    assert types[:3] == ["user", "tool", "delta"] and types[-1] == "turn_end"
+    assert types.count("audio") == 2 and types.count("done") == 1
+    assert sent[1] == {"type": "tool", "name": "find_object", "phrase": "water bottle", "status": "no_memory"}
+    assert [b for b in sent if isinstance(b, bytes)] == [b"\x01\x00", b"\x02\x00"] * 2  # whole samples only
+    assert [lang for _, lang in speaker.spoken] == ["en", "en"]
+    # The second call saw the tool's answer, and offered the tool again.
+    messages, tools = llm.calls[1]
+    assert messages[-1]["role"] == "tool" and json.loads(messages[-1]["content"])["status"] == "no_memory"
+    assert messages[-2]["tool_calls"][0]["function"]["name"] == "find_object" and tools
+
+
+async def test_an_arabic_question_gets_the_arabic_prompt_and_answer_line() -> None:
+    llm = ScriptedLLM([TextDelta("لم أرَ زجاجة الماء بعد."), Finished("stop")])
+    session, sent = _session(llm)
+    await session.ask("وين زجاجة المية؟")
+    await session.wait()
+    messages, _ = llm.calls[0]
+    assert messages[0]["content"] == system_prompt("ar")
+    assert messages[-1]["content"].endswith("أجب باللغة العربية.")
+    assert sent[-2] == {"type": "done", "text": "لم أرَ زجاجة الماء بعد.", "lang": "ar"}
+    assert "<pcm>" not in _types(sent)  # no speaker: text only
+
+
+async def test_tool_rounds_are_capped() -> None:
+    loop = [ToolCall("c", "find_object", '{"phrase": "keys"}'), Finished("tool_calls")]
+    llm = ScriptedLLM(loop, loop, [TextDelta("Nothing yet."), Finished("stop")])
+    session, sent = _session(llm)
+    await session.ask("where are my keys")
+    await session.wait()
+    assert [tools is not None for _, tools in llm.calls] == [True, True, False]  # the last call gets no tools
+    assert sent[-2]["text"] == "Nothing yet."
+
+
+async def test_talking_over_an_answer_interrupts_it() -> None:
+    llm = ScriptedLLM([TextDelta("word ") for _ in range(200)] + [Finished("stop")], delay=0.01)
+    session, sent = _session(llm)
+
+    class Transcript:
+        async def events(self) -> AsyncIterator[dict[str, Any]]:
+            yield {"type": "final", "text": "where is my bag", "lang": "en"}
+            await asyncio.sleep(0.1)
+            yield {"type": "speech_start"}
+
+    await session.listen(Transcript())
+    assert "interrupted" in _types(sent) and "done" not in _types(sent)
+    assert not session.busy
+    assert session.history == []  # an interrupted answer is not remembered
+
+
+async def test_history_lets_a_follow_up_make_sense() -> None:
+    llm = ScriptedLLM([TextDelta("Not seen yet."), Finished("stop")], [TextDelta("Those neither."), Finished("stop")])
+    session, _ = _session(llm)
+    await session.ask("where is my bottle")
+    await session.wait()
+    await session.ask("and my keys?")
+    await session.wait()
+    roles = [m["role"] for m in llm.calls[1][0]]
+    assert roles == ["system", "user", "assistant", "user"]
+
+
+async def test_llm_down_is_reported_and_the_session_survives() -> None:
+    class Down:
+        async def stream(self, messages: Any, tools: Any = None) -> AsyncIterator[Any]:
+            raise LLMError("not reachable")
+            yield  # pragma: no cover
+
+    session, sent = _session(Down())
+    await session.ask("hello")
+    await session.wait()
+    assert sent[-1]["type"] == "error" and "llm" in sent[-1]["detail"]
+
+
+async def test_config_pins_the_language_and_mutes() -> None:
+    llm = ScriptedLLM([TextDelta("Answer in Arabic please."), Finished("stop")])
+    speaker = FakeSpeaker()
+    session, sent = _session(llm, speaker)
+    session.configure({"lang": "ar", "muted": True})
+    await session.ask("where are my keys?")
+    await session.wait()
+    assert llm.calls[0][0][0]["content"] == system_prompt("ar")
+    assert speaker.spoken == [] and "<pcm>" not in _types(sent)

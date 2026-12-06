@@ -28,6 +28,15 @@ rectangle "Finding objects" {
     * Hybrid retrieval: vector search + label / caption keywords + metadata filters.
     * A VLM verifies the top candidates' crops before answering.
   ]
+  card US2_0 [
+    **US-2.0  Ask by voice, in Arabic or English (built)**
+    As a //user//, I want to hold a button on the phone (or use the Console) and ask out loud,
+    so that I can ask while walking, in the language I speak.
+    ----
+    * Whisper transcribes Arabic or English; Gemma 4 answers in the same language, written and spoken.
+    * Gemma calls find_object; until Phase 1 it honestly says nothing is remembered yet.
+    * Talking over the answer stops it. Typed questions work when the speech service is down.
+  ]
   card US2_4 [
     **US-2.4  Honest answers when memory disagrees**
     As a //user//, I want to know when an object was seen in more than one place,
@@ -37,6 +46,7 @@ rectangle "Finding objects" {
     * Never seen: Basir says so instead of guessing.
   ]
 }
+US2_0 -[hidden]down- US2_1
 US2_1 -[hidden]down- US2_2
 US2_2 -[hidden]down- US2_3
 US2_3 -[hidden]down- US2_4

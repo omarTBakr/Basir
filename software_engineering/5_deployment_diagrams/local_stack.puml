@@ -28,6 +28,9 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
     component "Prometheus 3\n127.0.0.1:19090 (host network)" as prom
     component "Grafana 13\n127.0.0.1:13000 (host network)" as grafana
     component "node-exporter :19101\ngpu-exporter :19835\npostgres-exporter :19187" as exporters
+    component "llm (profile voice)\nllama.cpp server-cuda12-b11749\nGemma 4 E4B Q4_0, 127.0.0.1:18085, GPU" as llm
+    component "speech (profile voice)\nWhisper large-v3-turbo + tiny-voca / Piper\n127.0.0.1:18090, GPU" as speech
+    prom --> llm : /metrics
 
     mlflow --> pg
     apiserver --> pg
@@ -49,7 +52,7 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
     artifact "mlartifacts/" as mlart
     artifact "env/.env, env/stack.env\ndevices.json, certs/ (git-ignored)" as secrets
   }
-  storage "Named volumes\npostgres-data, prometheus-data,\ngrafana-data, airflow-logs" as volumes
+  storage "Named volumes\npostgres-data, prometheus-data,\ngrafana-data, airflow-logs,\nllm-models, speech-models" as volumes
 
   scheduler ..> code : mounts
   scheduler ..> data : mounts
@@ -62,11 +65,13 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
   proxies --> mlflow
   proxies --> apiserver
   console --> grafana : embedded panels
+  console --> llm : Ask: chat completions + find_object
+  console --> speech : Ask: /stt WebSocket, /tts
 }
 
 node "Developer's browser" as browser
 browser --> console : http://127.0.0.1:18000 (loopback only)
-phonepage --> listener : Wi-Fi / hotspot\nhttps://<LAN IP>:18001, WebSocket + token
+phonepage --> listener : Wi-Fi / hotspot\nhttps://<LAN IP>:18001, WebSocket + token\n(/ws/stream, /ws/ask)
 
 actor Developer as dev
 dev --> browser

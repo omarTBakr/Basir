@@ -1,0 +1,126 @@
+@startuml
+!include ../_style.iuml
+title Ask (as built): basir/ask and basir/api/ask.py
+
+package "basir.api.ask" {
+  class AskServices <<dataclass>> {
+    llm: LLMClient
+    speech: SpeechClient
+    locator: Locator
+    settings: Settings
+    +from_settings(settings, locator=None)
+    +session(send, mode, speak=True): AskSession
+  }
+  class Question <<pydantic>> {
+    text: str (1..500)
+    lang: auto|ar|en
+  }
+  class routes <<router>> {
+    GET /ask
+    POST /api/ask
+    WS /ws/ask
+    WS /ws/ask/{device_id} (phone_router, token first)
+  }
+}
+
+package "basir.ask" {
+  class AskSession {
+    lang: str | None
+    muted: bool
+    history: list
+    +configure(message)
+    +busy: bool
+    +ask(text, lang_hint, started)
+    +interrupt()
+    +wait()
+    +close()
+    +listen(transcript)
+    -_run_turn()  <<observe ask.turn>>
+    -_answer()  (≤ 2 tool rounds)
+    -_speak()
+  }
+  class LLMClient {
+    base_url, model, max_tokens, timeout_s
+    +health(): bool
+    +request_body(messages, tools)
+    +stream(messages, tools): events
+  }
+  class TextDelta
+  class ToolCall {
+    id, name, arguments
+  }
+  class Finished {
+    reason
+  }
+  class LLMError
+  class SpeechClient {
+    base_url
+    +health(): dict
+    +speak(text, voice, lang, speed): SpokenAudio
+    +transcribe(lang): Transcript
+  }
+  class Transcript {
+    +send_audio(pcm)
+    +set_lang(lang)
+    +end()
+    +events()
+  }
+  class SpokenAudio {
+    sample_rate, voice, chunks
+  }
+  class SpeechUnavailable
+  interface Locator {
+    +find(phrase, since_minutes): FindResult
+  }
+  class NoMemoryYet
+  class FindResult {
+    phrase
+    status: found|not_found|no_memory|error
+    message
+    sightings: list[Sighting]
+    +to_json()
+  }
+  class Sighting {
+    seen_seconds_ago, device, keyframe_id, score, directions
+  }
+  class SentenceBuffer {
+    min_chars = 24
+    +feed(delta): list[str]
+    +flush(): str
+  }
+  class "language / prompts / tools" as fns <<module>> {
+    answer_language(), script_lang(), pick_lang()
+    with_answer_line(), system_prompt(lang)
+    FIND_OBJECT, run_tool()
+  }
+}
+
+AskServices --> LLMClient
+AskServices --> SpeechClient
+AskServices --> Locator
+AskServices ..> AskSession : creates
+routes --> AskServices : app.state.ask
+routes ..> Question
+AskSession --> LLMClient
+AskSession --> SpeechClient : speaker
+AskSession --> Locator
+AskSession ..> SentenceBuffer
+AskSession ..> fns
+AskSession ..> Transcript : listen
+LLMClient ..> TextDelta
+LLMClient ..> ToolCall
+LLMClient ..> Finished
+LLMClient ..> LLMError
+SpeechClient ..> Transcript
+SpeechClient ..> SpokenAudio
+SpeechClient ..> SpeechUnavailable
+NoMemoryYet ..|> Locator
+Locator ..> FindResult
+FindResult *-- Sighting
+
+note bottom of NoMemoryYet
+  Phase 1 swaps in the pgvector locator
+  (top-20 keyframes → Grounding DINO → SAM 2)
+  without touching AskSession.
+end note
+@enduml

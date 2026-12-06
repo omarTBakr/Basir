@@ -1,6 +1,8 @@
-# Basir local stack: experiment tracking, pipeline orchestration (Airflow) and monitoring.
+# Basir local stack: experiment tracking, pipeline orchestration (Airflow) and monitoring, and
+# (profile `voice`) the Ask feature's LLM and speech services.
 #
 #   scripts/stack.sh up       # start (creates env/stack.env on first run)
+#   scripts/stack.sh up --voice   # also llm (llama.cpp, Gemma 4) and speech (Whisper, TTS)
 #   scripts/stack.sh status   # URLs, container health, Prometheus targets
 #
 # Each service lives in its own folder (Docker/<service>/compose.yml) next to its config
@@ -23,3 +25,5 @@ include:
   - postgres-exporter/compose.yml
   - prometheus/compose.yml
   - grafana/compose.yml
+  - llm/compose.yml
+  - speech/compose.yml

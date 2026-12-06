@@ -21,6 +21,7 @@ _Last updated: 2026-12-06._ ✅ built on [`phase_0`](https://github.com/omarTBak
 | Multi-phone streaming | [async_ingest](3_sequence_diagrams/async_ingest.png), [phone_pairing](3_sequence_diagrams/phone_pairing.png), [phone_stream](3_sequence_diagrams/phone_stream.png), [phone_app](2_use_case_diagrams/phone_app.png) | ✅ per-phone latest-frame queues → one GPU worker with micro-batching (stub model); pairing with hashed, expiring tokens; phone **page** (WebXR colour + depth + pose); native app ⏳ |
 | Live view and live map | [live_map](3_sequence_diagrams/live_map.png) | ✅ Live tab (colour + depth), 3D map tab (voxel fusion per phone, save to `.ply` + MLflow) |
 | Server, Console and observability | [api_console](4_class_diagrams/api_console.png), [local_stack](5_deployment_diagrams/local_stack.png) | ✅ FastAPI Console with tabs (HTMX), loopback-only Host + Origin checks, embedded MLflow / Airflow / Grafana; Docker stack (`Docker/<service>/`, one compose with `include`): Postgres, MLflow, Airflow, statsd-exporter, Prometheus, Grafana, exporters; CI (GitHub Actions + pre-commit) |
+| Ask: voice and text, Arabic and English | [ask_voice](3_sequence_diagrams/ask_voice.png), [ask](4_class_diagrams/ask.png), [querying](2_use_case_diagrams/querying.png), [local_stack](5_deployment_diagrams/local_stack.png) | 🔄 on `ask_voice`: hold-to-ask on the phone page and the Console Ask tab; Whisper speech to text, Gemma 4 E4B on llama.cpp with the `find_object` tool (answers "nothing remembered yet" until the Phase 1 locator), tiny-voca / Piper text to speech, barge-in; `llm` and `speech` containers in the stack's `voice` profile |
 | Memory building, querying, guidance | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png), [query_where_is](3_sequence_diagrams/query_where_is.png), [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png), [perception](4_class_diagrams/perception.png), [memory](4_class_diagrams/memory.png), [query_and_guidance](4_class_diagrams/query_and_guidance.png) | ⏳ Phases 1–5. Re-planned 2026-12-06: keyframe embeddings in **pgvector** on the existing Postgres (not Qdrant); the object is detected (Grounding DINO) and segmented (SAM 2 box prompt) **at query time** on the top 20 keyframes, not at ingest |
 | Robot integration | [06_robot_integration](1_user_stories/06_robot_integration.png) | ⏳ Phase 7 |
 
@@ -70,6 +71,7 @@ different jar. `_style.iuml` holds the shared look.
 | Frame → keyframe → SigLIP 2 embedding → pgvector row (no detection at ingest) | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png) |
 | Query: retrieve top-20 keyframes → detect → rank → SAM 2 mask (→ directions in Phase 3) | [query_where_is](3_sequence_diagrams/query_where_is.png) |
 | Guidance loop: live directions, re-acquisition, tracking, next sighting | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png) |
+| Ask (as built): hold to talk → Whisper → Gemma 4 + find_object → spoken answer, barge-in | [ask_voice](3_sequence_diagrams/ask_voice.png) |
 | Phone page (as built): WebXR session, token auth, WebSocket stream, results back | [phone_stream](3_sequence_diagrams/phone_stream.png) |
 | Async ingest (as built): per-phone queues → batcher → GPU worker → results, live view and map fan-out | [async_ingest](3_sequence_diagrams/async_ingest.png) |
 | Phone pairing (as built): QR code, 4-digit code, approve on the laptop, hashed expiring token | [phone_pairing](3_sequence_diagrams/phone_pairing.png) |
@@ -89,9 +91,10 @@ different jar. `_style.iuml` holds the shared look.
 | Query engine, LLM clients, guidance, server (`basir.query`, `basir.guidance`, `basir.api`) | [query_and_guidance](4_class_diagrams/query_and_guidance.png) |
 | Server and Console as built: apps, ingest, devices, live map, views, middleware (`basir.api`) | [api_console](4_class_diagrams/api_console.png) |
 | Pipelines as built: the Airflow DAG file, steps, runner, Airflow client (`basir.pipelines`, `dags/`) | [pipelines](4_class_diagrams/pipelines.png) |
+| Ask as built: session, LLM and speech clients, find_object tool and Locator, routes (`basir.ask`, `basir.api.ask`) | [ask](4_class_diagrams/ask.png) |
 
 ## 5. Deployment diagram — `5_deployment_diagrams/`
 
 | Scope | Diagram |
 | --- | --- |
-| The laptop (Console, phone listener, GPU worker), the Docker stack (Postgres, MLflow, Airflow, statsd-exporter, Prometheus, Grafana, exporters), mounts and volumes, phones over Wi-Fi | [local_stack](5_deployment_diagrams/local_stack.png) |
+| The laptop (Console, phone listener, GPU worker), the Docker stack (Postgres, MLflow, Airflow, statsd-exporter, Prometheus, Grafana, exporters; llm and speech in the `voice` profile), mounts and volumes, phones over Wi-Fi | [local_stack](5_deployment_diagrams/local_stack.png) |

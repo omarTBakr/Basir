@@ -81,6 +81,19 @@ class Settings(BaseModel):
     worker_startup_timeout_s: float = Field(default=120.0, gt=0, description="Wait this long for the GPU worker")
     token_ttl_days: float = Field(default=30.0, gt=0, description="A paired phone's token stops working after this")
 
+    # Ask: the LLM (llama.cpp, Gemma 4) and the speech service, both in the stack's `voice` profile
+    llm_url: str = Field(default="http://127.0.0.1:18085", description="llama.cpp server (OpenAI-compatible API)")
+    llm_model: str = Field(default="gemma-4-e4b", description="Model name sent to the LLM server (its alias)")
+    llm_max_tokens: int = Field(default=400, ge=16, description="Longest answer, in tokens")
+    llm_timeout_s: float = Field(default=60.0, gt=0, description="Give up on an LLM call after this long")
+    speech_url: str = Field(default="http://127.0.0.1:18090", description="Speech service (Whisper + TTS)")
+    ask_lang: str = Field(default="auto", pattern="^(auto|ar|en)$", description="auto, ar or en")
+    ask_default_lang: str = Field(
+        default="en", pattern="^(ar|en)$", description="When a question's language is unclear"
+    )
+    voice_ar: str = Field(default="", description="Arabic voice id (blank = the speech service's default)")
+    voice_en: str = Field(default="", description="English voice id (blank = the speech service's default)")
+
     def __init__(self, _env_file: Path | str | None = None, **values: Any):
         """Load settings. An explicit `_env_file` is used on its own: if it does not
         exist, no env file is read (it never falls back to the project's env/.env)."""

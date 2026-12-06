@@ -2,6 +2,7 @@
 # Manage Basir's local stack (MLflow, Airflow, Postgres, Prometheus, Grafana).
 #
 #   scripts/stack.sh up        # build, start and wait until healthy
+#   scripts/stack.sh up --voice   # also the Ask feature's llm and speech services (GPU)
 #   scripts/stack.sh down      # stop (volumes are kept)
 #   scripts/stack.sh status    # containers, URLs and Prometheus target health
 #   scripts/stack.sh logs [service...]
@@ -94,7 +95,21 @@ print_urls() {
   Grafana         http://127.0.0.1:13000   (admin login in env/stack.env)
   Prometheus      http://127.0.0.1:19090
   Postgres        127.0.0.1:${pg_port:-15433}
+  LLM (--voice)   http://127.0.0.1:18085   (llama.cpp, OpenAI API)
+  Speech (--voice) http://127.0.0.1:18090  (Whisper + TTS)
 EOF
+}
+
+# The voice services need most of the 8 GB GPU; notebookllm-minus's Ollama and speech service
+# hold ~7 GB while they run. Warn rather than stop someone else's processes.
+warn_gpu_holders() {
+    local holders
+    holders="$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader 2>/dev/null |
+        grep -E 'ollama|llama-server|notebookllm' || true)"
+    if [[ -n "$holders" ]]; then
+        echo "Warning: other processes hold GPU memory (stop them if llm or speech run out of memory):" >&2
+        echo "$holders" | sed 's/^/  /' >&2
+    fi
 }
 
 print_targets() {
@@ -126,16 +141,21 @@ shift
 case "$command" in
     up)
         ensure_engine
-        compose up -d --build --wait --wait-timeout 600
+        profiles=()
+        if [[ "${1:-}" == "--voice" ]]; then
+            profiles=(--profile voice)
+            warn_gpu_holders
+        fi
+        compose "${profiles[@]}" up -d --build --wait --wait-timeout 1200
         print_urls
         ;;
     down)
         ensure_engine
-        compose down
+        compose --profile voice down
         ;;
     status)
         ensure_engine
-        compose ps --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
+        compose --profile voice ps --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
         print_urls
         print_targets
         ;;

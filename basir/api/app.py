@@ -23,7 +23,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from basir import __version__
-from basir.api import devices_page, ingest, mapping, metrics, ui, viewer
+from basir.api import ask, devices_page, ingest, mapping, metrics, ui, viewer
 from basir.api.airflow_view import AirflowView
 from basir.api.batcher import Batcher
 from basir.api.devices import DeviceRegistry
@@ -68,12 +68,14 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
     app.state.settings = settings
     app.state.mlflow = MLflowView(settings.mlflow_uri, settings.mlflow_ui_url)
     app.state.airflow = AirflowView(settings.airflow_url, credentials(settings))
+    app.state.ask = ask.AskServices.from_settings(settings)  # LLM + speech clients; Phase 1 adds the locator
     add_standard_middleware(app, trusted_hosts=[*LOOPBACK_HOSTS, *TEST_HOSTS])
     app.include_router(metrics.router)
     app.include_router(ingest.router)
     app.include_router(viewer.router)
     app.include_router(mapping.router)
     app.include_router(devices_page.router)
+    app.include_router(ask.router)  # before ui.router, whose /{key} catches the rest
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
     return app

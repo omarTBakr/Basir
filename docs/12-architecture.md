@@ -45,6 +45,7 @@ flowchart TB
 - **Frame sources are interchangeable.** Anything that yields `Frame`s satisfies [`FrameSource`](../basir/ingest/sources/base.py): the TUM dataset today, phone recordings later. The live phone stream is pushed, not pulled: each message becomes a `Frame` through [`frame_from_message`](../basir/ingest/phone_frame.py), the one place that turns the wire format into domain types (intrinsics scaled to the depth resolution, depth in metres).
 - **Depth scale has two conventions.** `CameraIntrinsics.depth_scale` is raw units per metre (TUM 5000); the wire `depth.scale` is metres per unit (ARCore 0.001). Only `phone_frame` converts between them; everything downstream reads `Frame.depth` in metres.
 - **Geometry has no I/O.** [`basir/core`](../basir/core/types.py) depends on numpy only, so it's fast to test and safe to reuse in every phase.
+- **Ask talks to two services, never to models directly.** [`basir/ask`](../basir/ask/__init__.py) calls the llama.cpp server and the speech service over HTTP and WebSocket; the only way the LLM learns where things are is the `find_object` tool and its `Locator` ([Ask](24-ask-voice.md)).
 - **The server is one process plus one GPU worker.** [`basir/api`](../basir/api/__init__.py) holds the FastAPI app (the Console): phone ingest with per-phone tokens on a LAN-only listener, micro-batching, the spawned GPU worker, the live colour + depth view, the live 3D map, Prometheus metrics and the tabbed UI ([Server and UI](09-server-and-ui.md)).
 - **Pipelines keep I/O in activities.** Workflow code stays deterministic; activities do the work and the logging ([Pipelines](07-pipelines.md)).
 - **Scripts never import MLflow or Langfuse directly.** They go through [`utilities/experiment.py`](../utilities/experiment.py) and [`utilities/tracing.py`](../utilities/tracing.py). Logging failures produce one warning and never stop a run.
@@ -81,8 +82,17 @@ Basir/
 │   │   ├── runner.py               # runs one step in Basir's environment (JSON in / out)
 │   │   ├── airflow_task.py         # Airflow side: starts the runner, maps non-retryable failures
 │   │   └── airflow_client.py       # Airflow REST API client (JWT), run / task URLs
+│   ├── ask/                        # Ask: voice or text, Arabic or English (docs/24)
+│   │   ├── session.py              # AskSession: transcript → Gemma 4 ⇄ find_object → sentences → TTS, barge-in
+│   │   ├── llm.py                  # llama.cpp OpenAI-compatible client: streamed text and tool calls
+│   │   ├── speech.py               # speech service client: /stt WebSocket, /tts streaming
+│   │   ├── tools.py                # find_object schema, Locator protocol, NoMemoryYet (until Phase 1)
+│   │   ├── language.py             # Arabic / English detection, the answer-language line
+│   │   ├── prompts.py              # system prompts per language
+│   │   └── sentences.py            # SentenceBuffer: speak each sentence as soon as it is written
 │   └── api/                        # the Console: phone ingest, GPU worker, live view and map, metrics, web UI
 │       ├── app.py                  # app factory; lifespan starts the GPU worker, batcher and live maps
+│       ├── ask.py                  # /ask, /api/ask, /ws/ask (Console) and /ws/ask/{device_id} (phone, token)
 │       ├── protocol.py             # wire format (JSON header + JPEG + optional depth), validation, device ids
 │       ├── ingest.py               # /ws/stream/{device_id}; the phone-only LAN app (phone page, /pair)
 │       ├── framebus.py             # per-phone latest-frame-wins queues (FrameBus interface)

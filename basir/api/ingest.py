@@ -72,8 +72,8 @@ class PairAsk(BaseModel):
 
 
 def create_ingest_app(console: FastAPI) -> FastAPI:
-    """The phone-only app for the LAN listener: the phone page (`/`), pairing, `/ws/stream/{id}` (token
-    required) and `/healthz`."""
+    """The phone-only app for the LAN listener: the phone page (`/`), pairing, `/ws/stream/{id}` and
+    `/ws/ask/{id}` (token required) and `/healthz`."""
     app = FastAPI(title="Basir ingest", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.console = console
     app.state.require_token = True
@@ -81,7 +81,11 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
     # cross-site POSTs and WebSockets are refused.
     add_standard_middleware(app, allowed_host=ip_or_local_host)
     app.include_router(router)
+    from basir.api.ask import phone_router  # basir.api.ask imports this module
+
+    app.include_router(phone_router)
     app.mount("/phone", StaticFiles(directory=PHONE_PAGE), name="phone")
+    app.mount("/static/ask", StaticFiles(directory=PHONE_PAGE.parent / "static" / "ask"), name="ask-assets")
 
     @app.get("/", include_in_schema=False)
     def phone_page(request: Request) -> FileResponse:

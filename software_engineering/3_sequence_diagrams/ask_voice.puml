@@ -1,0 +1,58 @@
+@startuml
+!include ../_style.iuml
+title Ask by voice (as built): hold to talk → Whisper → Gemma 4 + find_object → spoken answer
+
+actor User as user
+participant "Phone page / Console Ask tab\n(voice.js, AudioWorklet)" as page
+participant "basir/api/ask.py\n/ws/ask/{device} · /ws/ask" as route
+participant "AskSession\n(basir/ask/session.py)" as session
+participant "speech service :18090\n(Whisper, VAD, TTS)" as speech
+participant "llm :18085\n(llama.cpp, Gemma 4 E4B)" as llm
+participant "Locator\n(NoMemoryYet until Phase 1)" as locator
+
+user -> page : hold "Hold to ask"
+page -> route : WebSocket open
+alt phone listener
+  page -> route : {"type":"auth", token} (first message)
+  route -> route : _authenticate (hashed, expiring token)
+end
+route -> speech : WS /stt?lang= (Transcript)
+note right of route : speech down → ready speech=false;\ntyped questions still work
+route --> page : {"type":"ready","speech":true}
+
+loop while held
+  page -> route : 16 kHz 16-bit PCM (binary)
+  route -> speech : send_audio
+end
+user -> page : release
+page -> route : {"type":"end"}
+route -> speech : end (decode now)
+speech --> session : final {text, lang}
+session --> page : user {text, lang}
+
+session -> llm : POST /v1/chat/completions (stream, tools, thinking off)\nsystem prompt + question + answer-language line
+llm --> session : tool_call find_object {phrase}
+session -> locator : find(phrase, since_minutes)
+locator --> session : FindResult (status no_memory)
+session --> page : tool {name, phrase, status}
+session -> llm : again, with the tool result
+loop each streamed token
+  llm --> session : delta
+  session --> page : delta (caption, dir=auto)
+  opt a sentence is complete (SentenceBuffer)
+    session -> speech : POST /tts {text, voice by script: tiny-voca ar / Piper en}
+    speech --> session : PCM chunks (X-Sample-Rate)
+    session --> page : audio {sample_rate} + PCM
+    page -> user : plays back to back
+  end
+end
+session --> page : done {text, lang}
+session --> page : turn_end
+
+alt user talks over the answer
+  speech --> session : speech_start
+  session -> session : cancel the turn (not remembered)
+  session --> page : interrupted
+  page -> page : drop queued audio
+end
+@enduml

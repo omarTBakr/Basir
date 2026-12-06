@@ -1,0 +1,139 @@
+# Ask: talk to Basir in Arabic or English
+
+The **Ask** tab in the Console and a **Hold to ask** button on the phone page let you ask
+"where is my water bottle?" by voice or by typing, in Arabic or English. Basir answers in the
+same language, in writing and out loud.
+
+Until Phase 1 builds the keyframe memory, the answer is honest: nothing has been remembered yet.
+The whole voice loop works today, and Phase 1's search plugs into one tool.
+
+## How it works
+
+```
+Phone page (hold to ask) ── WS /ws/ask/{device} (:18001, token first) ──┐
+Console Ask tab (mic, text) ── WS /ws/ask, POST /api/ask (:18000) ───────┤
+                                                                          ▼
+  AskSession (basir/ask/session.py)
+    speech → Whisper transcript (+ its language)            speech service :18090
+    → Gemma 4 with the find_object tool                      llm (llama.cpp) :18085
+        find_object(phrase) → Locator                         NoMemoryYet until Phase 1
+    → answer streamed as text, each sentence spoken            speech service /tts
+```
+
+1. **Listening.** The browser captures the microphone with an AudioWorklet, resamples it to
+   16 kHz 16-bit PCM and streams it over the WebSocket. The server relays it to the speech
+   service's `/stt`. Silero VAD finds the end of what you said; releasing the button also sends
+   `end`, which decodes straight away.
+2. **Transcribing.** faster-whisper large-v3-turbo transcribes it and detects whether it was
+   Arabic or English. Arabic goes to the Arabic-dialect Whisper when its model is installed.
+3. **Answering.** Gemma 4 E4B gets a system prompt in the question's language. It calls
+   `find_object(phrase)` when you ask where something is. The tool's answer comes from a
+   `Locator`; until Phase 1 that is `NoMemoryYet`. Thinking is off, because a spoken answer
+   would wait for every hidden token.
+4. **Speaking.** The answer streams to the page as text. Each finished sentence goes to the
+   speech service's `/tts` while the next is still being written. Arabic sentences use the
+   tiny-voca voice and English sentences use Piper, chosen per sentence by its script.
+5. **Interrupting.** Talking over the answer, or pressing Stop, cancels it and drops the audio
+   the browser still holds.
+
+### The language line
+
+The prompt ends the question with "Answer in English." or "أجب باللغة العربية.". notebookllm-minus
+measured that the model answered an Arabic question in English 4 times out of 4 after a few
+English turns, whatever the system prompt said. The same line placed last fixed it (0 of 4).
+
+## Running it
+
+```bash
+scripts/stack.sh up --voice     # the usual stack plus llm and speech (first start downloads ~6.6 GB)
+uv run python scripts/serve.py  # the Console; then open http://127.0.0.1:18000/ask
+```
+
+On the phone, open `https://<laptop IP>:18001`. The Ask card appears once the phone is paired.
+Hold the button, speak, release.
+
+The Console shows **LLM** and **Speech** dots in its header. With the speech service down, typed
+questions still work and the page says voice is off.
+
+### GPU memory
+
+The 8 GB GPU holds Gemma 4 E4B Q4_0 (about 4.6 GB plus its context), Whisper (about 1.2 GB, or
+2.1 GB with the Arabic model) and Basir's GPU worker. That fits only if nothing else holds the
+GPU. **notebookllm-minus's Ollama and speech service hold about 7 GB while they run**, so stop
+them first. `stack.sh up --voice` warns when it sees them.
+
+- `LLM_GPU_LAYERS` in `env/stack.env` (default 99, meaning all layers) moves part of the model
+  to the CPU. Answers get slower but fit.
+- Whisper moves itself to the CPU when the GPU has less than `SPEECH_GPU_MIN_FREE_MB` free.
+  Transcripts then take a few seconds instead of half a second.
+
+## Settings
+
+| Setting (`env/.env`) | Default | Does |
+|---|---|---|
+| `LLM_URL` | `http://127.0.0.1:18085` | llama.cpp server |
+| `LLM_MODEL` | `gemma-4-e4b` | the server's model alias |
+| `LLM_MAX_TOKENS` / `LLM_TIMEOUT_S` | 400 / 60 | answer length cap and timeout |
+| `SPEECH_URL` | `http://127.0.0.1:18090` | speech service |
+| `ASK_LANG` | `auto` | `auto` follows each question; `ar` or `en` pins one |
+| `ASK_DEFAULT_LANG` | `en` | when a question's language is unclear |
+| `VOICE_AR` / `VOICE_EN` | blank | voice ids from `/voices` (blank: tiny-voca, Piper lessac) |
+
+`env/stack.env` has `LLM_GPU_LAYERS`, `SPEECH_DEVICE`, `SPEECH_GPU_MIN_FREE_MB`,
+`SPEECH_CPU_THREADS` and `SPEECH_ARABIC_WHISPER`.
+
+## Wire protocol (both WebSockets)
+
+Client to server:
+- Binary frames: 16 kHz mono 16-bit PCM from the microphone.
+- `{"type": "ask", "text"}`: a typed question.
+- `{"type": "end"}`: the talk button was released.
+- `{"type": "interrupt"}`: stop the answer.
+- `{"type": "config", "lang", "muted"}`.
+
+Server to client:
+- `ready` (with `speech`: whether voice is available).
+- From the transcript: `speech_start`, `partial`, `discarded`.
+- For each turn: `user`, `tool`, `delta`, `audio` followed by binary PCM, `done`, `turn_end`.
+- At any time: `interrupted`, `speech_error`, `error`.
+
+The phone socket needs the device token as its first message, exactly like `/ws/stream`. On the
+Console, `OriginGuard` refuses pages from other sites.
+
+`POST /api/ask {text, lang?}` answers a typed question as JSON
+(`{"answer", "lang", "tools"}`), with no audio.
+
+## Metrics and traces
+
+The Prometheus metrics:
+- `basir_ask_questions_total{lang,mode}`
+- `basir_ask_tool_calls_total{tool,status}`
+- `basir_ask_first_token_seconds` and `basir_ask_first_audio_seconds`, timed from the end of
+  the question
+
+Prometheus also scrapes llama.cpp's own `/metrics` (job `llm`). Each turn is a Langfuse span
+(`ask.turn`) when Langfuse is configured.
+
+## What came from notebookllm-minus
+
+- `speech/`: the speech service, copied from notebookllm-minus at commit `cf7bc38`
+  (see `speech/README.md`). Basir adds a GPU image.
+- `basir/ask/sentences.py`, `language.py` and the session's turn and barge-in logic: ported from
+  `VoiceSession`, `sentences.py` and `answer_language.py`.
+- `basir/api/static/ask/`: the AudioWorklet and the PCM helpers, from `voice_worklet.js` and
+  `voice_core.js`.
+
+The LLM differs. notebookllm-minus runs Gemma 4 on Ollama on the host. Basir runs it in a
+llama.cpp container in its own stack (`ggml-org/gemma-4-E4B-it-GGUF`, Q4_0, image
+`server-cuda12-b11749`).
+
+## Tests
+
+- `tests/test_ask.py`: language, sentences, the tool, the LLM client against a fake server
+  (streamed text and a streamed tool call), the session's turn, barge-in, history and failures.
+- `tests/test_ask_api.py`: the tab, `/api/ask` in both languages, both sockets, the token and
+  Origin checks.
+- `tests/test_ask_live.py` (`-m network`): Gemma calls the tool and answers in the question's
+  language; a TTS-to-STT round trip per language. Each test skips when its service is not
+  running.
+- `speech/tests`: the speech service's own tests (`cd speech && uv run pytest`).

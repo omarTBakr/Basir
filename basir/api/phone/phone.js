@@ -16,7 +16,7 @@
   function show(id) {
     for (const s of ["connecting", "pairing", "ready", "streaming", "error"]) $(`s-${s}`).hidden = s !== id;
   }
-  function fail(text) { $("error-text").textContent = text; show("error"); }
+  function fail(text) { $("error-text").textContent = text; show("error"); $("s-ask").hidden = true; }
 
   // ---- pairing ------------------------------------------------------------
   async function pairFlow() {
@@ -42,6 +42,7 @@
 
   async function ready() {
     show("ready");
+    $("s-ask").hidden = false;  // asking works once paired, streaming or not (phone/ask.js)
     let ar = false;
     try { ar = !!(navigator.xr && await navigator.xr.isSessionSupported("immersive-ar")); } catch (e) {}
     $("start-ar").hidden = !ar;

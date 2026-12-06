@@ -1,0 +1,61 @@
+# The Ask feature's LLM: llama.cpp's server with Gemma 4 E4B (instruction-tuned, Q4_0, 4.6 GB),
+# OpenAI-compatible API on 127.0.0.1:18085. Profile `voice`: scripts/stack.sh up --voice.
+#
+# The model downloads into the `llm-models` volume on first start (ggml-org/gemma-4-E4B-it-GGUF,
+# revision 8903cb40 when this was written). LLM_GPU_LAYERS (env/stack.env, default 99 = all)
+# lowers how much of it sits on the 8 GB GPU next to Whisper and Basir's GPU worker.
+# notebookllm-minus's Ollama holds ~6 GB while it runs: stop it first (docs/24-ask-voice.md).
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda12-b11749
+    profiles: [voice]
+    restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    environment:
+      LLAMA_CACHE: /models
+    command:
+      - --hf-repo
+      - ggml-org/gemma-4-E4B-it-GGUF
+      - --hf-file
+      - gemma-4-E4B-it-Q4_0.gguf
+      - --alias
+      - gemma-4-e4b
+      - --jinja # the model's chat template: tool calls and the system role
+      - --ctx-size
+      - "8192"
+      - --parallel
+      - "2" # the Console and a phone can ask at once
+      - --n-gpu-layers
+      - ${LLM_GPU_LAYERS:-99}
+      - --metrics
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    volumes:
+      - llm-models:/models
+    ports:
+      - 127.0.0.1:18085:8080
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8080/health]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 900s # first start downloads 4.6 GB
+
+volumes:
+  llm-models:

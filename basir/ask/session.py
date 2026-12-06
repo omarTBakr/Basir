@@ -1,0 +1,258 @@
+"""One Ask conversation: questions in (spoken or typed), answers streamed back as text and speech.
+
+Ported from notebookllm-minus's `VoiceSession`, with Basir's own answer path: the LLM with the
+`find_object` tool instead of a notebook's RAG.
+
+What the client receives, in order, for one turn (JSON objects; audio as binary PCM):
+
+    {"type": "user", "text", "lang"}                    the question (a final transcript or typed)
+    {"type": "tool", "name", "phrase", "status"}        each find_object call and its outcome
+    {"type": "delta", "text"}                           the answer as it is written
+    {"type": "audio", "sample_rate", "text"} + bytes…   each spoken sentence, then its PCM
+    {"type": "done", "text", "lang"}                    the whole answer
+    {"type": "turn_end"}                                the last sentence has been sent
+
+and, between turns, the transcript's `speech_start` / `partial` / `discarded` / `error` events.
+Talking (`speech_start`) or an `interrupt` message while a turn runs cancels it and sends
+`{"type": "interrupted"}`; the client drops the audio it holds.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
+import logging
+import time
+from typing import Any, Protocol
+
+from basir.api.metrics import ASK_FIRST_AUDIO, ASK_FIRST_TOKEN, ASK_QUESTIONS, ASK_TOOL_CALLS
+from basir.ask.language import LANGS, pick_lang, script_lang, with_answer_line
+from basir.ask.llm import Finished, LLMClient, LLMError, TextDelta, ToolCall
+from basir.ask.prompts import system_prompt
+from basir.ask.sentences import SentenceBuffer
+from basir.ask.speech import SpeechUnavailable, SpokenAudio
+from basir.ask.tools import TOOLS, Locator, run_tool
+from utilities.tracing import observe
+
+logger = logging.getLogger("basir.ask")
+
+Send = Callable[[dict[str, Any] | bytes], Awaitable[None]]
+
+MAX_TOOL_ROUNDS = 2  # find_object, then the answer; a model that keeps calling tools is cut off
+HISTORY_TURNS = 4  # earlier question/answer pairs kept, so "and my keys?" makes sense
+
+
+class Speaker(Protocol):
+    """What the session needs from the speech service: speak one sentence."""
+
+    def speak(
+        self, text: str, voice: str | None = None, lang: str | None = None, speed: float = 1.0
+    ) -> Any: ...  # an async context manager yielding `SpokenAudio`
+
+
+class TranscriptEvents(Protocol):
+    def events(self) -> AsyncIterator[dict[str, Any]]: ...
+
+
+class AskSession:
+    def __init__(
+        self,
+        llm: LLMClient,
+        locator: Locator,
+        send: Send,
+        speaker: Speaker | None = None,
+        lang: str | None = None,
+        voices: dict[str, str] | None = None,
+        default_lang: str = "en",
+        mode: str = "voice",
+    ) -> None:
+        self.llm = llm
+        self.locator = locator
+        self.send = send
+        self.speaker = speaker
+        self.lang = lang if lang in LANGS else None  # None: follow each question's language
+        self.voices = {k: v for k, v in (voices or {}).items() if k in LANGS and v}
+        self.default_lang = default_lang if default_lang in LANGS else "en"
+        self.mode = mode  # "voice" or "text", for metrics
+        self.muted = speaker is None
+        self.history: list[dict[str, Any]] = []
+        self._turn: asyncio.Task[None] | None = None
+
+    # --- settings from the client ----------------------------------------------------------
+
+    def configure(self, message: dict[str, Any]) -> None:
+        """A `config` message: any of `lang` ("auto", "ar", "en") and `muted`."""
+        if "lang" in message:
+            self.lang = message["lang"] if message["lang"] in LANGS else None
+        if "muted" in message:
+            self.muted = bool(message["muted"]) or self.speaker is None
+
+    # --- turns -----------------------------------------------------------------------------
+
+    @property
+    def busy(self) -> bool:
+        return self._turn is not None and not self._turn.done()
+
+    async def interrupt(self) -> None:
+        """Stop the turn in progress, if any."""
+        if self._turn is None or self._turn.done():
+            return
+        self._turn.cancel()
+        with suppress(asyncio.CancelledError):
+            await self._turn
+        self._turn = None
+        await self.send({"type": "interrupted"})
+
+    async def ask(self, text: str, lang_hint: str | None = None, started: float | None = None) -> None:
+        """Start a turn for *text*; a turn already running is interrupted first."""
+        await self.interrupt()
+        lang = pick_lang(text, self.lang or lang_hint, self.default_lang)
+        self._turn = asyncio.create_task(self._run_turn(text, lang, started or time.perf_counter()))
+
+    async def wait(self) -> None:
+        if self._turn is not None:
+            with suppress(asyncio.CancelledError):
+                await self._turn
+
+    async def close(self) -> None:
+        if self.busy and self._turn is not None:
+            self._turn.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._turn
+
+    @observe(name="ask.turn")
+    async def _run_turn(self, text: str, lang: str, started: float) -> None:
+        ASK_QUESTIONS.labels(lang, self.mode).inc()
+        await self.send({"type": "user", "text": text, "lang": lang})
+        sentences: asyncio.Queue[str | None] = asyncio.Queue()
+        speaker = asyncio.create_task(self._speak(sentences, started))
+        answer = ""
+        try:
+            answer = await self._answer(text, lang, sentences, started)
+            sentences.put_nowait(None)
+            await self.send({"type": "done", "text": answer, "lang": lang})
+            await speaker
+            await self.send({"type": "turn_end"})
+            self._remember(text, answer)
+        except asyncio.CancelledError:
+            raise
+        except LLMError as e:
+            logger.warning("Ask turn failed: %s", e)
+            await self.send({"type": "error", "detail": "The language model is not answering. Is the llm service up?"})
+        except Exception:  # one failed turn must not end the conversation
+            logger.exception("Ask turn failed")
+            await self.send({"type": "error", "detail": "Internal server error"})
+        finally:
+            if not speaker.done():
+                speaker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await speaker
+
+    async def _answer(self, text: str, lang: str, sentences: asyncio.Queue[str | None], started: float) -> str:
+        """Run the LLM (and its tool calls) and feed finished sentences to the speaker; return the answer."""
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt(lang)},
+            *self.history,
+            {"role": "user", "content": with_answer_line(text, lang)},
+        ]
+        buffer = SentenceBuffer()
+        answer = ""
+        first_token = True
+        for round_ in range(MAX_TOOL_ROUNDS + 1):
+            calls: list[ToolCall] = []
+            tools = TOOLS if round_ < MAX_TOOL_ROUNDS else None
+            async for event in self.llm.stream(messages, tools):
+                if isinstance(event, TextDelta):
+                    if first_token:
+                        ASK_FIRST_TOKEN.observe(time.perf_counter() - started)
+                        first_token = False
+                    answer += event.text
+                    await self.send({"type": "delta", "text": event.text})
+                    for sentence in buffer.feed(event.text):
+                        sentences.put_nowait(sentence)
+                elif isinstance(event, ToolCall):
+                    calls.append(event)
+                elif isinstance(event, Finished) and event.reason == "length":
+                    logger.info("Ask answer hit the token cap")
+            if not calls:
+                break
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": answer or None,
+                    "tool_calls": [
+                        {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}
+                        for c in calls
+                    ],
+                }
+            )
+            for call in calls:
+                result = await run_tool(call.name, call.arguments, self.locator)
+                ASK_TOOL_CALLS.labels(call.name, result.status).inc()
+                await self.send({"type": "tool", "name": call.name, "phrase": result.phrase, "status": result.status})
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": result.to_json()})
+        if rest := buffer.flush():
+            sentences.put_nowait(rest)
+        return answer.strip()
+
+    async def _speak(self, sentences: asyncio.Queue[str | None], started: float) -> None:
+        """Speak each sentence in order while the answer goes on being written."""
+        failed = False
+        first = True
+        while (sentence := await sentences.get()) is not None:
+            if self.muted or failed or self.speaker is None or not sentence.strip():
+                continue
+            # The voice follows each sentence's script: tiny-voca (Arabic) cannot say Latin script.
+            spoken = script_lang(sentence)
+            try:
+                async with self.speaker.speak(sentence, voice=self.voices.get(spoken), lang=spoken) as audio:
+                    await self._send_audio(audio, sentence)
+                if first:
+                    ASK_FIRST_AUDIO.observe(time.perf_counter() - started)
+                    first = False
+            except asyncio.CancelledError:
+                raise
+            except SpeechUnavailable as e:  # the service went away: one line, not a traceback
+                logger.warning("%s", e)
+                failed = True
+                await self.send({"type": "speech_error", "detail": "The answer could not be spoken."})
+            except Exception:  # the text still arrives; only the voice is lost
+                logger.exception("Speaking a sentence failed")
+                failed = True
+                await self.send({"type": "speech_error", "detail": "The answer could not be spoken."})
+
+    async def _send_audio(self, audio: SpokenAudio, sentence: str) -> None:
+        await self.send({"type": "audio", "sample_rate": audio.sample_rate, "text": sentence})
+        odd = b""
+        async for chunk in audio.chunks:
+            # HTTP chunks need not end on a sample boundary: keep any odd byte for the next.
+            chunk = odd + chunk
+            cut = len(chunk) - len(chunk) % 2
+            odd = chunk[cut:]
+            if cut:
+                await self.send(chunk[:cut])
+
+    def _remember(self, question: str, answer: str) -> None:
+        if not answer:
+            return
+        self.history += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+        self.history = self.history[-2 * HISTORY_TURNS :]
+
+    # --- the transcript --------------------------------------------------------------------
+
+    async def listen(self, transcript: TranscriptEvents) -> None:
+        """Relay the transcript's events, and turn each final utterance into a turn."""
+        async for event in transcript.events():
+            kind = event.get("type")
+            if kind == "speech_start":
+                await self.send(event)
+                await self.interrupt()  # barge-in: talking over the answer stops it
+            elif kind == "partial":
+                await self.send({"type": "partial", "text": event.get("text", ""), "lang": event.get("lang")})
+            elif kind == "final":
+                text = (event.get("text") or "").strip()
+                if text:
+                    await self.ask(text, event.get("lang"))
+            elif kind in ("discarded", "error"):
+                await self.send(event)

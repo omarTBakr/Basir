@@ -126,6 +126,8 @@ async def status_partial(request: Request) -> HTMLResponse:
         probe("Airflow", settings.airflow_url, "/api/v2/monitor/health"),
         probe("Grafana", settings.grafana_url, "/api/health"),
         probe("Prometheus", settings.prometheus_url, "/-/ready"),
+        probe("LLM", settings.llm_url, "/health"),
+        probe("Speech", settings.speech_url, "/health"),
     )
     gpu = await gpu_utilization(settings.prometheus_url)
     return templates.TemplateResponse(request, "partials/status.html", {"checks": checks, "gpu": gpu})

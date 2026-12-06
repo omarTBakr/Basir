@@ -26,6 +26,9 @@
     video { width: 100%; border-radius: 10px; margin-top: 12px; background: #000; }
     #overlay { position: fixed; inset: auto 0 0 0; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: rgba(18,20,23,.82); color: var(--text); font: 14px system-ui; }
     #overlay button { margin-top: 8px; padding: 10px; }
+    button.talk { background: #1e3a5f; border-color: var(--accent); touch-action: none; user-select: none; -webkit-user-select: none; }
+    button.talk.on { background: #dc2626; border-color: #dc2626; color: #fff; }
+    #ask-answer, #overlay-answer { font-size: 17px; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -68,6 +71,14 @@
       <p class="muted">Watch it on the laptop: <b>Live</b> shows colour and depth, <b>3D map</b> grows as you walk.</p>
     </section>
 
+    <section class="card" id="s-ask" hidden>
+      <div class="step">Ask Basir</div>
+      <p class="muted">Hold the button and ask, in Arabic or English: “Where is my water bottle?” · «وين زجاجة المية؟»</p>
+      <button class="talk" id="talk">Hold to ask</button>
+      <p id="ask-heard" class="muted" dir="auto"></p>
+      <p id="ask-answer" dir="auto"></p>
+    </section>
+
     <section class="card" id="s-error" hidden>
       <div class="step bad">Problem</div>
       <p id="error-text"></p>
@@ -76,8 +87,11 @@
   </main>
   <div id="overlay" hidden>
     <div id="overlay-text">Streaming…</div>
+    <div id="overlay-answer" dir="auto"></div>
+    <button class="talk" id="overlay-talk">Hold to ask</button>
     <button id="overlay-stop">Stop</button>
   </div>
   <script src="/phone/phone.js"></script>
+  <script type="module" src="/phone/ask.js"></script>
 </body>
 </html>

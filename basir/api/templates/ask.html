@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block actions %}
+<div class="spacer"></div>
+<div class="seg" id="lang" aria-label="Language">
+  <button type="button" data-lang="auto" {% if ask_lang == "auto" %}class="on"{% endif %}>Auto</button><button type="button" data-lang="en" {% if ask_lang == "en" %}class="on"{% endif %}>English</button><button type="button" data-lang="ar" {% if ask_lang == "ar" %}class="on"{% endif %}>العربية</button>
+</div>
+<button class="btn" id="mute" type="button" aria-pressed="false">Voice on</button>
+{% endblock %}
+{% block content %}
+<div class="card ask-status"><span id="ask-status" class="muted">Connecting…</span></div>
+
+<div class="card ask-log" id="log" aria-live="polite">
+  <p class="muted" id="empty">Ask where something is, by voice or text, in Arabic or English. Basir answers from what the phone camera has seen; until Phase 1 builds that memory it says nothing is remembered yet.</p>
+</div>
+
+<form class="card ask-form" id="form" autocomplete="off">
+  <input id="text" type="text" dir="auto" maxlength="500" placeholder="Where is my water bottle?  ·  وين زجاجة المية؟" aria-label="Question">
+  <button class="btn" type="submit">Ask</button>
+  <button class="btn" id="talk" type="button" title="Hold to talk (or hold the space bar outside the text box)">Hold to talk</button>
+  <button class="btn" id="stop" type="button" hidden>Stop</button>
+</form>
+
+<style>
+  .ask-log { min-height: 240px; max-height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .ask-log .msg { max-width: 80%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; }
+  .ask-log .you { align-self: flex-end; background: var(--accent, #2563eb); color: #fff; }
+  .ask-log .basir { align-self: flex-start; background: var(--surface-2, rgba(127,127,127,.12)); }
+  .ask-log .note { align-self: center; font-size: 12px; }
+  .ask-form { display: flex; gap: 8px; align-items: center; }
+  .ask-form input { flex: 1; padding: 10px; font: inherit; border-radius: 8px; border: 1px solid var(--border, #888); background: transparent; color: inherit; }
+  #talk.on { background: #dc2626; color: #fff; }
+</style>
+{% endblock %}
+{% block scripts %}
+<script type="module">
+  import { createAsk } from "{{ url_for('static', path='ask/voice.js') }}?v={{ asset_version }}";
+
+  const $ = (id) => document.getElementById(id);
+  const log = $("log");
+  let answer = null; // the answer bubble being written
+  let partial = null; // the live transcript bubble
+
+  function bubble(cls, text) {
+    $("empty")?.remove();
+    const el = document.createElement("div");
+    el.className = `msg ${cls}`;
+    el.dir = "auto";
+    el.textContent = text;
+    log.appendChild(el);
+    log.scrollTop = log.scrollHeight;
+    return el;
+  }
+  const status = (text) => { $("ask-status").textContent = text; };
+  const busy = (on) => { $("stop").hidden = !on; };
+
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const ask = createAsk({
+    url: `${scheme}://${location.host}/ws/ask`,
+    workletUrl: "{{ url_for('static', path='ask/worklet.js') }}",
+    onEvent(e) {
+      switch (e.type) {
+        case "ready": status(e.speech ? "Ready. Type or hold to talk." : "Ready for typed questions. Voice is off: the speech service is not running (scripts/stack.sh up --voice)."); $("talk").disabled = !e.speech; break;
+        case "speech_start": partial = partial || bubble("you", "…"); break;
+        case "partial": partial = partial || bubble("you", ""); partial.textContent = e.text; break;
+        case "discarded": partial?.remove(); partial = null; break;
+        case "user": if (partial) { partial.textContent = e.text; partial = null; } else bubble("you", e.text); answer = null; busy(true); status("Thinking…"); break;
+        case "tool": bubble("note muted", e.status === "no_memory" ? `Looked for “${e.phrase}”: nothing remembered yet` : `Looked for “${e.phrase}”: ${e.status.replace("_", " ")}`); break;
+        case "delta": answer = answer || bubble("basir", ""); answer.textContent += e.text; log.scrollTop = log.scrollHeight; break;
+        case "audio": status("Speaking…"); break;
+        case "done": if (!answer && e.text) bubble("basir", e.text); break;
+        case "turn_end": busy(false); status("Ready."); break;
+        case "interrupted": busy(false); status("Stopped."); break;
+        case "speech_error": case "error": bubble("note muted", e.detail); busy(false); status("Ready."); break;
+        case "closed": status("Disconnected. Reload the page to reconnect."); break;
+      }
+    },
+  });
+
+  ask.connect().catch((err) => status(err.message));
+
+  $("form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = $("text").value.trim();
+    if (!text) return;
+    ask.question(text);
+    $("text").value = "";
+  });
+  $("stop").addEventListener("click", () => ask.interrupt());
+
+  async function talk(on) {
+    $("talk").classList.toggle("on", on);
+    if (on) {
+      try { await ask.startMic(); status("Listening… release to send."); } catch (err) { status(`Microphone: ${err.message}`); }
+    } else {
+      ask.stopMic();
+    }
+  }
+  $("talk").addEventListener("pointerdown", () => talk(true));
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) $("talk").addEventListener(ev, () => { if ($("talk").classList.contains("on")) talk(false); });
+  document.addEventListener("keydown", (e) => { if (e.code === "Space" && e.target === document.body && !e.repeat && !$("talk").disabled) { e.preventDefault(); talk(true); } });
+  document.addEventListener("keyup", (e) => { if (e.code === "Space" && e.target === document.body && $("talk").classList.contains("on")) { e.preventDefault(); talk(false); } });
+
+  document.querySelectorAll("#lang button").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("#lang button").forEach((x) => x.classList.toggle("on", x === b));
+    ask.configure({ lang: b.dataset.lang });
+  }));
+  $("mute").addEventListener("click", () => {
+    const muted = $("mute").getAttribute("aria-pressed") !== "true";
+    $("mute").setAttribute("aria-pressed", String(muted));
+    $("mute").textContent = muted ? "Voice off" : "Voice on";
+    ask.configure({ muted });
+  });
+</script>
+{% endblock %}

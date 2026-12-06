@@ -73,13 +73,14 @@ The sidebar comes from one registry, [`tabs.py`](../basir/api/tabs.py). **Adding
 |---|---|---|
 | Operate | **Live** (`/live`, also `/`) | The chosen phone's **colour and depth side by side** (depth colourised, near = red, with a range slider), a stats bar (received / shown fps, latency, dropped, queue, pose), and every phone's numbers below |
 | Operate | **3D map** (`/map`) | The phone's **live map** growing as it walks, with the camera trail; or a saved run's `.ply` from MLflow; or a local `.ply`. Point size, colour (camera / height), up axis (Z for TUM, Y for ARCore), trail, follow. **Save** writes `.ply` + trajectory and an MLflow run; **Reset** clears the map |
+| Operate | **Ask** (`/ask`) | Questions by voice (hold to talk, or the space bar) or text, in Arabic or English; the answer is written and spoken. Language picker (auto / English / العربية) and voice on / off ([Ask](24-ask-voice.md)) |
 | Operate | **Devices** (`/devices`) | A step-by-step guide to connect a phone (QR code, approve with a code, start), connected phones and paired phones (forget) |
 | Observe | **Dashboards** (`/dashboards`) | Grafana panels and whole dashboards, embedded in kiosk mode, plus whether Grafana, Prometheus and its scrape of this server are up. Panels are listed in [`grafana.py`](../basir/api/grafana.py) |
 | Observe | **Experiments** (`/experiments`) | MLflow summary: what runs now, the latest run per experiment with pass / fail and key metrics. **Full UI** shows MLflow itself in the page; **Open in new tab** links to it |
 | Observe | **Pipelines** (`/pipelines`) | Airflow DAG runs (running first) with each task's state, then recent pipeline runs from MLflow with their DAG drawn and every step coloured by its Airflow state (queued, running, up for retry, failed, upstream failed, ...), linking to the run in Airflow and MLflow. **Full UI** shows the Airflow UI in the page ([Pipelines](07-pipelines.md)) |
-| Coming later | Ask (Phase 1), Objects (Phase 2), Guide me (Phase 4), Robot (Phase 7) | What each will do |
+| Coming later | Objects (Phase 2), Guide me (Phase 4), Robot (Phase 7) | What each will do |
 
-The header shows a dot per service (MLflow, Airflow, Grafana, Prometheus) and the GPU utilization, refreshed every 15 s. Every external service is optional: when one is down its section says *not reachable* and the rest still works. Pages are server-rendered Jinja2 with [HTMX](https://htmx.org) 2.0.4; the 3D map uses [three.js](https://threejs.org) 0.160.0 (both pinned, from a CDN); light and dark themes.
+The header shows a dot per service (MLflow, Airflow, Grafana, Prometheus, LLM, Speech) and the GPU utilization, refreshed every 15 s. Every external service is optional: when one is down its section says *not reachable* and the rest still works. Pages are server-rendered Jinja2 with [HTMX](https://htmx.org) 2.0.4; the 3D map uses [three.js](https://threejs.org) 0.160.0 (both pinned, from a CDN); light and dark themes.
 
 ## Live view
 
