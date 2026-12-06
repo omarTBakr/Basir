@@ -27,16 +27,18 @@ the bottom, just above the controls, so it never covers what the camera sees.
     back out of the speaker; that echo is ignored ([Ask, step 5](24-ask-voice.md)).
 - **Tapping the bubble** stops an answer, or, when nothing is playing, mutes and unmutes the
   microphone.
-- **The ring** around the bubble follows the microphone level, so you can see that it hears you.
 
-| Bubble | State |
+The bubble is a **voice orb** (`basir/api/phone/orb.js`, drawn on a canvas): a glassy sphere
+with blue liquid inside and a white crest, with a halo that grows with the sound.
+
+| Orb | State |
 |---|---|
-| 🎙 green | Listening… just talk |
-| 👂 bright green | Hearing you… (live transcript below) |
-| … blue, pulsing | Thinking… |
-| 🔊 purple | Speaking… talk or tap to interrupt |
-| 🔇 grey | Microphone muted · tap the bubble |
-| ⚠ orange | Reconnecting to the laptop… |
+| calm liquid, gentle swell | Listening… just talk |
+| waves follow your voice | Hearing you… (live transcript above) |
+| liquid sloshes slowly up and down | Thinking… |
+| waves follow Basir's voice | Speaking… talk or tap to interrupt |
+| grey and still, 🔇 | Microphone muted · tap the orb |
+| orange, ⚠ | Reconnecting to the laptop… |
 
 The bottom bar has the answer language (Auto → English → العربية), spoken answers on or off,
 **● Record** and **Stop**. The top bar shows frames/s, the laptop's latency and a red **REC**

@@ -15,6 +15,7 @@
 // message. It opens on first use and reconnects by itself while listening all the time.
 
 import { createAsk } from "/static/ask/voice.js";
+import { createOrb } from "/phone/orb.js";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -59,7 +60,7 @@ const STATUS = {
   offline: () => "Reconnecting to the laptop…",
   error: () => "Something went wrong",
 };
-const BUBBLE_ICON = { idle: "🎙", listening: "🎙", hearing: "👂", thinking: "…", speaking: "🔊", offline: "⚠", error: "⚠" };
+const ORB_ICON = { offline: "⚠", error: "⚠" }; // the orb itself shows the other states
 
 function buttonLabel() {
   if (state === "speaking" || state === "thinking") return "Stop answer";
@@ -78,10 +79,8 @@ function render() {
   b.classList.toggle("on", held || state === "speaking" || state === "thinking");
   b.classList.toggle("free", settings.free && listening && !inTurn);
   b.disabled = !speech && state !== "speaking" && state !== "thinking";
-  const bubble = $("bubble");
-  const muted = micMuted && (state === "listening" || state === "idle");
-  bubble.className = muted ? "muted" : state;
-  bubble.textContent = muted ? "🔇" : BUBBLE_ICON[state];
+  $("bubble").className = orbState();
+  $("orb-icon").textContent = micMuted && (state === "listening" || state === "idle") ? "🔇" : ORB_ICON[state] || "";
   $("free").textContent = `Hands-free: ${settings.free ? "on" : "off"}`;
   $("free").classList.toggle("on", settings.free);
   $("free").setAttribute("aria-pressed", String(settings.free));
@@ -97,10 +96,12 @@ function setState(next) { state = next; render(); }
 function showAnswer(text) { $("ask-answer").textContent = text; $("overlay-answer").textContent = text; }
 function showHeard(text) { $("ask-heard").textContent = text; $("overlay-heard").textContent = text; }
 
-// The bubble's ring follows the microphone level, so you can see Basir hears you.
+// The orb's liquid follows your voice while listening and Basir's voice while speaking.
+const orb = createOrb($("orb"));
+const orbState = () => (micMuted && (state === "listening" || state === "idle") ? "muted" : state);
 function meter() {
-  const level = streaming && !micMuted && client ? client.level : 0;
-  $("bubble").style.setProperty("--ring", Math.min(1, level * 10).toFixed(2));
+  const energy = orb.frame(orbState(), !micMuted && client ? client.level : 0, client ? client.outputLevel : 0);
+  $("bubble").style.setProperty("--energy", energy.toFixed(3));
   if (streaming) requestAnimationFrame(meter);
 }
 

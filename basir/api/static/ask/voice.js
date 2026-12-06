@@ -57,10 +57,26 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
   let level = 0; // the microphone's latest RMS
   let gain = null; // all answer audio goes through it, so talking can lower it
   let duckTimer = null;
+  let analyser = null; // measures the answer audio, for a level meter
+  let tapBuffer = null;
   function output() {
     const ctx = ensureAudio();
-    if (!gain) { gain = ctx.createGain(); gain.connect(ctx.destination); }
+    if (!gain) {
+      gain = ctx.createGain();
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      tapBuffer = new Float32Array(analyser.fftSize);
+      gain.connect(analyser);
+      analyser.connect(ctx.destination);
+    }
     return gain;
+  }
+  function outputLevel() {
+    if (!analyser || playing.size === 0) return 0;
+    analyser.getFloatTimeDomainData(tapBuffer);
+    let sum = 0;
+    for (let i = 0; i < tapBuffer.length; i++) sum += tapBuffer[i] * tapBuffer[i];
+    return Math.sqrt(sum / tapBuffer.length);
   }
   function duck(on) {
     if (!gain) return;
@@ -132,6 +148,7 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
     get playing() { return playing.size > 0; },
     get listening() { return sending; },
     get level() { return sending ? level : 0; },
+    get outputLevel() { return outputLevel(); },
     setPaused(value) { paused = !!value; },
     question(text) { ensureAudio(); send(JSON.stringify({ type: "ask", text })); },
     configure(settings) { send(JSON.stringify({ type: "config", ...settings })); },
