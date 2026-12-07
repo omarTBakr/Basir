@@ -194,7 +194,8 @@ def test_mask_polygon_is_small_and_outlines_the_mask() -> None:
 
 
 def session(perception: FakePerception, targets: list[Target] | None = None, **kw: Any) -> GuidanceSession:
-    options = {"check_every_s": 0.5, "speak_every_s": 4.0, "track_s": 10.0, "timeout_s": 120.0, "now": 0.0} | kw
+    options = {"check_every_s": 0.5, "speak_every_s": 4.0, "track_s": 10.0, "timeout_s": 120.0, "now": 0.0}
+    options |= {"confirm_checks": 1} | kw  # confirmation has its own test
     return GuidanceSession("mug", targets or [target()], Reacquirer(perception), Tracker(perception), **options)
 
 
@@ -218,7 +219,7 @@ async def test_guiding_then_found_then_tracking_then_done() -> None:
     assert s.state == "tracking"
     tracked = await s.step(frame(), 1.8)
     assert "guide_track" in kinds(tracked)
-    assert perception.detect_calls == 2  # tracking needs no detector
+    assert perception.detect_calls == 3  # tracking looks again (here it misses, so the moved box carried it)
     end = await s.step(frame(), 11.3)
     assert kinds(end)[-1] == "guide_done" and end[-1]["why"] == "found" and s.done
     assert s.stats.found_at == 1.2
@@ -324,7 +325,7 @@ def test_live_frame_decodes_pose_intrinsics_and_depth() -> None:
 
 
 async def test_the_manager_guides_on_submitted_frames_and_finds() -> None:
-    perception = FakePerception([[det(CENTRE_BOX)]])
+    perception = FakePerception([[det(CENTRE_BOX)], [det(CENTRE_BOX)]])  # two checks confirm it
     manager = GuidanceManager(perception, GuidanceOptions(check_hz=100))
     sent: list[dict[str, Any]] = []
     said: list[str] = []
@@ -334,6 +335,8 @@ async def test_the_manager_guides_on_submitted_frames_and_finds() -> None:
 
     manager.start("phone-a", "mug", [target()], sink, lambda text, lang: said.append(text))
     manager.submit(queued(1), "w")
+    await asyncio.sleep(0.05)
+    manager.submit(queued(2), "w")
     for _ in range(100):
         await asyncio.sleep(0.01)
         if any(e["type"] == "guide_found" for e in sent):
@@ -342,7 +345,7 @@ async def test_the_manager_guides_on_submitted_frames_and_finds() -> None:
     assert "Found it." in said
     view = manager.view("phone-a")
     assert view is not None and "guide" in view and "mask" in view
-    manager.submit(queued(2, yaw=0.0), "other-device-world")  # never blocks, whatever arrives
+    manager.submit(queued(3, yaw=0.0), "other-device-world")  # never blocks, whatever arrives
     manager.stop("phone-a", "new question")
     await asyncio.sleep(0.01)
     assert sent[-1] == {"type": "guide_done", "phrase": "mug", "why": "new question"}
@@ -406,3 +409,38 @@ async def test_a_found_answer_starts_guidance_on_the_asking_phone_in_its_world()
     AskGuide(manager, Poses(None)).found(result, asker)
     assert manager.active == {}  # no posed phone
     await manager.close()
+
+
+async def test_found_re_anchors_the_target_on_the_live_point() -> None:
+    off = target(np.array([0.2, 0.0, 2.0]))  # the memory's estimate, 20 cm off
+    s = session(FakePerception([[det(CENTRE_BOX)]]), [off])
+    await s.step(frame(), 0.0)
+    assert s.state == "tracking"
+    assert np.linalg.norm(s.target.xyz - OBJECT) < 0.1  # now guided to where it was really seen
+
+
+async def test_found_needs_two_agreeing_checks() -> None:
+    perception = FakePerception([[det(CENTRE_BOX)], [], [det(CENTRE_BOX)], [det(CENTRE_BOX)]])
+    s = session(perception, confirm_checks=2)
+    assert "guide_found" not in kinds(await s.step(frame(), 0.0))  # one sighting: not yet
+    await s.step(frame(), 0.6)  # missing in between: start over
+    assert "guide_found" not in kinds(await s.step(frame(), 1.2))
+    assert "guide_found" in kinds(await s.step(frame(), 1.8))  # two in a row, in the same place
+    assert s.state == "tracking"
+
+
+def test_depth_outside_the_image_is_no_reading() -> None:
+    assert depth_at(np.full((H, W), 2.0), -20, 240, (W, H)) is None
+    assert view_of([-1.4, 0, 2], pose(), K, W, H, np.full((H, W), 2.0), margin=-0.25).occluded is None
+
+
+async def test_tracking_keeps_looking_just_past_the_edge() -> None:
+    perception = FakePerception([[], [det([0.0, 200.0, 60.0, 280.0])]])
+    found = await Reacquirer(FakePerception([[det(CENTRE_BOX)]])).check(frame(), target())
+    tracker = Tracker(perception)
+    tracker.start(found)
+    turned = pose(42)  # the anchor projects ~130 px left of the image; the object's right part still shows
+    assert not view_of(OBJECT, turned, K, W, H).in_view
+    check = await tracker.step(frame(turned), target())
+    assert check.kind != "lost" or perception.detect_calls == 1  # it looked instead of giving up
+    assert perception.detect_calls == 1

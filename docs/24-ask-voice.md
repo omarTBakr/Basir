@@ -126,6 +126,10 @@ Server to client:
 - For each turn: `user`, `tool`, `delta`, `audio` followed by binary PCM, `done`, `turn_end`.
 - At any time: `interrupted`, `stop_audio` (stop playing the last answer), `echo` (heard the
   answer's own echo and ignored it), `speech_error`, `error`.
+- For each turn that searches: `searching` (before the search) and `sighting` (with the picture link).
+- While guiding to a found object ([29](29-guidance.md)): `guide` (bearing, distance, height, text, state, the target's
+  `position`), `guide_say`, `guide_found` / `guide_track` (the mask as a `polygon` in the frame's pixels, `size`, `seq`),
+  `guide_lost`, `guide_moved`, `guide_next`, `guide_done` (`why`). Events with `say` also arrive as spoken audio.
 
 The phone socket needs the device token as its first message, exactly like `/ws/stream`. On the
 Console, `OriginGuard` refuses pages from other sites.

@@ -1,0 +1,102 @@
+@startuml
+!include ../_style.iuml
+title basir.guidance — classes (as built: Phase 4)
+
+package basir.guidance {
+  class GuidanceManager {
+    +options: GuidanceOptions
+    +active: dict[str, _Active]
+    +start(device, phrase, targets, sink, say, lang): GuidanceSession
+    +submit(frame: QueuedFrame, world)
+    +stop(device, why)
+    +stop_sink(sink, why)
+    +view(device): dict | None
+    +close()
+  }
+  class GuidanceOptions {
+    check_hz = 2
+    timeout_s = 120
+    found_m = 0.5
+    missing_checks = 3
+    speak_every_s = 4
+    track_s = 10
+  }
+  class GuidanceSession {
+    +state: guiding | tracking | done
+    +targets: list[Target]
+    +stats: Stats
+    +last_check: Check | None
+    +step(frame, now): list[event]
+    +check_now()
+    +stop(why): event
+  }
+  class Reacquirer {
+    +found_m: float
+    +det_min: float
+    +check(frame, target): Check
+  }
+  class Tracker {
+    +keep_m: float
+    +start(check)
+    +step(frame, target): Check
+  }
+  class LiveFrame <<dataclass>> {
+    device, seq, wall, jpeg
+    pose: T_world_cam
+    K, width, height
+    depth: metres | None
+    up, world
+  }
+  class Target <<dataclass>> {
+    phrase (English)
+    xyz, world
+    keyframe_id, seen
+  }
+  class Check <<dataclass>> {
+    kind: found | missing | unknown | tracked | lost
+    view: View
+    box, mask, position
+    seconds
+  }
+  class View <<dataclass>> {
+    u, v, z
+    in_view
+    occluded: bool | None
+    visible
+  }
+  class AskGuide {
+    +found(result, session)
+    +stop(session, why)
+  }
+  class "projection" as proj <<module>> {
+    view_of(target, pose, K, w, h, depth): View
+    depth_at(), scale_intrinsics()
+  }
+  class "replay" as rep <<module>> {
+    live_from_frame(Frame): LiveFrame
+    InProcessPerception
+  }
+}
+
+interface Perception <<protocol>> {
+  detect(jpegs, phrase)
+  segment(jpeg, box)
+}
+
+GuidanceManager --> GuidanceOptions
+GuidanceManager "1" o-- "0..*" GuidanceSession : one per device
+GuidanceSession --> Reacquirer
+GuidanceSession --> Tracker
+GuidanceSession --> "1..*" Target
+Reacquirer ..> Check
+Tracker ..> Check
+Check --> View
+Reacquirer ..> proj
+Tracker ..> proj
+Reacquirer --> Perception
+Tracker --> Perception
+AskGuide --> GuidanceManager
+GuidanceSession ..> LiveFrame
+note right of Perception : WorkerPerception (basir.memory.service):\nthe resident Grounding DINO + SAM 2
+note bottom of AskGuide : AskSession.guide: started after a found answer,\nstopped by a new question
+@enduml

@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 Sink = Callable[[dict[str, Any]], Awaitable[None]]
 Say = Callable[[str, str], None]
 NO_FRAMES_S = 15.0  # stop when the phone stopped sending posed frames this long ago
-VIEW_KEEP_S = 3.0  # the Live tab keeps showing the last mask this long
+VIEW_KEEP_S = 1.0  # the Live tab keeps showing the last mask this long (masks come at 2 Hz)
 
 
 @dataclass
@@ -44,6 +44,7 @@ class GuidanceOptions:
     speak_every_s: float = 4.0
     track_s: float = 10.0
     det_min: float = 0.35
+    confirm_checks: int = 2
 
     @classmethod
     def from_settings(cls, settings: Any) -> GuidanceOptions:
@@ -108,13 +109,14 @@ class GuidanceManager:
             phrase,
             targets,
             Reacquirer(self.perception, o.found_m, o.det_min),
-            Tracker(self.perception, keep_m=o.found_m * 1.5),
+            Tracker(self.perception),
             lang=lang,
             check_every_s=1 / o.check_hz,
             missing_checks=o.missing_checks,
             speak_every_s=o.speak_every_s,
             track_s=o.track_s,
             timeout_s=o.timeout_s,
+            confirm_checks=o.confirm_checks,
         )
         active = _Active(session, sink, say)
         active.task = asyncio.create_task(self._run(device, active))

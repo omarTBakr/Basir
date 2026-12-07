@@ -1,35 +1,40 @@
 @startuml
 !include ../_style.iuml
 left to right direction
-title Use cases — Guidance and re-acquisition
+title Use cases — Guidance and re-acquisition (as built: Phase 4, within one world)
 
 actor User as user
-actor "ARCore\n(live pose)" as arcore <<system>>
-actor "Detector + SAM\n(query-time models)" as vision <<system>>
+actor "Phone in AR\n(live pose + depth)" as phone <<system>>
+actor "Grounding DINO + SAM 2\n(resident in the worker)" as vision <<system>>
 
-rectangle "Guidance" {
+rectangle "Guidance (basir.guidance)" {
+  usecase "Ask \"where is …?\"\n(found, with a position)" as UC_ask
   usecase "Follow live guidance" as UC_guide
   usecase "Update directions\non every pose" as UC_update
-  usecase "Check if the object\nshould be in view" as UC_frustum
-  usecase "Search the region\nand segment" as UC_detect
-  usecase "Confirm by embedding\nsimilarity" as UC_confirm
-  usecase "Show \"Found it!\" + mask" as UC_found
-  usecase "Keep tracking the mask" as UC_track
-  usecase "Drop the sighting,\noffer the next one" as UC_stale
-  usecase "Offer the next candidate" as UC_next
+  usecase "Hear a turn hint\n(at most every 4 s)" as UC_hint
+  usecase "Check if the spot is in view\n(projection + depth occlusion)" as UC_frustum
+  usecase "Detect near the spot\nand segment" as UC_detect
+  usecase "Confirm by 3D distance\n(mask point within 0.5 m)" as UC_confirm
+  usecase "\"Found it\" + mask" as UC_found
+  usecase "Keep the mask on it\n(geometry tracker)" as UC_track
+  usecase "\"It may have moved\"\n(3 checks see the spot empty)" as UC_moved
+  usecase "Go to the next sighting" as UC_next
+  usecase "Stop: new question, timeout,\ntracked 10 s, asker left" as UC_stop
 }
 
-user --> UC_guide
-UC_guide --> arcore
-
+user --> UC_ask
+UC_ask ..> UC_guide : <<include>>\n[same world as the phone]
+UC_guide --> phone
 UC_guide ..> UC_update : <<include>>
-UC_update ..> UC_frustum : <<include>>
-UC_detect .> UC_frustum : <<extend>>\n[in view]
+UC_hint .> UC_update : <<extend>>\n[direction changed]
+UC_update ..> UC_frustum : <<include>>\n[2 checks a second]
+UC_detect .> UC_frustum : <<extend>>\n[in view, not hidden]
 UC_detect ..> UC_confirm : <<include>>
-UC_found .> UC_confirm : <<extend>>\n[match]
+UC_found .> UC_confirm : <<extend>>\n[close enough]
 UC_found ..> UC_track : <<include>>
-UC_stale .> UC_confirm : <<extend>>\n[not there]
-UC_stale ..> UC_next : <<include>>
+UC_moved .> UC_confirm : <<extend>>\n[spot seen, nothing there]
+UC_moved ..> UC_next : <<include>>
+UC_stop .> UC_guide : <<extend>>
 
 UC_detect --> vision
 UC_track --> vision

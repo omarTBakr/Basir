@@ -276,8 +276,8 @@ def _perceive(memory: Any, kind: str, payload: Any) -> Any:
         jpegs, phrase = payload
         return memory.detect(jpegs, phrase)
     if kind == "segment":
-        jpeg, box = payload
-        return memory.segment(jpeg, box)
+        jpeg, box, *points = payload  # (jpeg, box) or (jpeg, box, points)
+        return memory.segment(jpeg, box, points[0]) if points else memory.segment(jpeg, box)
     if kind == "memory":
         return dict(memory.memory)
     raise ValueError(f"unknown request {kind!r}")

@@ -75,6 +75,9 @@ Only what the built phases use is configurable. Each later phase adds its own se
 | `LOCATE_FIRST_K`, `LOCATE_CONFIDENT` | `8`, `0.5` | Detect this many of them first; the rest only without a detection this sure (`0` = all at once) ([28](28-latency.md)) |
 | `MEMORY_IDLE_UNLOAD_S`, `MEMORY_WARM` | `0`, `true` | Free Grounding DINO + SAM 2 after this long idle (`0` = never); load and run them when the worker starts |
 | `DETECTOR_COMPILE` | `false` | `torch.compile` Grounding DINO (measured 1.11x and a recompile per phrase length: off) |
+| `GUIDANCE` | `true` | After a found answer, guide the asking phone to the object ([29](29-guidance.md)) |
+| `GUIDANCE_CHECK_HZ`, `GUIDANCE_TIMEOUT_S`, `GUIDANCE_TRACK_S` | `2`, `120`, `10` | Perception checks a second; stop after this long; keep the mask on it this long after "Found it" |
+| `GUIDANCE_FOUND_M`, `GUIDANCE_MISSING_CHECKS`, `GUIDANCE_SPEAK_EVERY_S` | `0.5`, `3`, `4` | A live mask is the object within this distance; checks that see the spot empty before "it may have moved"; at most one spoken hint this often |
 
 Derived values are read-only properties on `Settings`, not settings: `datasets_dir`, `outputs_dir`, `mlflow_uri`, `mlflow_artifacts_dir`, `mlflow_ui_url`, `devices_file`, `certs_dir`, `live_map_dir`, `langfuse_enabled`, `effective_device` (with `auto` resolved) and `default_camera_intrinsics` (the TUM / Kinect v1 camera, used when a dataset has no calibration of its own; see [Geometry](02-geometry.md#camera-intrinsics)).
 

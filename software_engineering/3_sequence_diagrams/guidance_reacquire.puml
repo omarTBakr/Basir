@@ -1,49 +1,55 @@
 @startuml
 !include ../_style.iuml
-title Guidance — live directions, re-acquisition and tracking
+title Guidance — live directions, "Found it", mask tracking (as built: Phase 4)
 autonumber "<b>0"
 
-participant "Phone app" as phone
-participant "FastAPI server" as api
-participant "GuidanceLoop" as guide
-participant "DirectionsPlanner" as dir
-participant "geometry" as geo
-participant "Reacquirer" as reacq
-participant "Detector\n(Grounding DINO / SAM 3)" as det
-participant "Segmenter\n(SAM 2)" as sam
-participant "Embedder" as emb
-participant "Tracker\n(SAM 2 video)" as trk
-database "MemoryStore" as store
+participant "Phone (AR)\nphone.js / ask.js" as phone
+participant "AskSession\n(basir/ask/session.py)" as ask
+participant "AskGuide\n(basir/guidance/ask.py)" as hook
+participant "Ingest\n_receive_frames" as ingest
+participant "GuidanceManager\n(one task per device)" as mgr
+participant "GuidanceSession\n(state machine)" as sess
+participant "Reacquirer / Tracker" as re
+participant "WorkerPerception →\nGPU worker" as gpu
 
-api -> guide : start(target sighting)
-loop every new frame + pose
-  phone -> api : frame + pose
-  api -> guide : on_pose(frame)
-  guide -> dir : directions(target, pose)
-  guide --> phone : directions (WebSocket push)
-  guide -> geo : project(target.position_world, pose, K)
-  alt pixel inside the image and z > 0
-    guide -> reacq : search(frame, pixel, target)
-    reacq -> det : detect target text in a crop around the pixel
-    det --> reacq : box
-    reacq -> sam : box prompt
-    sam --> reacq : mask
-    reacq -> emb : embed masked crop
-    emb --> reacq : vector
-    alt similarity to the target's crop > τ
-      reacq --> guide : found(mask)
-      guide --> phone : "Found it!" + mask
-      guide -> trk : start(frame, mask)
-      loop following frames
-        trk --> phone : propagated mask
-      end
-    else expected spot visible but object missing
-      reacq --> guide : not found
-      guide -> store : mark target stale
-      guide --> phone : "It may have moved" + next candidate
-    end
-  else outside the view
-    guide -> guide : keep guiding
-  end
+ask -> hook : found(FindResult, session)\n(after the "sighting" event)
+hook -> hook : current_pose(device); targets_from(sightings in its world)
+hook -> mgr : start(device, phrase, targets, sink = session.send, say = session.say, lang)
+loop every posed frame
+  phone -> ingest : frame + pose + depth
+  ingest -> mgr : submit(frame, world)  (newest-frame slot, never blocks)
 end
+loop the device's task, on each new frame
+  mgr -> mgr : live_frame(): decode depth, K, pose (off the loop)
+  mgr -> sess : step(frame, now)
+  sess -> sess : directions(target, pose, up)
+  sess --> phone : {"type": "guide", bearing, distance, text}\n(≤ 4 Hz, on ≥ 10° / ≥ 0.3 m change)
+  opt every 0.5 s
+    alt guiding
+      sess -> re : Reacquirer.check(frame, target)
+      re -> re : view_of(): in view? hidden by depth?
+      opt in view and not hidden
+        re -> gpu : detect([frame], phrase_en)  (~70 ms)
+        re -> gpu : segment(frame, box nearest the projected point)  (~100 ms)
+        re -> re : mask_position() → 3D point; within 0.5 m of the target?
+      end
+      re --> sess : found | missing | unknown
+      alt found
+        sess --> phone : {"type": "guide_found", polygon, size} + say "Found it."
+        phone -> phone : vibrate, draw the mask
+      else missing on 3 checks
+        sess --> phone : guide_moved "It may have moved." → guide_next (next sighting) or guide_done
+      end
+    else tracking
+      sess -> re : Tracker.step(): move the box with the projected point
+      re -> gpu : segment(frame, moved box)  (~100 ms, no detector)
+      re --> sess : tracked | lost
+      sess --> phone : {"type": "guide_track", polygon}  (3 × lost → guiding)
+    end
+  end
+  mgr -> ask : say(text) for lines with "say"\n(after the answer; counted as echo)
+end
+phone -> phone : every animation frame: project the target with the\nAR view → ring on screen or an arrow at the edge
+ask -> hook : stop(session) on a new question or when the socket closes
+hook -> mgr : stop_sink() → {"type": "guide_done", why}
 @enduml

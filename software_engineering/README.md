@@ -3,13 +3,13 @@
 UML for Basir, written in PlantUML. Every `.puml` has its rendered `.png` committed next to it.
 Phase 0 and its infrastructure (`basir/core`, `basir/ingest`, `basir/spatial`, `basir/api`, `basir/pipelines`, `utilities/`,
 the Docker stack) are built on the [`phase_0` branch](https://github.com/omarTBakr/Basir/tree/phase_0); the diagrams marked
-*as built* below follow that code, and so do the Phase 1 and Phase 3 memory diagrams (`ingest_keyframe`, `query_where_is`, `memory`, `spatial`). The guidance and later-phase diagrams describe the **planned** design from the project's
+*as built* below follow that code, and so do the Phase 1 and Phase 3 memory diagrams (`ingest_keyframe`, `query_where_is`, `memory`, `spatial`) and the Phase 4 guidance diagrams (`guidance_reacquire`, `guidance` classes and use cases). The `query_and_guidance` class diagram and later-phase diagrams describe the **planned** design from the project's
 design plan, plus the deployment decision taken since: a realme phone running ARCore records and displays, and the laptop
 (RTX 4060, 8 GB) is the server. Update a diagram in the same change as the code that makes it true or different.
 
 ## Implementation status (living section, updated as work lands)
 
-_Last updated: 2026-12-06._ ✅ built on [`phase_0`](https://github.com/omarTBakr/Basir/tree/phase_0) · 🔄 being built on a work branch · ⏳ designed, not built.
+_Last updated: 2026-12-07._ ✅ built on [`phase_0`](https://github.com/omarTBakr/Basir/tree/phase_0) · 🔄 being built on a work branch · ⏳ designed, not built.
 
 | Area | Diagrams | Status |
 |---|---|---|
@@ -26,7 +26,8 @@ _Last updated: 2026-12-06._ ✅ built on [`phase_0`](https://github.com/omarTBak
 | Keyframe memory (Phase 1) | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png), [query_where_is](3_sequence_diagrams/query_where_is.png), [memory](4_class_diagrams/memory.png), [local_stack](5_deployment_diagrams/local_stack.png) | 🔄 on `phase1_memory` (2026-12-06): keyframes from the stream (rate, move/turn, relative blur check, novelty), SigLIP 2 embeddings in **pgvector** (`basir/postgres:17.10-pgvector0.8.7`, Alpine), Grounding DINO on the top 20 at question time with a detections cache, SAM 2 mask on the signed sighting picture shown on the phone and in the Ask tab; Memory panel on Devices; 30-query evaluation ⏳ |
 | Spatial memory (Phase 3, on TUM) | [query_where_is](3_sequence_diagrams/query_where_is.png), [spatial](4_class_diagrams/spatial.png), [memory](4_class_diagrams/memory.png) | 🔄 on `phase3_spatial` (2026-12-07): 3D position from the SAM 2 mask + depth + pose, places 0.5 m apart, `up`/`world` header fields and `memory_sessions`, directions from the asker's current pose, sphere marker in the 3D map; `scripts/eval_spatial.py` on fr1_room + fr1_desk: median 11 cm, bearings 100 % within 30° (MLflow `phase3-spatial`); phone AprilTag home frame ⏳ |
 | Latency pass (before Phase 4) | [query_where_is](3_sequence_diagrams/query_where_is.png), [memory](4_class_diagrams/memory.png) | 🔄 on `phase3_spatial` (2026-12-07): models warm at start (first question 20 s → ~1.5 s), "Let me look" heard ~1.0 s after the question, one SAM mask, two-stage detection (search 1.57 → 0.63 s, same winner 10/10), `tool_choice: required` for where-questions (Arabic searches 12/24 → 24/24); answer starts 1.85–2.5 s; [docs/28](../docs/28-latency.md) |
-| Querying (Phase 5), guidance (Phases 3–4) | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png), [perception](4_class_diagrams/perception.png), [query_and_guidance](4_class_diagrams/query_and_guidance.png) | ⏳ planned |
+| Guidance (Phase 4, on TUM) | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png), [guidance (classes)](4_class_diagrams/guidance.png), [guidance (use cases)](2_use_case_diagrams/guidance.png) | 🔄 on `phase4_guidance` (2026-12-07): after a found answer, live directions on the asking phone (ring / edge arrow drawn by the phone in AR, card, spoken hints in English and Arabic), re-acquisition (Grounding DINO + SAM 2 + depth, found within 0.5 m, two agreeing checks), tracking by re-detecting near the live anchor, "it may have moved" → next sighting; Live tab overlay; no new GPU model (SAM 2 video does not fit). `scripts/eval_guidance.py`: mask IoU 0.86, found ≤ 3 s 80 %, moved 100 %, 3 false finds (cereal box, a Phase 3 placement error); [docs/29](../docs/29-guidance.md) |
+| Querying (Phase 5) | [perception](4_class_diagrams/perception.png), [query_and_guidance](4_class_diagrams/query_and_guidance.png) | ⏳ planned |
 | Robot integration | [06_robot_integration](1_user_stories/06_robot_integration.png) | ⏳ Phase 7 |
 
 ## Observability
@@ -63,7 +64,7 @@ different jar. `_style.iuml` holds the shared look.
 | **Whole system** | [system_overview](2_use_case_diagrams/system_overview.png) |
 | Building the spatial memory | [memory_building](2_use_case_diagrams/memory_building.png) |
 | Asking where an object is | [querying](2_use_case_diagrams/querying.png) |
-| Guidance and re-acquisition | [guidance](2_use_case_diagrams/guidance.png) |
+| Guidance and re-acquisition (*as built*, Phase 4) | [guidance](2_use_case_diagrams/guidance.png) |
 | Phone app | [phone_app](2_use_case_diagrams/phone_app.png) |
 | Evaluation and development | [evaluation](2_use_case_diagrams/evaluation.png) |
 
@@ -74,7 +75,7 @@ different jar. `_style.iuml` holds the shared look.
 | **Whole system**: remember → ask → directions → found it | [system_overview](3_sequence_diagrams/system_overview.png) |
 | Ingest (as built): frame → gate → SigLIP 2 embedding → novelty → pgvector row (no detection at ingest) | [ingest_keyframe](3_sequence_diagrams/ingest_keyframe.png) |
 | Query (as built): find_object → top-20 keyframes → Grounding DINO (cached) → rank → signed picture with the SAM 2 mask | [query_where_is](3_sequence_diagrams/query_where_is.png) |
-| Guidance loop: live directions, re-acquisition, tracking, next sighting | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png) |
+| Guidance loop: live directions, re-acquisition, tracking, next sighting (*as built*, Phase 4) | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png) |
 | Ask (as built): hold to talk → Whisper → Gemma 4 + find_object → spoken answer, barge-in | [ask_voice](3_sequence_diagrams/ask_voice.png) |
 | Phone page (as built): WebXR session, token auth, WebSocket stream, recording, reconnect, resume | [phone_stream](3_sequence_diagrams/phone_stream.png) |
 | Async ingest (as built): per-phone queues → batcher → GPU worker → results, live view and map fan-out | [async_ingest](3_sequence_diagrams/async_ingest.png) |
@@ -92,7 +93,8 @@ different jar. `_style.iuml` holds the shared look.
 | Frame sources, keyframes, localization (`basir.ingest`, `basir.spatial`) | [ingest_and_spatial](4_class_diagrams/ingest_and_spatial.png) |
 | Model adapters (`basir.perception`) | [perception](4_class_diagrams/perception.png) |
 | Keyframe memory as built: gate, service, pgvector store, locator, GPU models, sighting links (`basir.memory`, `basir.api.memory`) | [memory](4_class_diagrams/memory.png) |
-| Query engine, LLM clients, guidance, server (`basir.query`, `basir.guidance`, `basir.api`) | [query_and_guidance](4_class_diagrams/query_and_guidance.png) |
+| Query engine, LLM clients, guidance, server (`basir.query`, `basir.guidance`, `basir.api`; planned) | [query_and_guidance](4_class_diagrams/query_and_guidance.png) |
+| Guidance (`basir.guidance`, *as built*, Phase 4) | [guidance](4_class_diagrams/guidance.png) |
 | Server and Console as built: apps, ingest, devices, live map, views, middleware (`basir.api`) | [api_console](4_class_diagrams/api_console.png) |
 | Pipelines as built: the Airflow DAG file, steps, runner, Airflow client (`basir.pipelines`, `dags/`) | [pipelines](4_class_diagrams/pipelines.png) |
 | Ask as built: session, LLM and speech clients, find_object tool and Locator, routes (`basir.ask`, `basir.api.ask`) | [ask](4_class_diagrams/ask.png) |

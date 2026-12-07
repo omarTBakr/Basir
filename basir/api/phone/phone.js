@@ -303,6 +303,48 @@
     return new ImageData(target.pixels, width, height);
   }
 
+  // ---- Phase 4 guidance: draw the target where it is right now (phone/ask.js sets window.BasirGuide) ----
+  // The target's position is in this AR session's world (the frames' poses), so the phone projects it itself
+  // every animation frame: no lag, no server work. The mask polygon comes in sent-frame pixels.
+  function drawGuide(view) {
+    const canvas = $("guide-canvas"), g = window.BasirGuide;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1, W = innerWidth * dpr, H = innerHeight * dpr;
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, W, H);
+    if (!g || !g.target) return;
+    const [x, y, z] = g.target, m = view.transform.inverse.matrix, p = view.projectionMatrix;
+    const vx = m[0] * x + m[4] * y + m[8] * z + m[12], vy = m[1] * x + m[5] * y + m[9] * z + m[13];
+    const vz = m[2] * x + m[6] * y + m[10] * z + m[14];
+    const cx = p[0] * vx + p[8] * vz, cy = p[5] * vy + p[9] * vz, cw = -vz;  // perspective: w = -z_view
+    const front = vz < 0;
+    const sx = (cx / cw + 1) / 2 * W, sy = (1 - cy / cw) / 2 * H;
+    const found = g.mask && performance.now() - g.mask.at < 3000;
+    if (found && g.mask.polygon.length >= 3) {
+      const [fw, fh] = g.mask.size;
+      ctx.beginPath();
+      g.mask.polygon.forEach(([px, py], i) => (i ? ctx.lineTo(px / fw * W, py / fh * H) : ctx.moveTo(px / fw * W, py / fh * H)));
+      ctx.closePath();
+      ctx.fillStyle = "rgba(34,197,94,.35)"; ctx.fill();
+      ctx.lineWidth = 4 * dpr; ctx.strokeStyle = "#22c55e"; ctx.stroke();
+    }
+    const margin = 40 * dpr;
+    if (front && sx > margin && sx < W - margin && sy > margin && sy < H - margin) {
+      ctx.beginPath(); ctx.arc(sx, sy, 28 * dpr, 0, 2 * Math.PI);
+      ctx.lineWidth = 5 * dpr; ctx.strokeStyle = found ? "#22c55e" : "#facc15"; ctx.stroke();
+      return;
+    }
+    // Off screen (or behind): an arrow at the edge, pointing the way to turn.
+    let dx = (front ? 1 : -1) * (sx - W / 2), dy = (front ? 1 : -1) * (sy - H / 2);
+    if (!front && Math.abs(dx) < 1) dx = 1;
+    const k = Math.min((W / 2 - margin) / Math.abs(dx || 1), (H / 2 - margin) / Math.abs(dy || 1));
+    const ex = W / 2 + dx * k, ey = H / 2 + dy * k, a = Math.atan2(dy, dx);
+    ctx.save(); ctx.translate(ex, ey); ctx.rotate(a);
+    ctx.beginPath(); ctx.moveTo(24 * dpr, 0); ctx.lineTo(-16 * dpr, -18 * dpr); ctx.lineTo(-16 * dpr, 18 * dpr); ctx.closePath();
+    ctx.fillStyle = "#facc15"; ctx.fill(); ctx.restore();
+  }
+
   function intrinsics(p, width, height) {  // WebXR projection (column-major) -> pinhole, OpenCV image axes
     return { fx: p[0] * width / 2, fy: p[5] * height / 2, cx: (1 - p[8]) * width / 2, cy: (1 + p[9]) * height / 2, width, height };
   }
@@ -369,6 +411,7 @@
       if (!session) return;
       session.requestAnimationFrame(onFrame);
       const pose = frame.getViewerPose(space);
+      if (pose) drawGuide(pose.views[0]);
       if (!pose || busy || time - last < 1000 / fps) return;
       const view = pose.views[0];
       if (!view.camera || !binding) return;

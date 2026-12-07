@@ -4,9 +4,10 @@
 then the mask's 3D point (frame depth + pose). **Found** only if that point is within `found_m` of the remembered
 position: depth and pose make the check geometric, so a second mug across the room is never "found".
 
-`Tracker.step`: after "found", the remembered point is projected into each new frame and the last box is moved
-by the same pixel motion (and scaled by the change in distance); SAM 2 re-segments it. No detector call and no
-new model: ~0.1 s per step.
+`Tracker.step`: after "found" it follows the live 3D anchor (where the object was just seen). Each step looks for
+the object again (Grounding DINO + SAM 2, accepted only within `keep_m` of the anchor): the phrase and the 3D check
+keep it on the same object. If the detector misses, the last box is moved with the projected anchor and SAM 2
+re-segments it. No new model; ~0.17 s per step (docs/29).
 """
 
 from __future__ import annotations
@@ -17,11 +18,12 @@ from typing import Any, Literal, Protocol
 import cv2
 import numpy as np
 
-from basir.guidance.projection import View, scale_intrinsics, view_of
+from basir.guidance.projection import MARGIN, View, scale_intrinsics, view_of
 from basir.spatial.locate3d import mask_position
 
 CheckKind = Literal["found", "missing", "unknown", "tracked", "lost"]
-MAX_BOXES = 2  # boxes segmented per check, nearest the projected point first
+MAX_BOXES = 3  # boxes segmented per check, nearest the projected point first
+TRACK_MARGIN = -0.25  # while tracking, keep looking until the anchor is a quarter of the frame past the edge
 
 
 class Perception(Protocol):
@@ -95,13 +97,16 @@ def _distance_to(box: list[float], u: float, v: float) -> float:
 
 
 class Reacquirer:
-    def __init__(self, perception: Perception, found_m: float = 0.5, det_min: float = 0.35) -> None:
+    def __init__(
+        self, perception: Perception, found_m: float = 0.5, det_min: float = 0.35, margin: float = MARGIN
+    ) -> None:
         self.perception = perception
         self.found_m = found_m
         self.det_min = det_min
+        self.margin = margin  # negative: the point may be that share of the frame outside it (part still shows)
 
     async def check(self, frame: LiveFrame, target: Target) -> Check:
-        view = view_of(target.xyz, frame.pose, frame.K, frame.width, frame.height, frame.depth)
+        view = view_of(target.xyz, frame.pose, frame.K, frame.width, frame.height, frame.depth, margin=self.margin)
         if not view.in_view or view.occluded:
             return Check("unknown", view)
         found = (await self.perception.detect([frame.jpeg], target.phrase))[0]
@@ -109,6 +114,7 @@ class Reacquirer:
             (b for b in found if b["score"] >= self.det_min), key=lambda b: _distance_to(b["box"], view.u, view.v)
         )
         nearest: float | None = None
+        best: Check | None = None
         for b in boxes[:MAX_BOXES]:
             box = [float(x) for x in b["box"]]
             mask = decode_mask(await self.perception.segment(frame.jpeg, box), (frame.width, frame.height))
@@ -118,9 +124,14 @@ class Reacquirer:
             if point is None:
                 continue
             distance = float(np.linalg.norm(point - target.xyz))
-            nearest = distance if nearest is None else min(nearest, distance)
-            if distance <= self.found_m:
-                return Check("found", view, box, mask, point, float(b["score"]), extra={"distance_m": distance})
+            if nearest is None or distance < nearest:
+                nearest = distance
+                if distance <= self.found_m:  # the closest in 3D wins, not the first close enough
+                    best = Check("found", view, box, mask, point, float(b["score"]), extra={"distance_m": distance})
+            if distance <= self.found_m / 4:
+                break  # right on the spot: no need to look at the rest
+        if best is not None:
+            return best
         # Nothing of that kind at the spot. Only a frame that really sees the spot (depth agrees) can say so.
         kind: CheckKind = "missing" if view.visible else "unknown"
         return Check(kind, view, extra={"boxes": len(boxes), "nearest_m": nearest})
@@ -129,19 +140,28 @@ class Reacquirer:
 class Tracker:
     """Keeps the found object's mask frame after frame by moving its box with the projected 3D point."""
 
-    def __init__(self, perception: Perception, keep_m: float = 0.75) -> None:
+    def __init__(self, perception: Perception, keep_m: float = 0.35, det_min: float = 0.35) -> None:
         self.perception = perception
         self.keep_m = keep_m
+        self.detect = Reacquirer(perception, found_m=keep_m, det_min=det_min, margin=TRACK_MARGIN)
         self.box: list[float] | None = None
         self.view: View | None = None
+        self.anchor: np.ndarray | None = None
 
     def start(self, check: Check) -> None:
         self.box, self.view = check.box, check.view
+        self.anchor = check.position  # follow where the object was just seen, not the memory's estimate
 
     async def step(self, frame: LiveFrame, target: Target) -> Check:
-        view = view_of(target.xyz, frame.pose, frame.K, frame.width, frame.height, frame.depth)
+        if self.anchor is not None:
+            target = Target(target.phrase, self.anchor, target.world, target.keyframe_id, target.seen)
+        view = view_of(target.xyz, frame.pose, frame.K, frame.width, frame.height, frame.depth, margin=TRACK_MARGIN)
         if self.box is None or self.view is None or not view.in_view:
             return Check("lost", view)
+        again = await self.detect.check(frame, target)
+        if again.kind == "found" and again.box is not None and again.position is not None:
+            self._keep(again.box, view, again.position)
+            return Check("tracked", view, again.box, again.mask, again.position, again.score)
         box = self._moved_box(view, frame.width, frame.height)
         if box is None:
             return Check("lost", view)
@@ -151,8 +171,12 @@ class Tracker:
             return Check("lost", view, box)
         ys, xs = np.nonzero(mask)
         tight = [float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())]
-        self.box, self.view = tight, view
+        self._keep(tight, view, point)
         return Check("tracked", view, tight, mask, point)
+
+    def _keep(self, box: list[float], view: View, point: np.ndarray) -> None:
+        self.box, self.view = box, view
+        self.anchor = 0.7 * self.anchor + 0.3 * point if self.anchor is not None else point  # smoothed
 
     def _moved_box(self, view: View, width: int, height: int) -> list[float] | None:
         assert self.box is not None and self.view is not None

@@ -56,8 +56,12 @@ class WorkerPerception:
     async def detect(self, jpegs: list[bytes], phrase: str) -> list[list[dict[str, Any]]]:
         return list(await self.backend.request("detect", (jpegs, phrase)))
 
-    async def segment(self, jpeg: bytes, box: list[float]) -> bytes:
-        """SAM 2 mask PNG; the last `MASK_CACHE` are kept, so the locator's 3D step and the picture share one."""
+    async def segment(self, jpeg: bytes, box: list[float], points: list[list[float]] | None = None) -> bytes:
+        """SAM 2 mask PNG; the last `MASK_CACHE` are kept, so the locator's 3D step and the picture share one.
+
+        `points`: optional positive clicks [[x, y], ...] inside the box (evaluation ground truth)."""
+        if points:
+            return bytes(await self.backend.request("segment", (jpeg, box, points)))
         key = (hashlib.blake2b(jpeg, digest_size=16).digest(), tuple(round(v, 1) for v in box))
         if (png := self._masks.get(key)) is not None:
             self._masks.move_to_end(key)

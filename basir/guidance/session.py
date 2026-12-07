@@ -27,6 +27,7 @@ NEAR_M = 0.6
 GUIDE_MIN_S = 0.25  # at most 4 guide events a second
 GUIDE_BEARING_DEG = 10.0  # ... and only when the bearing or the distance moved this much
 GUIDE_DISTANCE_M = 0.3
+CONFIRM_M = 0.25  # two found checks this close together confirm "Found it"
 
 LINES = {
     "found": {"en": "Found it.", "ar": "وجدته."},
@@ -85,6 +86,7 @@ class GuidanceSession:
         track_s: float = 10.0,
         timeout_s: float = 120.0,
         now: float | None = None,
+        confirm_checks: int = 2,
     ) -> None:
         if not targets:
             raise ValueError("guidance needs at least one target")
@@ -103,6 +105,10 @@ class GuidanceSession:
         self._missing = self._lost = 0
         self._last_check = -1e9
         self._found_since = 0.0
+        self.confirm_checks = confirm_checks
+        self._pending: Check | None = None
+        self._streak = 0
+        self.last_check: Check | None = None  # the newest perception check (the evaluation reads its mask)
         self._last_guide: tuple[float, float, float] | None = None  # (time, bearing, distance)
         self._last_spoken = -1e9
         self._bucket: str | None = None
@@ -114,6 +120,10 @@ class GuidanceSession:
     @property
     def done(self) -> bool:
         return self.state == "done"
+
+    def check_now(self) -> None:
+        """Run a perception check on the next step, whatever the schedule (evaluation frames)."""
+        self._last_check = -1e18
 
     def stop(self, why: str) -> dict[str, Any]:
         self.state, self.why = "done", why
@@ -171,6 +181,7 @@ class GuidanceSession:
         else:
             check = await self.reacquirer.check(frame, self.target)
         check.seconds = time.perf_counter() - started
+        self.last_check = check
         if check.kind != "unknown":
             self.stats.checks.append((check.kind, check.seconds))
         if self.state == "tracking":
@@ -178,10 +189,16 @@ class GuidanceSession:
         return self._reacquired(check, frame, now)
 
     def _reacquired(self, check: Check, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
+        if check.kind == "found" and not self._confirmed(check):
+            self.check_now()  # one sighting is not enough: check again on the very next frame
+            return []
         if check.kind == "found":
-            self.state, self._missing, self._lost = "tracking", 0, 0
+            self.state, self._missing, self._lost, self._pending = "tracking", 0, 0, None
             self.tracker.start(check)
             self.stats.founds.append(check)
+            if check.position is not None:  # the live 3D point is better than the memory's estimate: guide to it
+                t = self.target
+                self.targets[self.index] = Target(t.phrase, np.asarray(check.position), t.world, t.keyframe_id, t.seen)
             if self.stats.found_at is None:
                 self.stats.found_at = now
             self._found_since = now
@@ -189,10 +206,26 @@ class GuidanceSession:
             return [self._said(self._mask_event("guide_found", check, frame), key, now, force=True)]
         if check.kind != "missing":
             return []
+        self._pending = None
         self._missing += 1
         if self._missing < self.missing_checks:
             return []
         return self._next_target(now)
+
+    def _confirmed(self, check: Check) -> bool:
+        """`confirm_checks` found checks in a row, each within `CONFIRM_M` of the previous one."""
+        if self.confirm_checks <= 1:
+            return True
+        pending = self._pending
+        agrees = (
+            pending is not None
+            and pending.position is not None
+            and check.position is not None
+            and float(np.linalg.norm(pending.position - check.position)) <= CONFIRM_M
+        )
+        self._streak = self._streak + 1 if agrees else 1
+        self._pending = check
+        return self._streak >= self.confirm_checks
 
     def _tracked(self, check: Check, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []

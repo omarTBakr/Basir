@@ -15,7 +15,7 @@ import numpy as np
 
 from basir.core.geometry import invert_transform, project, transform_points
 
-MARGIN = 0.05  # share of the image size kept clear at each edge
+MARGIN = 0.02  # share of the image size kept clear at each edge
 OCCLUSION_M = 0.3  # measured depth this much nearer than the point = something in front of it
 
 
@@ -46,6 +46,8 @@ def depth_at(depth_m: np.ndarray, u: float, v: float, size: tuple[int, int], win
     """Median valid depth around colour pixel (u, v); `size` is the colour image's (width, height)."""
     dh, dw = depth_m.shape
     du, dv = round(u * dw / size[0]), round(v * dh / size[1])
+    if not (0 <= du < dw and 0 <= dv < dh):
+        return None  # outside the image: no reading (and no negative slicing)
     patch = depth_m[max(0, dv - window) : dv + window + 1, max(0, du - window) : du + window + 1]
     valid = patch[np.isfinite(patch) & (patch > 0)]
     return float(np.median(valid)) if valid.size else None

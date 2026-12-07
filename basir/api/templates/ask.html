@@ -39,6 +39,7 @@
   const log = $("log");
   let answer = null; // the answer bubble being written
   let partial = null; // the live transcript bubble
+  let guideNote = null; // the live directions note while guiding (Phase 4)
 
   function bubble(cls, text) {
     $("empty")?.remove();
@@ -63,7 +64,7 @@
         case "speech_start": partial = partial || bubble("you", "…"); break;
         case "partial": partial = partial || bubble("you", ""); partial.textContent = e.text; break;
         case "discarded": partial?.remove(); partial = null; break;
-        case "user": if (partial) { partial.textContent = e.text; partial = null; } else bubble("you", e.text); answer = null; busy(true); status("Thinking…"); break;
+        case "user": guideNote = null; if (partial) { partial.textContent = e.text; partial = null; } else bubble("you", e.text); answer = null; busy(true); status("Thinking…"); break;
         case "searching": if (e.phrase) bubble("note muted", `Looking for “${e.phrase}”…`); break;
         case "tool": bubble("note muted", e.status === "no_memory" ? `Looked for “${e.phrase}”: nothing remembered yet` : `Looked for “${e.phrase}”: ${e.status.replace("_", " ")}`); break;
         case "sighting": {
@@ -79,6 +80,11 @@
         case "interrupted": busy(false); status("Stopped."); break;
         case "speech_error": case "error": bubble("note muted", e.detail); busy(false); status("Ready."); break;
         case "closed": status("Disconnected. Reload the page to reconnect."); break;
+        // Phase 4 guidance: spoken lines become notes; the live directions update one note in place.
+        case "guide": guideNote = guideNote || bubble("note muted", ""); guideNote.textContent = `Guiding to “${e.phrase}”: ${e.text}`; break;
+        case "guide_say": case "guide_found": case "guide_lost": case "guide_moved": case "guide_next":
+          if (e.say) bubble("note", e.say); break;
+        case "guide_done": if (e.say) bubble("note", e.say); bubble("note muted", `Guidance ended (${e.why}).`); guideNote = null; break;
       }
     },
   });

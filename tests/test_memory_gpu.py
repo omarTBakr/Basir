@@ -80,3 +80,39 @@ def test_warm_loads_the_question_time_models(model) -> None:  # type: ignore[no-
     model.warm()
     assert model._dino is not None and model._sam is not None
     assert model.memory["dino_gb"] > 0 and model.memory["sam_gb"] > 0
+
+
+def test_guidance_reacquires_the_laptop_on_a_live_desk_frame_and_tracks_it(model) -> None:  # type: ignore[no-untyped-def]
+    """Phase 4: the real detector + SAM 2 + depth find the laptop at its labelled 3D point, not elsewhere."""
+    import asyncio
+
+    from basir.guidance.reacquire import Reacquirer, Target, Tracker
+    from basir.guidance.replay import InProcessPerception, live_from_frame
+    from basir.ingest.sources.tum import TUMDatasetSource
+    from basir.spatial.evaluate import frame_at, point_xyz
+
+    root = ROOM.parent.parent / "rgbd_dataset_freiburg1_desk"
+    if not root.is_dir():
+        pytest.skip("fr1_desk is not downloaded")
+    frames = list(TUMDatasetSource(root, require_pose=False))
+    label = frame_at(frames, 1305031461.591690)
+    xyz = point_xyz(label, (130, 380))
+    assert xyz is not None
+    perception = InProcessPerception(model)
+    i = frames.index(label)
+    live = [live_from_frame(f, "gpu-test", "tum-freiburg1") for f in frames[i : i + 31 : 15]]
+    target = Target("laptop", xyz, "tum-freiburg1")
+
+    async def run() -> tuple[str, str, str]:
+        found = await Reacquirer(perception).check(live[0], target)  # type: ignore[arg-type]
+        tracker = Tracker(perception)
+        tracker.start(found)
+        steps = [await tracker.step(f, target) for f in live[1:]]  # type: ignore[arg-type]
+        elsewhere = Target("laptop", xyz + np.array([1.5, 0.0, 0.0]), "tum-freiburg1")
+        wrong = await Reacquirer(perception).check(live[0], elsewhere)  # type: ignore[arg-type]
+        return found.kind, ",".join(s.kind for s in steps), wrong.kind
+
+    found, tracked, wrong = asyncio.run(run())
+    assert found == "found"
+    assert tracked == "tracked,tracked"
+    assert wrong != "found"  # a spot 1.5 m away is never "found", though a laptop is in the frame

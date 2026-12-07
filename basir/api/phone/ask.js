@@ -108,6 +108,20 @@ function showSighting(e) {
 }
 for (const prefix of ["overlay", "ask"]) $(`${prefix}-sighting`).addEventListener("click", (ev) => ev.currentTarget.classList.toggle("big"));
 
+function guide(e) {
+  window.BasirGuide = { ...(window.BasirGuide || {}), target: e.position, phrase: e.phrase };
+  $("guide-card").hidden = false;
+  $("guide-card").classList.toggle("found", e.state === "tracking");
+  $("guide-arrow").style.transform = `rotate(${e.bearing_deg}deg)`;
+  $("guide-text").textContent = e.state === "tracking" ? `${e.phrase}: found` : e.text;
+}
+function guideMask(e) {
+  window.BasirGuide = { ...(window.BasirGuide || {}), mask: { polygon: e.polygon || [], size: e.size, at: performance.now() } };
+  $("guide-card").hidden = false;
+  $("guide-card").classList.add("found");
+  $("guide-text").textContent = `${e.phrase}: found`;
+}
+function endGuide() { window.BasirGuide = null; $("guide-card").hidden = true; }
 function showHeard(text) { $("ask-heard").textContent = text; $("overlay-heard").textContent = text; }
 
 // The orb's liquid follows your voice while listening and Basir's voice while speaking.
@@ -162,6 +176,12 @@ function onEvent(e) {
     case "interrupted": vibrate(15); settle(); break;
     case "error": case "speech_error": showAnswer(e.detail); vibrate([80, 40, 80]); settle(); break;
     case "closed": onClosed(e.code); break;
+    // Phase 4 guidance: phone.js draws the target (window.BasirGuide); here the card and the spoken lines.
+    case "guide": guide(e); break;
+    case "guide_say": case "guide_moved": case "guide_next": case "guide_lost": if (e.say) showAnswer(e.say); break;
+    case "guide_found": vibrate([40, 40, 120]); guideMask(e); if (e.say) showAnswer(e.say); break;
+    case "guide_track": guideMask(e); break;
+    case "guide_done": if (e.say) showAnswer(e.say); endGuide(); break;
   }
 }
 

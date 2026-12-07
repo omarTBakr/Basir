@@ -125,12 +125,15 @@ class PerceptionModel:
                 out.append([{"box": box, "score": score} for score, box in pairs[:5]])
         return out
 
-    def segment(self, jpeg: bytes, box: list[float]) -> bytes:
-        """The instance mask inside `box` as a PNG (0/255, the image's size)."""
+    def segment(self, jpeg: bytes, box: list[float], points: list[list[float]] | None = None) -> bytes:
+        """The instance mask inside `box` as a PNG (0/255, the image's size); `points` are extra positive clicks."""
         processor, model = self._load_sam()
         image = decode_rgb(jpeg)
+        prompts: dict[str, Any] = {"input_boxes": [[box]]}
+        if points:
+            prompts |= {"input_points": [[[list(p) for p in points]]], "input_labels": [[[1] * len(points)]]}
         with self.torch.inference_mode():
-            inputs = processor(images=image, input_boxes=[[box]], return_tensors="pt").to(self.device)
+            inputs = processor(images=image, return_tensors="pt", **prompts).to(self.device)
             outputs = model(**inputs, multimask_output=False)
             masks = processor.post_process_masks(outputs.pred_masks.cpu(), inputs["original_sizes"].cpu())[0]
         mask = np.asarray(masks).reshape(-1, image.shape[0], image.shape[1])[0] > 0
