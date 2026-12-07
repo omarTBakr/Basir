@@ -35,7 +35,10 @@ FIND_OBJECT = {
                 },
                 "phrase_en": {
                     "type": "string",
-                    "description": "The same object's name in English, in a few words: 'water bottle', 'keys'.",
+                    "description": (
+                        "The same object's name in English, only the thing itself, without colour, size or place:"
+                        " 'water bottle', 'keys'; 'the small red mug next to the lamp' -> 'mug'."
+                    ),
                 },
                 "since_minutes": {
                     "type": "number",
@@ -119,6 +122,36 @@ class Sighting:
 
 # What the model reads of a sighting (ids and boxes are for the page, not for the answer).
 LLM_SIGHTING_FIELDS = ("seen", "seen_seconds_ago", "device", "score", "directions")
+
+
+# Words that describe rather than name, for when the model leaves them in phrase_en ("wooden chair").
+ATTRIBUTE_WORDS = frozenset(
+    {
+        *("white", "black", "red", "blue", "green", "yellow", "orange", "purple", "pink", "brown", "grey", "gray"),
+        *("silver", "golden", "gold", "beige", "light", "dark", "bright", "pale"),
+        *("wooden", "wood", "metal", "metallic", "glass", "plastic", "leather", "paper", "cardboard", "fabric"),
+        *("big", "small", "large", "little", "tiny", "tall", "short", "long", "thick", "thin", "round", "square"),
+        *("old", "new", "open", "closed", "empty", "full"),
+    }
+)
+_RELATION = re.compile(
+    r"^(?P<noun>.+?)\s+(?:next to|near|beside|by|under|on top of|on|behind|in front of)\s+"
+    r"(?:the\s+|a\s+|an\s+)?(?P<near>.+)$"
+)
+
+
+def split_name(name: str) -> tuple[str, list[str], str]:
+    """'small red mug next to the lamp' -> ('mug', ['small', 'red'], 'lamp')."""
+    name = " ".join(name.lower().split())
+    near = ""
+    match = _RELATION.match(name)
+    if match:
+        name, near = match.group("noun"), match.group("near")
+    words = name.split()
+    attributes = []
+    while len(words) > 1 and words[0] in ATTRIBUTE_WORDS:
+        attributes.append(words.pop(0))
+    return " ".join(words), attributes, near
 
 
 @dataclass(frozen=True)
@@ -226,6 +259,15 @@ async def run_tool(
     since = args.get("since_minutes")
     since = float(since) if isinstance(since, int | float) and since > 0 else None
     phrase_en = str(args.get("phrase_en") or "").strip()[:120] or None
+    if phrase_en:  # Gemma often leaves the description in the name: "wooden chair", "book next to the lamp"
+        noun, words, near = split_name(phrase_en)
+        if not (words or near or args.get("attributes") or args.get("near")) and phrase.isascii():
+            _, words, near = split_name(phrase)  # or only in the user's own (English) words: "thick book"
+        if words or near:
+            given = args.get("attributes") or []
+            args = {**args, "attributes": [*(given if isinstance(given, list) else [given]), *words]}
+            args["near"] = args.get("near") or near
+            phrase_en = noun
     describe = Description.from_args(args)
     extra: dict[str, Any] = {"describe": describe} if describe else {}
     result = await locator.find(phrase[:120], since, phrase_en, from_device=from_device, **extra)

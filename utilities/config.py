@@ -140,6 +140,9 @@ class Settings(BaseModel):
     )
     query_rerank_top: int = Field(default=4, ge=2, le=6, description="Crops shown to the picture check")
     query_rerank_side: int = Field(default=160, ge=96, le=448, description="Pixels per crop in the picture check")
+    query_rerank_margin: float = Field(
+        default=0.2, gt=0, description="Run the picture check only when the best two candidates score closer than this"
+    )
     query_rerank_timeout_s: float = Field(
         default=1.5, gt=0, description="Give up on the picture check after this long (keep the scored order)"
     )

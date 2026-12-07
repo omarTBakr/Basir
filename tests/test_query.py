@@ -118,6 +118,7 @@ class Perception:
 
 class Judge:
     top = 4
+    margin = float("inf")
 
     def __init__(self, verdict: Verdict) -> None:
         self.verdict = verdict
@@ -342,3 +343,39 @@ async def test_reranker_timeout_and_errors_never_raise() -> None:
         lambda r: httpx.Response(200, json={"choices": [{"message": {"content": '{"pick": null}'}}]})
     ).choose(crops, "mug")
     assert none.outcome == "none"
+
+
+def test_split_name_moves_description_words_out_of_the_name() -> None:
+    from basir.ask.tools import split_name
+
+    assert split_name("Wooden chair") == ("chair", ["wooden"], "")
+    assert split_name("small red mug next to the lamp") == ("mug", ["small", "red"], "lamp")
+    assert split_name("water bottle") == ("water bottle", [], "")
+    assert split_name("red") == ("red", [], "")  # a lone word stays the name
+
+
+async def test_run_tool_reads_a_description_left_in_the_english_name() -> None:
+    seen: dict[str, Any] = {}
+
+    class Described:
+        async def find(self, phrase: str, since: Any = None, phrase_en: Any = None, **kwargs: Any) -> Any:
+            seen.update(phrase_en=phrase_en, **kwargs)
+            return FindResult(phrase, "not_found", "")
+
+    await run_tool("find_object", {"phrase": "الكرسي الخشب", "phrase_en": "wooden chair"}, Described())  # type: ignore[arg-type]
+    assert (seen["phrase_en"], seen["describe"]) == ("chair", Description(("wooden",)))
+
+
+async def test_run_tool_reads_an_english_description_left_only_in_the_phrase() -> None:
+    seen: dict[str, Any] = {}
+
+    class Described:
+        async def find(self, phrase: str, since: Any = None, phrase_en: Any = None, **kwargs: Any) -> Any:
+            seen.update(phrase_en=phrase_en, **kwargs)
+            return FindResult(phrase, "not_found", "")
+
+    await run_tool("find_object", {"phrase": "thick book", "phrase_en": "book"}, Described())  # type: ignore[arg-type]
+    assert (seen["phrase_en"], seen["describe"]) == ("book", Description(("thick",)))
+    seen.clear()
+    await run_tool("find_object", {"phrase": "الكتاب", "phrase_en": "book"}, Described())  # type: ignore[arg-type]
+    assert "describe" not in seen

@@ -323,7 +323,9 @@ class MemoryLocator:
     ) -> tuple[list[Candidate], str, str]:
         """The picture check over the best distinct candidates: the pick goes first; "no_match" if none fits."""
         pool = distinct(ranked, self.reranker.top)
-        if len(pool) < 2:
+        gap = pool[0].score - pool[1].score if len(pool) > 1 else None
+        timings.extra["gap"] = None if gap is None else round(gap, 3)
+        if gap is None or gap >= self.reranker.margin:  # one object, or the scores are already sure
             timings.extra["rerank"] = "skipped"
             _count_rerank("skipped", None)
             return ranked, "", ""

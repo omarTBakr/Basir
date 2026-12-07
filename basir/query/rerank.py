@@ -11,6 +11,7 @@ import base64
 from dataclasses import dataclass
 import json
 import logging
+import math
 import re
 import time
 from typing import Any
@@ -90,6 +91,7 @@ class Reranker:
         side: int = 160,
         timeout_s: float = 1.5,
         transport: httpx.AsyncBaseTransport | None = None,
+        margin: float = math.inf,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -97,6 +99,7 @@ class Reranker:
         self.side = side
         self.timeout_s = timeout_s
         self._transport = transport
+        self.margin = margin  # check only when the best two distinct candidates score closer than this
 
     def request_body(self, crops: list[np.ndarray], description: str) -> dict:
         ok, image = cv2.imencode(".jpg", montage(crops, self.side), [cv2.IMWRITE_JPEG_QUALITY, 85])
@@ -152,4 +155,5 @@ def reranker_from(settings: Any) -> Reranker | None:
         top=settings.query_rerank_top,
         side=settings.query_rerank_side,
         timeout_s=settings.query_rerank_timeout_s,
+        margin=settings.query_rerank_margin,
     )

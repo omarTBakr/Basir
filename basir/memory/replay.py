@@ -36,6 +36,7 @@ class Fed:
     blurred: int
     world: str
     last_pose: CurrentPose | None  # where the "user" stood at the end, for directions
+    wall_offset: float = 0.0  # a keyframe's t_wall minus its frame's timestamp (evaluations map back with it)
 
 
 class FixedPose:
@@ -110,6 +111,7 @@ async def feed(memory: KeyframeMemory, root: Path, device: str, ago_s: float = 0
         phone.gate.blurred - blurred0,
         world,
         frame_pose(root, last, device, session) if last.pose is not None else None,
+        wall_end - t_end,
     )
 
 
