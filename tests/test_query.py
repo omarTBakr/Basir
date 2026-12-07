@@ -379,3 +379,11 @@ async def test_run_tool_reads_an_english_description_left_only_in_the_phrase() -
     seen.clear()
     await run_tool("find_object", {"phrase": "الكتاب", "phrase_en": "book"}, Described())  # type: ignore[arg-type]
     assert "describe" not in seen
+
+
+async def test_warm_uses_a_long_timeout_once_and_keeps_the_short_one() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"pick": 1}'}}]})
+
+    reranker = _reranker(handler, timeout_s=0.5)
+    assert (await reranker.warm()).outcome == "pick" and reranker.timeout_s == 0.5

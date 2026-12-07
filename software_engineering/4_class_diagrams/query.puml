@@ -1,0 +1,90 @@
+@startuml
+!include ../_style.iuml
+title Smart querying — classes (as built: Phase 5)
+
+package basir.ask.tools {
+  class Description <<frozen dataclass>> {
+    +attributes: tuple[str, ...]
+    +near: str
+    +place: str
+    +text(noun): str
+    +{static} from_args(args): Description
+  }
+  class FindResult <<frozen dataclass>> {
+    +phrase, status, message
+    +sightings: list[Sighting]
+    +phrase_en: str
+    +described: str
+    +checked: str  // match | no_match | ""
+    +why: str
+    +to_json(): str
+  }
+  class "run_tool()" as run_tool <<function>>
+  class "split_name()" as split_name <<function>> {
+    'wooden chair next to the lamp' ->
+    ('chair', ['wooden'], 'lamp')
+  }
+}
+
+package basir.memory {
+  class MemoryLocator {
+    +reranker: Reranker | None
+    +find(phrase, since_minutes, phrase_en, from_device, describe): FindResult
+    -_describe(ranked, describe, noun, timings): list[Candidate]
+    -_check(ranked, described, timings): (ranked, checked, why)
+    -_place(candidates, timings)
+    -_boxes(keyframes, phrase, timings)
+  }
+  class Candidate {
+    +keyframe, box, det_score, score
+    +position, world
+    +parts: dict[str, float]
+  }
+  class "describe" as describe <<module>> {
+    W_ATTRIBUTE 0.5, W_NEAR 0.3, W_PLACE 0.2
+    +distinct_boxes(boxes, det_min)
+    +crop(image, box, margin)
+    +attribute_scores(crops, described, plain)
+    +near_score(box, others)
+    +spread(values, min_range)
+  }
+  class "distinct()" as distinct <<function>>
+  class MemoryStore {
+    +nearest(text_embedding, k, since)
+    +similarities(keyframe_ids, text_embedding)
+  }
+}
+
+package basir.query.rerank {
+  class Reranker {
+    +top: int = 4
+    +side: int = 160
+    +margin: float = 0.2
+    +timeout_s: float = 1.5
+    +choose(crops, description): Verdict
+    +warm(): Verdict
+  }
+  class Verdict <<dataclass>> {
+    +outcome: pick | none | timeout | error
+    +pick: int | None
+    +why: str
+    +seconds: float
+  }
+  class "montage()" as montage <<function>>
+  class "parse_pick()" as parse_pick <<function>>
+}
+
+run_tool ..> split_name
+run_tool ..> Description : builds
+run_tool --> MemoryLocator : find(…, describe)
+MemoryLocator ..> describe
+MemoryLocator ..> distinct
+MemoryLocator --> MemoryStore
+MemoryLocator --> Reranker : close calls only
+MemoryLocator ..> FindResult : returns
+MemoryLocator "1" o-- "*" Candidate
+Reranker ..> montage
+Reranker ..> parse_pick
+Reranker ..> Verdict
+note right of Reranker : the local Gemma 4 E4B on llama.cpp,\nvision projector on the CPU (no extra VRAM)
+@enduml

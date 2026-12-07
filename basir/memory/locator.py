@@ -256,7 +256,7 @@ class MemoryLocator:
         sightings = [self._sighting(c, now, current) for c in choose(ranked)]
         _observe(timings)
         logger.info(
-            "find %r: retrieve %.2f s, detect %.2f s (%d frames in %d stages, %d cached), place %.2f s (%d placed)",
+            "find %r: retrieve %.2f s, detect %.2f s (%d frames in %d stages, %d cached), place %.2f s (%d placed)%s",
             english,
             timings.retrieve_s,
             timings.detect_s,
@@ -265,6 +265,10 @@ class MemoryLocator:
             timings.cached,
             timings.place_s,
             timings.placed,
+            f", describe {timings.describe_s:.2f} s, check {timings.extra.get('rerank', '-')} "
+            f"{timings.rerank_s:.2f} s (gap {timings.extra.get('gap')})"
+            if describe
+            else "",
         )
         message = f"Seen {sightings[0].seen} on {sightings[0].device}."
         if checked == "no_match":

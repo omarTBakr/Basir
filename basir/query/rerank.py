@@ -122,6 +122,16 @@ class Reranker:
             "chat_template_kwargs": {"enable_thinking": False},
         }
 
+    async def warm(self, timeout_s: float = 60.0) -> Verdict:
+        """One tiny check at start-up, so the first real one does not pay the projector's first run."""
+        cold, self.timeout_s = self.timeout_s, timeout_s
+        try:
+            verdict = await self.choose([np.zeros((32, 32, 3), np.uint8)] * 2, "black square")
+        finally:
+            self.timeout_s = cold
+        logger.info("picture check warm in %.2f s (%s)", verdict.seconds, verdict.outcome)
+        return verdict
+
     async def choose(self, crops: list[np.ndarray], description: str) -> Verdict:
         """Which crop is the described object; never raises (a failure keeps the hybrid ranking)."""
         start = time.perf_counter()

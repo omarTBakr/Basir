@@ -80,6 +80,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             memory=memory,
         )
         if memory is not None:
+            reranker = reranker_from(settings)
             app.state.ask.locator = MemoryLocator(
                 memory.store,
                 memory.perception,
@@ -88,8 +89,10 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 poses=app.state.ingest,
                 first_k=settings.locate_first_k,
                 confident=settings.locate_confident,
-                reranker=reranker_from(settings),
+                reranker=reranker,
             )
+            if reranker is not None:  # in the background: a missing llm container only means a cold first check
+                app.state.rerank_warm = asyncio.create_task(reranker.warm())
         else:
             app.state.ask.locator = NoMemoryYet(why)
         app.state.ask.on_sighting = functools.partial(_mark_sighting, app.state.ingest)

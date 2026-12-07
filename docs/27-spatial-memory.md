@@ -23,7 +23,8 @@ At question time, after ranking ([26](26-memory.md)), for up to 5 of the best ke
 3. **Places.** `choose()` keeps the best sighting plus others more than **0.5 m** from it. Sightings in another world
    always count as another place. Without positions, Phase 1's rule applies (at least 2 minutes apart).
 
-Phase 4 ([29](29-guidance.md)) turns these one-off directions into live guidance to the object.
+Phase 4 ([29](29-guidance.md)) turns these one-off directions into live guidance to the object; Phase 5
+([30](30-smart-querying.md)) picks which one when several alike were seen.
 
 ## Worlds and the up axis
 

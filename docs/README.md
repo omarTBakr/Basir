@@ -23,6 +23,7 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 | [27 Spatial memory (Phase 3, on TUM)](27-spatial-memory.md) | 3D position from the SAM 2 mask + depth + pose, places 0.5 m apart, worlds and the up axis, directions from where you stand, the 3D map marker, the TUM evaluation (median 11 cm, bearings 100 % within 30°) |
 | [28 Latency](28-latency.md) | Where a question's time goes; models warm at start, "Let me look" at ~1 s, one mask, two-stage detection (1.57 → 0.63 s), required tool call for where-questions; what was tried and dropped (batching, smaller input, torch.compile, TensorRT) |
 | [29 Guidance (Phase 4, on TUM)](29-guidance.md) | After a found answer: live directions, "Found it" with the mask (Grounding DINO + SAM 2 + depth, 3D check), tracking, "it may have moved"; the budget (SAM 2 video does not fit) and the evaluation (IoU 0.86, found ≤ 3 s 80 %, moved 100 %) |
+| [30 Smart querying (Phase 5)](30-smart-querying.md) | "The white book", "the chair with the teddy bear": attributes, near and place in the tool call, every box a candidate, SigLIP 2 attribute / near / place scores, the local Gemma picture check on close calls; TUM smoke set 93 % (baseline 57 %); the realme recording guide for the gate |
 | [24 Ask: voice and text, Arabic and English](24-ask-voice.md) | Speech to text (Whisper), Gemma 4 on llama.cpp with the `find_object` tool, text to speech, barge-in, the phone's hold-to-ask button, GPU memory |
 
 ## Planned, not built

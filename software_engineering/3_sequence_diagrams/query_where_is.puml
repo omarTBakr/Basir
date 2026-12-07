@@ -1,13 +1,15 @@
 @startuml
 !include ../_style.iuml
-title Query — "where is the teddy bear?" (as built: Phase 1 memory + Phase 3 position and directions)
+title Query — "where is the teddy bear?" (as built: Phase 1 memory, Phase 3 position and directions, Phase 5 descriptions)
 autonumber "<b>0"
 
 actor User as user
 participant "Phone page /\nConsole Ask tab" as ui
 participant "AskSession\n(basir/ask/session.py)" as ask
 participant "Gemma 4\n(llama.cpp)" as llm
+participant "run_tool\n(basir/ask/tools.py)" as tool
 participant "MemoryLocator\n(basir/memory/locator.py)" as loc
+participant "Reranker\n(basir/query/rerank.py)" as rr
 participant "WorkerPerception →\nGPU worker" as gpu
 database "MemoryStore\n(Postgres + pgvector)" as store
 participant "IngestState\n(current poses)" as poses
@@ -18,13 +20,18 @@ user -> ui : "Where is the chair?" (voice or text)
 ui -> ask : transcript / text
 ask --> ui : asks_where(): spoken "Let me look." / «لحظة، أبحث.»\n(heard ~1 s after the question ends)
 ask -> llm : question + find_object tool\n(tool_choice "required" for a where-question)
-llm --> ask : find_object(phrase, phrase_en = "chair")
+llm --> ask : find_object(phrase, phrase_en = "chair"\n[, attributes, near, place])
 ask --> ui : {"type": "searching", phrase} → "Looking for chair…"
-ask -> loc : find(phrase, since_minutes, phrase_en, from_device)
+ask -> tool : run_tool(arguments)
+tool -> tool : split_name(): "wooden chair" → noun "chair",\nattributes ["wooden"] (also from an English phrase)
+tool -> loc : find(phrase, since_minutes, phrase_en, from_device[, describe])
 loc -> gpu : embed_text([phrase]) (SigLIP 2, multilingual)
 gpu --> loc : text vector
 loc -> store : nearest(vector, k = 20, since)\n(HNSW cosine)
 store --> loc : keyframes + similarity
+opt described (Phase 5)
+  loc -> store : nearest(vector of "wooden chair", k) → up to k/2 more keyframes
+end
 loc -> store : cached_boxes(ids, phrase_en, grounding-dino-tiny)
 store --> loc : hits; the rest are misses
 opt keyframes without a cached result (two stages)
@@ -36,13 +43,28 @@ opt keyframes without a cached result (two stages)
   end
   loc -> store : cache_boxes (a miss is cached as [])
 end
-loc -> loc : rank(): frames with det ≥ 0.35;\nscore = 0.4·sim + 0.4·det + 0.2·recency
+loc -> loc : rank(): frames with det ≥ 0.35 (described: every distinct box, ≤ 4 a frame);\nscore = 0.4·sim + 0.4·det + 0.2·recency
+opt described (Phase 5, basir/memory/describe.py), best 12 candidates
+  loc -> gpu : embed_images(crops) + embed_text("a photo of a wooden chair", "a photo of a chair")
+  loc -> loc : + 0.5·attribute (described minus plain, spread 0–1)
+  loc -> gpu : detect(keyframes, near) (cached like the noun)
+  loc -> loc : + 0.3·near (exp(−distance / 1.5 diagonals))
+  loc -> store : similarities(ids, "a photo of a kitchen")
+  loc -> loc : + 0.2·place
+end
 loop top 5 ranked frames with depth and pose
   opt the best one only
     loc -> gpu : segment(keyframe, box) (SAM 2.1 tiny, ~0.1 s; LRU of 64 masks)
   end
   loc -> store : depth(keyframe), session_frame(session)
   loc -> loc : mask_position(): erode 3 px, back-project, median world point\n(the others: central half of the box)
+end
+opt attributes or near, and the best two distinct candidates within 0.2
+  loc -> rr : choose(4 best distinct crops, "wooden chair")
+  rr -> llm : one numbered montage (vision projector on the CPU),\nthinking off, 1.5 s timeout
+  llm --> rr : {"pick": n | null, "why": "…"}
+  rr --> loc : Verdict(pick / none / timeout)
+  loc -> loc : pick first (its SAM 2 mask and position);\nnone → checked = no_match
 end
 loc -> loc : choose(): best + others > 0.5 m away in the same world\n(no positions: pick(), ≥ 2 min apart)
 loc -> poses : current_pose(from_device) (≤ 30 s old)
@@ -52,8 +74,8 @@ alt nothing passes 0.35
   ask -> llm : tool result
   llm --> ask : "I have not seen it."
 else found
-  loc --> ask : FindResult(found, sightings)
-  ask -> llm : tool result (how long ago, device, scores; no ids or boxes)
+  loc --> ask : FindResult(found, sightings[, described, checked, why])
+  ask -> llm : tool result (how long ago, device, scores, check; no ids or boxes)
   ask -> links : url(best sighting, phrase)
   links -> links : sign (HMAC, 24 h);\nprefetch(): start render_sighting
   links -> gpu : segment(keyframe, box) (SAM 2.1 tiny)

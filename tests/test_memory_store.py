@@ -66,6 +66,15 @@ async def test_nearest_finds_the_most_similar_keyframes(store: MemoryStore) -> N
     assert all(kf.t_wall >= now - 60 for kf in await store.nearest(_unit(0, 1), 5, since=now - 60))
 
 
+async def test_similarities_of_listed_keyframes_to_a_text(store: MemoryStore) -> None:
+    now = time.time()
+    a = await store.insert(_frame("s1", now - 100, _unit(1, 0)))
+    b = await store.insert(_frame("s1", now - 50, _unit(0, 1)))
+    sims = await store.similarities([a.id, b.id], _unit(1, 0))
+    assert sims[a.id] == pytest.approx(1.0, abs=1e-4) and sims[b.id] == pytest.approx(0.0, abs=1e-4)
+    assert await store.similarities([], _unit(1, 0)) == {}
+
+
 async def test_detections_are_cached_and_go_with_their_session(store: MemoryStore) -> None:
     kf = await store.insert(_frame("s1", time.time(), _unit(1)))
     await store.cache_boxes(kf.id, "keys", "dino", [{"box": [1, 2, 3, 4], "score": 0.5}])
