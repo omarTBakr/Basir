@@ -73,6 +73,9 @@ async def test_a_turn_records_everything_the_monitor_shows() -> None:
                 "message": turn["tools"][0]["result"]["message"],
                 "sightings": [],
                 "phrase_en": "",
+                "described": "",
+                "checked": "",
+                "why": "",
             },
         }
     ]

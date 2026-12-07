@@ -41,6 +41,28 @@ FIND_OBJECT = {
                     "type": "number",
                     "description": "Only sightings from the last N minutes, when the user gave a time.",
                 },
+                "attributes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "In English, what tells this one apart, only when the user said it: colour, size, material,"
+                        " pattern. 'the small red mug' -> ['small', 'red']; 'الشاحن الأسود' -> ['black']."
+                    ),
+                },
+                "near": {
+                    "type": "string",
+                    "description": (
+                        "In English, the object it is next to or on, only when the user said one:"
+                        " 'the book next to the lamp' -> 'lamp'; 'المفاتيح جنب اللابتوب' -> 'laptop'."
+                    ),
+                },
+                "place": {
+                    "type": "string",
+                    "description": (
+                        "In English, the room or surface, only when the user said one: 'in the kitchen' -> 'kitchen';"
+                        " 'على السرير' -> 'bed'."
+                    ),
+                },
             },
             "required": ["phrase", "phrase_en"],
         },
@@ -100,6 +122,37 @@ LLM_SIGHTING_FIELDS = ("seen", "seen_seconds_ago", "device", "score", "direction
 
 
 @dataclass(frozen=True)
+class Description:
+    """Phase 5: what tells the asked-for object apart from others of its kind (all English, from the tool call)."""
+
+    attributes: tuple[str, ...] = ()
+    near: str = ""
+    place: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.attributes or self.near or self.place)
+
+    def text(self, noun: str) -> str:
+        """'small red mug next to the laptop' (place is left out: it describes the room, not the object)."""
+        words = " ".join([*self.attributes, noun])
+        return f"{words} next to the {self.near}" if self.near else words
+
+    @staticmethod
+    def from_args(args: dict[str, Any]) -> Description:
+        raw = args.get("attributes") or []
+        if isinstance(raw, str):
+            raw = [w for w in re.split(r"[,\s]+", raw) if w]
+        attributes = tuple(
+            dict.fromkeys(str(a).strip().lower()[:30] for a in raw if isinstance(a, str | int) and str(a).strip())
+        )[:4]
+        return Description(
+            attributes=attributes,
+            near=str(args.get("near") or "").strip().lower()[:60],
+            place=str(args.get("place") or "").strip().lower()[:60],
+        )
+
+
+@dataclass(frozen=True)
 class FindResult:
     """What `find_object` hands back to the LLM, as JSON."""
 
@@ -108,11 +161,17 @@ class FindResult:
     message: str
     sightings: list[Sighting] = field(default_factory=list)
     phrase_en: str = ""  # what the detector looked for (guidance looks for the same)
+    described: str = ""  # Phase 5: "red mug next to the laptop", when the question described it
+    checked: str = ""  # Phase 5 picture check: "match", "no_match" or "" (not run)
+    why: str = ""  # the picture check's reason, a few English words
 
     def to_json(self) -> str:
         """For the model: the sightings without keyframe ids and boxes."""
         data = asdict(self)
         data.pop("phrase_en")
+        for key in ("described", "checked", "why"):
+            if not data[key]:
+                data.pop(key)
         data["sightings"] = [{k: s[k] for k in LLM_SIGHTING_FIELDS if s.get(k) is not None} for s in data["sightings"]]
         return json.dumps(data, ensure_ascii=False)
 
@@ -128,6 +187,9 @@ class Locator(Protocol):
         from_device: str | None = None,
     ) -> FindResult: ...
 
+    # A locator that understands descriptions (Phase 5) also takes `describe: Description` as a keyword; it is
+    # passed only when the question described the object, so simpler locators need not accept it.
+
 
 class NoMemoryYet:
     """The locator until Phase 1: there are no keyframes in memory yet."""
@@ -141,6 +203,7 @@ class NoMemoryYet:
         since_minutes: float | None = None,
         phrase_en: str | None = None,
         from_device: str | None = None,
+        describe: Description | None = None,
     ) -> FindResult:
         return FindResult(
             phrase=phrase, status="no_memory", message=f"Nothing can be remembered right now: {self.reason}."
@@ -163,6 +226,8 @@ async def run_tool(
     since = args.get("since_minutes")
     since = float(since) if isinstance(since, int | float) and since > 0 else None
     phrase_en = str(args.get("phrase_en") or "").strip()[:120] or None
-    result = await locator.find(phrase[:120], since, phrase_en, from_device=from_device)
-    logger.info("find_object(%r, en=%r, since=%s) -> %s", phrase, phrase_en, since, result.status)
+    describe = Description.from_args(args)
+    extra: dict[str, Any] = {"describe": describe} if describe else {}
+    result = await locator.find(phrase[:120], since, phrase_en, from_device=from_device, **extra)
+    logger.info("find_object(%r, en=%r, since=%s, %s) -> %s", phrase, phrase_en, since, describe, result.status)
     return result

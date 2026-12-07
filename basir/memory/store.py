@@ -216,6 +216,19 @@ class MemoryStore:
             rows = await (await conn.execute(query, params)).fetchall()
         return [_keyframe(r[:9], similarity=float(r[9]), intrinsics=r[10]) for r in rows]
 
+    async def similarities(self, keyframe_ids: list[str], text_embedding: np.ndarray) -> dict[str, float]:
+        """Cosine of each listed keyframe to a text embedding (Phase 5 place prior)."""
+        if not keyframe_ids:
+            return {}
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT id, 1 - (embedding <=> %s) FROM keyframes WHERE id = ANY(%s::uuid[])",
+                    (np.asarray(text_embedding, dtype=np.float32), keyframe_ids),
+                )
+            ).fetchall()
+        return {str(r[0]): float(r[1]) for r in rows}
+
     async def cached_boxes(self, keyframe_ids: list[str], phrase: str, model: str) -> dict[str, list[dict[str, Any]]]:
         if not keyframe_ids:
             return {}

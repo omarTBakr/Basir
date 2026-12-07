@@ -135,6 +135,14 @@ class Settings(BaseModel):
     )
     guidance_speak_every_s: float = Field(default=4.0, ge=0, description="At most one spoken direction this often")
     guidance_track_s: float = Field(default=10.0, gt=0, description="Keep the mask on the object this long, then stop")
+    query_rerank: bool = Field(
+        default=True, description="Phase 5 picture check: the local Gemma picks the described one among the top crops"
+    )
+    query_rerank_top: int = Field(default=4, ge=2, le=6, description="Crops shown to the picture check")
+    query_rerank_side: int = Field(default=160, ge=96, le=448, description="Pixels per crop in the picture check")
+    query_rerank_timeout_s: float = Field(
+        default=1.5, gt=0, description="Give up on the picture check after this long (keep the scored order)"
+    )
 
     def __init__(self, _env_file: Path | str | None = None, **values: Any):
         """Load settings. An explicit `_env_file` is used on its own: if it does not

@@ -32,6 +32,9 @@ services:
       - ggml-org/gemma-4-E4B-it-GGUF
       - --hf-file
       - gemma-4-E4B-it-Q4_0.gguf
+      - --mmproj-url # image input for the Phase 5 picture check (docs/30)
+      - https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/mmproj-gemma-4-E4B-it-Q8_0.gguf
+      - ${LLM_MMPROJ_OFFLOAD:---no-mmproj-offload} # projector on the CPU: no room for its 0.56 GB on the GPU
       - --alias
       - gemma-4-e4b
       - --jinja # the model's chat template: tool calls and the system role

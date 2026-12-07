@@ -41,6 +41,15 @@ LOCATE_SECONDS = Histogram(
     "basir_locate_seconds", "Time per step of finding an object in memory", ["step"], buckets=_LATENCY_BUCKETS
 )
 
+QUERY_RERANK_SECONDS = Histogram(
+    "basir_query_rerank_seconds",
+    "Time of the Phase 5 picture check (local Gemma over the top crops)",
+    buckets=_LATENCY_BUCKETS,
+)
+QUERY_RERANK_TOTAL = Counter(
+    "basir_query_rerank", "Phase 5 picture checks by outcome (pick, none, timeout, error, skipped)", ["outcome"]
+)
+
 GUIDANCE_CHECK_SECONDS = Histogram(
     "basir_guidance_check_seconds", "One guidance perception check", ["kind"], buckets=_LATENCY_BUCKETS
 )

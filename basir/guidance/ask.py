@@ -22,6 +22,8 @@ class AskGuide:
         self.poses = poses
 
     def found(self, result: FindResult, session: Any) -> None:
+        if result.checked == "no_match":
+            return  # none of the ones seen looks like the described one: do not lead the user to the wrong one
         pose = self.poses.current_pose(session.device)
         if pose is None:
             return  # no posed phone right now: the one-off answer is all there is

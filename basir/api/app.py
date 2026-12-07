@@ -45,6 +45,7 @@ from basir.guidance.manager import GuidanceManager, GuidanceOptions
 from basir.memory.locator import MemoryLocator
 from basir.memory.service import open_memory, perception_options
 from basir.pipelines.airflow_client import credentials
+from basir.query.rerank import reranker_from
 from utilities.config import Settings, get_settings
 
 
@@ -87,6 +88,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 poses=app.state.ingest,
                 first_k=settings.locate_first_k,
                 confident=settings.locate_confident,
+                reranker=reranker_from(settings),
             )
         else:
             app.state.ask.locator = NoMemoryYet(why)

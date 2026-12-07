@@ -10,6 +10,11 @@
       → directions from the asking phone's current pose, when it is in the same world as the sighting
 
 Nothing passing `det_min` → "not_found": never the best wrong frame.
+
+Phase 5 (docs/30), only when the question describes the object ("the red mug next to the laptop"):
+every distinct box of a keyframe is a candidate (two mugs in one frame both compete); the keyframe search also
+uses the described text; attribute, near and place scores (`basir.memory.describe`) are added; then the local
+Gemma looks at the top distinct crops and picks the described one, or says none matches (`basir.query.rerank`).
 """
 
 from __future__ import annotations
@@ -23,7 +28,8 @@ from typing import Any, Protocol
 import cv2
 import numpy as np
 
-from basir.ask.tools import FindResult, Sighting, describe_age
+from basir.ask.tools import Description, FindResult, Sighting, describe_age
+from basir.memory import describe as dsc
 from basir.memory.store import Keyframe, SessionFrame
 from basir.spatial.directions import CurrentPose, directions
 from basir.spatial.locate3d import box_mask, mask_position
@@ -36,12 +42,16 @@ OLDER_APART_S = 120.0  # older sightings shown only if this far apart in time fr
 MIN_SIMILARITY_RANGE = 0.05  # SigLIP cosines of the top keyframes differ by ~0.01: do not blow that up
 MAX_PLACED = 5  # 3D positions for this many of the best candidates (from the box; a SAM 2 mask for the best)
 SAME_PLACE_M = 0.5  # sightings this close (in one world) are the same object
+MAX_DESCRIBED = 12  # Phase 5: attribute, near and place scores for this many of the best candidates
+PLACED_DESCRIBED = 8  # Phase 5: positions before the picture check, so its crops are distinct objects
 
 
 class Perception(Protocol):
     detector_name: str
 
     async def embed_text(self, texts: list[str]) -> np.ndarray: ...
+
+    async def embed_images(self, jpegs: list[bytes]) -> np.ndarray: ...
 
     async def detect(self, jpegs: list[bytes], phrase: str) -> list[list[dict[str, Any]]]: ...
 
@@ -56,6 +66,8 @@ class KeyframeStore(Protocol):
     async def count(self) -> int: ...
 
     async def nearest(self, text_embedding: np.ndarray, k: int, since: float | None = None) -> list[Keyframe]: ...
+
+    async def similarities(self, keyframe_ids: list[str], text_embedding: np.ndarray) -> dict[str, float]: ...
 
     async def cached_boxes(
         self, keyframe_ids: list[str], phrase: str, model: str
@@ -78,6 +90,7 @@ class Candidate:
     score: float = 0.0
     position: np.ndarray | None = None  # metres, in `world`
     world: str | None = None
+    parts: dict[str, float] = field(default_factory=dict)  # Phase 5 score parts, for the trace
 
 
 @dataclass
@@ -90,6 +103,8 @@ class LocateTimings:
     placed: int = 0
     masked: int = 0
     stages: int = 0  # detection stages run (0 = everything cached)
+    describe_s: float = 0.0  # Phase 5 attribute / near / place scoring
+    rerank_s: float = 0.0  # Phase 5 picture check
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -158,6 +173,7 @@ class MemoryLocator:
         poses: PoseSource | None = None,
         first_k: int = 0,
         confident: float = 0.5,
+        reranker: Any = None,
     ) -> None:
         self.store = store
         self.perception = perception
@@ -166,6 +182,7 @@ class MemoryLocator:
         self.first_k = first_k  # 0 = detect all top_k at once
         self.confident = confident
         self.poses = poses
+        self.reranker = reranker  # basir.query.rerank.Reranker, or None (no picture check)
         self.last_timings = LocateTimings()
 
     async def find(
@@ -174,6 +191,7 @@ class MemoryLocator:
         since_minutes: float | None = None,
         phrase_en: str | None = None,
         from_device: str | None = None,
+        describe: Description | None = None,
     ) -> FindResult:
         timings = LocateTimings()
         self.last_timings = timings
@@ -187,9 +205,16 @@ class MemoryLocator:
         now = time.time()
         since = now - since_minutes * 60 if since_minutes else None
 
+        describe = describe or Description()
+        described = describe.text(english) if describe else ""
         start = time.perf_counter()
-        text = await self.perception.embed_text([phrase])
+        object_text = describe.text(english) if describe.attributes or describe.near else ""
+        text = await self.perception.embed_text([phrase, object_text] if object_text else [phrase])
         nearest = await self.store.nearest(text[0], self.top_k, since)
+        if object_text:  # frames that match the description, without pushing out frames of the noun
+            known = {kf.id for kf in nearest}
+            extra = [kf for kf in await self.store.nearest(text[1], self.top_k, since) if kf.id not in known]
+            nearest += extra[: self.top_k // 2]
         timings.retrieve_s = time.perf_counter() - start
         if not nearest:
             return FindResult(
@@ -202,6 +227,10 @@ class MemoryLocator:
 
         candidates = []
         for kf in nearest:
+            if describe:  # every distinct box: the red mug may be the second-best mug in its frame
+                for b in dsc.distinct_boxes(boxes.get(kf.id, []), self.det_min):
+                    candidates.append(Candidate(kf, [float(v) for v in b["box"]], float(b["score"])))
+                continue
             found = [b for b in boxes.get(kf.id, []) if b["score"] >= self.det_min]
             if found:
                 best = max(found, key=lambda b: b["score"])
@@ -213,9 +242,16 @@ class MemoryLocator:
                 message=f"Looked through the {len(nearest)} most likely keyframes and did not see a {english}.",
             )
         ranked = rank(candidates, {kf.id: kf.similarity for kf in nearest}, now)
+        checked, why = "", ""
+        if describe:
+            start = time.perf_counter()
+            ranked = await self._describe(ranked, describe, english, timings)
+            timings.describe_s = time.perf_counter() - start
         start = time.perf_counter()
-        await self._place(ranked[:MAX_PLACED], timings)
+        await self._place(ranked[: PLACED_DESCRIBED if describe else MAX_PLACED], timings)
         timings.place_s = time.perf_counter() - start
+        if self.reranker is not None and (describe.attributes or describe.near):
+            ranked, checked, why = await self._check(ranked, described, timings)
         current = self.poses.current_pose(from_device) if self.poses is not None else None
         sightings = [self._sighting(c, now, current) for c in choose(ranked)]
         _observe(timings)
@@ -230,13 +266,96 @@ class MemoryLocator:
             timings.place_s,
             timings.placed,
         )
+        message = f"Seen {sightings[0].seen} on {sightings[0].device}."
+        if checked == "no_match":
+            message = (
+                f"Saw a {english}, but none of the ones seen looked like a {described}."
+                f" The closest one is shown. {message}"
+            )
         return FindResult(
             phrase=phrase,
             status="found",
-            message=f"Seen {sightings[0].seen} on {sightings[0].device}.",
+            message=message,
             sightings=sightings,
             phrase_en=english,
+            described=described,
+            checked=checked,
+            why=why,
         )
+
+    async def _describe(
+        self, ranked: list[Candidate], describe: Description, noun: str, timings: LocateTimings
+    ) -> list[Candidate]:
+        """Add attribute, near and place scores to the best `MAX_DESCRIBED` candidates and sort again."""
+        pool, rest = ranked[:MAX_DESCRIBED], ranked[MAX_DESCRIBED:]
+        if describe.attributes:
+            images: dict[str, np.ndarray] = {}
+            crops = []
+            for c in pool:
+                if c.keyframe.id not in images:
+                    images[c.keyframe.id] = self._image(c.keyframe)
+                crops.append(dsc.jpeg(dsc.crop(images[c.keyframe.id], c.box)))
+            embedded = await self.perception.embed_images(crops)
+            obj = " ".join([*describe.attributes, noun])
+            texts = await self.perception.embed_text([f"a photo of a {obj}", f"a photo of a {noun}"])
+            for c, v in zip(pool, dsc.attribute_scores(embedded, texts[0], texts[1]), strict=True):
+                c.parts["attribute"] = round(float(v), 3)
+                c.score += dsc.W_ATTRIBUTE * float(v)
+        if describe.near:
+            frames = list({c.keyframe.id: c.keyframe for c in pool}.values())
+            near = await self._boxes(frames, describe.near, timings)
+            for c in pool:
+                others = [b["box"] for b in near.get(c.keyframe.id, []) if b["score"] >= self.det_min]
+                v = dsc.near_score(c.box, others)
+                c.parts["near"] = round(v, 3)
+                c.score += dsc.W_NEAR * v
+        if describe.place:
+            text = await self.perception.embed_text([f"a photo of a {describe.place}"])
+            sims = await self.store.similarities(list({c.keyframe.id for c in pool}), text[0])
+            values = dsc.spread([sims.get(c.keyframe.id, 0.0) for c in pool], dsc.MIN_PLACE_RANGE)
+            for c, v in zip(pool, values, strict=True):
+                c.parts["place"] = round(float(v), 3)
+                c.score += dsc.W_PLACE * float(v)
+        return sorted(pool, key=lambda c: c.score, reverse=True) + rest
+
+    async def _check(
+        self, ranked: list[Candidate], described: str, timings: LocateTimings
+    ) -> tuple[list[Candidate], str, str]:
+        """The picture check over the best distinct candidates: the pick goes first; "no_match" if none fits."""
+        pool = distinct(ranked, self.reranker.top)
+        if len(pool) < 2:
+            timings.extra["rerank"] = "skipped"
+            _count_rerank("skipped", None)
+            return ranked, "", ""
+        margin = dsc.CONTEXT_MARGIN if " next to " in described else dsc.CROP_MARGIN
+        images: dict[str, np.ndarray] = {}
+        crops = []
+        for c in pool:
+            if c.keyframe.id not in images:
+                images[c.keyframe.id] = self._image(c.keyframe)
+            crops.append(dsc.crop(images[c.keyframe.id], c.box, margin))
+        verdict = await self.reranker.choose(crops, described)
+        timings.rerank_s = verdict.seconds
+        timings.extra["rerank"] = verdict.outcome
+        _count_rerank(verdict.outcome, verdict.seconds)
+        logger.info(
+            "picture check %r over %d crops: %s %s (%s)",
+            described,
+            len(pool),
+            verdict.outcome,
+            verdict.pick,
+            verdict.why,
+        )
+        if verdict.outcome == "none":
+            return ranked, "no_match", verdict.why
+        if verdict.outcome != "pick" or verdict.pick is None:
+            return ranked, "", ""
+        chosen = pool[verdict.pick]
+        if chosen is not ranked[0]:
+            chosen.score = ranked[0].score + 1e-3
+            ranked = [chosen, *[c for c in ranked if c is not chosen]]
+            await self._place([chosen], timings)  # its SAM 2 mask, for the position and the picture
+        return ranked, "match", verdict.why
 
     async def _place(self, candidates: list[Candidate], timings: LocateTimings) -> None:
         """A 3D position for each candidate whose keyframe has depth, a pose and intrinsics.
@@ -324,8 +443,48 @@ class MemoryLocator:
             timings.stages += 1
         return cached
 
+    def _image(self, keyframe: Keyframe) -> np.ndarray:
+        image = cv2.imread(str(self.store.path(keyframe)))
+        if image is None:
+            raise FileNotFoundError(f"keyframe picture {keyframe.id} is missing")
+        return image
+
     def _confident(self, boxes: dict[str, list[dict[str, Any]]]) -> bool:
         return any(b["score"] >= self.confident for found in boxes.values() for b in found)
+
+
+def distinct(ranked: list[Candidate], n: int) -> list[Candidate]:
+    """Up to `n` of the best candidates that are different objects.
+
+    Different means: not the same box of one keyframe (IoU > 0.5) and, with positions in one world, more than
+    `SAME_PLACE_M` apart. Two keyframes of one object without positions both stay (either is a right answer).
+    """
+    kept: list[Candidate] = []
+    for c in ranked:
+        if not any(_same_object(c, k) for k in kept):
+            kept.append(c)
+        if len(kept) >= n:
+            break
+    return kept
+
+
+def _same_object(a: Candidate, b: Candidate) -> bool:
+    if a.keyframe.id == b.keyframe.id and dsc.iou(a.box, b.box) > dsc.SAME_BOX_IOU:
+        return True
+    return (
+        a.position is not None
+        and b.position is not None
+        and a.world == b.world
+        and float(np.linalg.norm(a.position - b.position)) <= SAME_PLACE_M
+    )
+
+
+def _count_rerank(outcome: str, seconds: float | None) -> None:
+    from basir.api.metrics import QUERY_RERANK_SECONDS, QUERY_RERANK_TOTAL
+
+    QUERY_RERANK_TOTAL.labels(outcome).inc()
+    if seconds is not None:
+        QUERY_RERANK_SECONDS.observe(seconds)
 
 
 def _observe(timings: LocateTimings) -> None:
@@ -334,3 +493,5 @@ def _observe(timings: LocateTimings) -> None:
     LOCATE_SECONDS.labels("retrieve").observe(timings.retrieve_s)
     LOCATE_SECONDS.labels("detect").observe(timings.detect_s)
     LOCATE_SECONDS.labels("place").observe(timings.place_s)
+    if timings.describe_s:
+        LOCATE_SECONDS.labels("describe").observe(timings.describe_s)
