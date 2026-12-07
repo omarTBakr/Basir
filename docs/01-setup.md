@@ -77,6 +77,7 @@ Only what the built phases use is configurable. Each later phase adds its own se
 | `DETECTOR_COMPILE` | `false` | `torch.compile` Grounding DINO (measured 1.11x and a recompile per phrase length: off) |
 | `GUIDANCE` | `true` | After a found answer, guide the asking phone to the object ([29](29-guidance.md)) |
 | `GUIDANCE_CHECK_HZ`, `GUIDANCE_TIMEOUT_S`, `GUIDANCE_TRACK_S` | `2`, `120`, `10` | Perception checks a second; stop after this long; keep the mask on it this long after "Found it" |
+| `GUIDANCE_TOTAL_CHECK_HZ` | `4` | Checks a second for all guided phones together; with more than two guided at once each one slows down, so questions keep their ~2 s ([31](31-live-load.md)) |
 | `QUERY_RERANK` | `true` | Phase 5 picture check: the local Gemma (vision projector on the CPU, `LLM_MMPROJ_OFFLOAD` in `env/stack.env` to move it) picks the described object among the top crops ([30](30-smart-querying.md)) |
 | `QUERY_RERANK_TOP`, `QUERY_RERANK_SIDE`, `QUERY_RERANK_MARGIN`, `QUERY_RERANK_TIMEOUT_S` | `4`, `160`, `0.2`, `1.5` | Crops shown; pixels per crop; check only when the best two score closer than this; give up after this long |
 | `GUIDANCE_FOUND_M`, `GUIDANCE_MISSING_CHECKS`, `GUIDANCE_SPEAK_EVERY_S` | `0.5`, `3`, `4` | A live mask is the object within this distance; checks that see the spot empty before "it may have moved"; at most one spoken hint this often |

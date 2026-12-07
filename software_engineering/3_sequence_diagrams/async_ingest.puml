@@ -42,13 +42,23 @@ ingest -> bus : put(QueuedFrame)
 loop forever
   batcher -> bus : next_batch(max_size, max_wait)
   bus --> batcher : newest frame of every phone that has one
-  batcher -> worker : infer(jpegs) (pipe to the worker process)
+  batcher -> worker : infer(jpegs) (pipe to the worker process;\nwaits on the PriorityLock as caller "live")
   worker --> batcher : inference time, one result per frame
   batcher -> devices : deliver(ProcessedFrame) for each frame
   devices -> ingest : result queue of that device (oldest dropped past 64)
   ingest --> phoneA : JSON FrameResult{seq, latency_ms, queue_ms, batch_size, dropped}
   ingest --> phoneB : JSON FrameResult
 end
+
+== Sharing the GPU worker (Phase 6) ==
+note over worker
+  One request on the pipe at a time (PriorityLock, basir/core/priority.py).
+  Waiting requests go in caller order: question (locate, picture) >
+  guidance (2 Hz checks; all guided phones share 4 checks/s) > live batches >
+  keyframe embeddings; any request waiting 1 s goes first, so nothing starves.
+  Callers set WORKER_CALLER (a context variable carried into the thread).
+  basir_worker_wait_seconds / basir_worker_run_seconds {caller, kind}.
+end note
 
 == Watch ==
 console -> fanout : /ws/view/{device_id} (JPEG + depth PNG at VIEW_MAX_FPS)\n/ws/map/{device_id} (points)

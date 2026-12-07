@@ -29,6 +29,7 @@ import cv2
 import numpy as np
 
 from basir.ask.tools import Description, FindResult, Sighting, describe_age
+from basir.core.priority import QUESTION, WORKER_CALLER
 from basir.memory import describe as dsc
 from basir.memory.store import Keyframe, SessionFrame
 from basir.spatial.directions import CurrentPose, directions
@@ -192,6 +193,20 @@ class MemoryLocator:
         phrase_en: str | None = None,
         from_device: str | None = None,
         describe: Description | None = None,
+    ) -> FindResult:
+        token = WORKER_CALLER.set(QUESTION)  # the GPU worker serves a question before guidance and keyframes
+        try:
+            return await self._find(phrase, since_minutes, phrase_en, from_device, describe)
+        finally:
+            WORKER_CALLER.reset(token)
+
+    async def _find(
+        self,
+        phrase: str,
+        since_minutes: float | None,
+        phrase_en: str | None,
+        from_device: str | None,
+        describe: Description | None,
     ) -> FindResult:
         timings = LocateTimings()
         self.last_timings = timings
@@ -430,6 +445,7 @@ class MemoryLocator:
         cached = await self.store.cached_boxes([kf.id for kf in keyframes], phrase, model)
         missing = [kf for kf in keyframes if kf.id not in cached]
         timings.cached = len(cached)
+        _count_cache(len(cached), len(missing))
         if not missing:
             return cached
         stages = [missing]
@@ -483,6 +499,13 @@ def _same_object(a: Candidate, b: Candidate) -> bool:
         and a.world == b.world
         and float(np.linalg.norm(a.position - b.position)) <= SAME_PLACE_M
     )
+
+
+def _count_cache(hits: int, misses: int) -> None:
+    from basir.api.metrics import DETECTION_CACHE
+
+    DETECTION_CACHE.labels("hit").inc(hits)
+    DETECTION_CACHE.labels("miss").inc(misses)
 
 
 def _count_rerank(outcome: str, seconds: float | None) -> None:

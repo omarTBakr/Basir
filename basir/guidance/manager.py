@@ -24,6 +24,7 @@ import numpy as np
 from basir.api.framebus import QueuedFrame
 from basir.api.rgbd import decode_depth
 from basir.core.geometry import WEBXR_UP
+from basir.core.priority import GUIDANCE, WORKER_CALLER
 from basir.guidance.reacquire import LiveFrame, Perception, Reacquirer, Target, Tracker
 from basir.guidance.session import GuidanceSession
 
@@ -45,6 +46,7 @@ class GuidanceOptions:
     track_s: float = 10.0
     det_min: float = 0.35
     confirm_checks: int = 2
+    total_check_hz: float = 4.0  # all guided phones together; past it each one's checks slow down (docs/31)
 
     @classmethod
     def from_settings(cls, settings: Any) -> GuidanceOptions:
@@ -56,6 +58,7 @@ class GuidanceOptions:
             speak_every_s=settings.guidance_speak_every_s,
             track_s=settings.guidance_track_s,
             det_min=settings.locate_det_min,
+            total_check_hz=settings.guidance_total_check_hz,
         )
 
 
@@ -121,8 +124,19 @@ class GuidanceManager:
         active = _Active(session, sink, say)
         active.task = asyncio.create_task(self._run(device, active))
         self.active[device] = active
+        self._share()
         logger.info("Guiding %s to %r (%d places)", device, phrase, len(targets))
         return session
+
+    def _share(self) -> None:
+        """Split the guidance check budget: each phone checks at check_hz until together they would pass total_check_hz.
+
+        A check is ~0.1 s of GPU; four phones at 2 Hz kept the GPU busy and pushed answers past 2 s (docs/31).
+        """
+        o = self.options
+        hz = min(o.check_hz, o.total_check_hz / max(1, len(self.active)))
+        for a in self.active.values():
+            a.session.check_every_s = 1 / hz
 
     def submit(self, frame: QueuedFrame, world: str) -> None:
         active = self.active.get(frame.device)
@@ -134,6 +148,7 @@ class GuidanceManager:
         active = self.active.pop(device, None)
         if active is None:
             return
+        self._share()
         if active.task is not None and not active.task.done():
             active.task.cancel()
         if not active.session.done:
@@ -158,6 +173,7 @@ class GuidanceManager:
             self.stop(device, "shutting down")
 
     async def _run(self, device: str, active: _Active) -> None:
+        WORKER_CALLER.set(GUIDANCE)  # this task's own context: after questions, before keyframes
         session = active.session
         last_seq: int | None = None
         try:
@@ -192,6 +208,7 @@ class GuidanceManager:
         finally:
             if self.active.get(device) is active:
                 del self.active[device]
+                self._share()
 
     async def _send(self, active: _Active, event: dict[str, Any]) -> None:
         kind = event["type"]

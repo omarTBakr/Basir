@@ -25,13 +25,14 @@ import functools
 import logging
 import multiprocessing
 from multiprocessing.connection import Connection
-import threading
 import time
 from typing import Any, Protocol
 
 import cv2
 import numpy as np
-from prometheus_client import Gauge
+from prometheus_client import Gauge, Histogram
+
+from basir.core.priority import LIVE, NAMES, QUESTION, WORKER_CALLER, PriorityLock
 
 logger = logging.getLogger("basir.worker")
 
@@ -40,6 +41,13 @@ DEFAULT_STARTUP_TIMEOUT_S = 120.0  # Settings.worker_startup_timeout_s
 STOP_LOCK_TIMEOUT_S = 10.0  # stop() waits this long for a batch in flight before terminating
 
 WORKER_ALIVE = Gauge("basir_worker_alive", "1 while the GPU worker process is up, 0 when it is down")
+_WORKER_BUCKETS = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0)
+WORKER_WAIT_SECONDS = Histogram(
+    "basir_worker_wait_seconds", "Time a request waits for the GPU worker", ["caller", "kind"], buckets=_WORKER_BUCKETS
+)
+WORKER_RUN_SECONDS = Histogram(
+    "basir_worker_run_seconds", "Time the GPU worker spends on a request", ["caller", "kind"], buckets=_WORKER_BUCKETS
+)
 
 
 class WorkerDown(RuntimeError):
@@ -105,7 +113,8 @@ class ProcessBackend:
         )
         self._conn: Connection | None = None
         self._process: Any = None
-        self._lock = threading.Lock()  # one batch in flight on the pipe at a time; stop() takes it too
+        # one request on the pipe at a time, questions first (basir.core.priority); stop() takes it too
+        self._lock = PriorityLock()
         self.alive = False
 
     def start(self) -> None:
@@ -137,7 +146,11 @@ class ProcessBackend:
         logger.info("GPU worker ready on %s (pid %d)", self.device, self._process.pid)
 
     async def infer(self, jpegs: list[bytes]) -> float:
-        return float(await asyncio.to_thread(self._roundtrip, jpegs))
+        token = WORKER_CALLER.set(LIVE)
+        try:
+            return float(await asyncio.to_thread(self._roundtrip, jpegs))
+        finally:
+            WORKER_CALLER.reset(token)
 
     async def request(self, kind: str, payload: Any) -> Any:
         """A typed perception request (see the module docstring); raises WorkerDown or RuntimeError."""
@@ -147,7 +160,7 @@ class ProcessBackend:
 
     def stop(self) -> None:
         """Ask the worker to exit; terminate it if it does not. Waits for a batch in flight (bounded)."""
-        locked = self._lock.acquire(timeout=STOP_LOCK_TIMEOUT_S)
+        locked = self._lock.acquire(QUESTION, timeout=STOP_LOCK_TIMEOUT_S)
         try:
             if not locked:
                 logger.warning("A batch is still in flight after %.0f s; terminating the worker", STOP_LOCK_TIMEOUT_S)
@@ -174,7 +187,13 @@ class ProcessBackend:
             self._process = None
 
     def _roundtrip(self, message: Any) -> Any:
-        with self._lock:
+        priority = WORKER_CALLER.get()
+        caller = NAMES[priority]
+        kind = message[1] if isinstance(message, tuple) else "infer"
+        asked = time.perf_counter()
+        with self._lock.hold(priority):
+            started = time.perf_counter()
+            WORKER_WAIT_SECONDS.labels(caller, kind).observe(started - asked)
             if self._conn is None:
                 raise WorkerDown("GPU worker is not running")
             try:
@@ -183,6 +202,8 @@ class ProcessBackend:
             except (EOFError, OSError) as e:
                 self._on_death()
                 raise WorkerDown("GPU worker exited") from e
+            finally:
+                WORKER_RUN_SECONDS.labels(caller, kind).observe(time.perf_counter() - started)
         if status != "ok":
             raise RuntimeError(f"GPU worker failed: {value}")
         return value

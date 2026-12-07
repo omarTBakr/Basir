@@ -41,6 +41,9 @@ LOCATE_SECONDS = Histogram(
     "basir_locate_seconds", "Time per step of finding an object in memory", ["step"], buckets=_LATENCY_BUCKETS
 )
 
+DETECTION_CACHE = Counter(
+    "basir_detection_cache", "Keyframes looked up in the question-time detections cache, by hit or miss", ["result"]
+)
 QUERY_RERANK_SECONDS = Histogram(
     "basir_query_rerank_seconds",
     "Time of the Phase 5 picture check (local Gemma over the top crops)",

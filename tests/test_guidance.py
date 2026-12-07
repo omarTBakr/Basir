@@ -368,6 +368,24 @@ async def test_submit_without_guidance_is_a_no_op_and_newest_frame_wins() -> Non
     assert manager.active == {}
 
 
+async def test_guided_phones_share_the_check_budget() -> None:
+    manager = GuidanceManager(FakePerception(), GuidanceOptions(check_hz=2, total_check_hz=4))
+
+    async def sink(event: dict[str, Any]) -> None:
+        pass
+
+    for name in ("a", "b"):
+        manager.start(name, "mug", [target()], sink)
+    assert {a.session.check_every_s for a in manager.active.values()} == {0.5}  # within the budget: full rate
+    for name in ("c", "d"):
+        manager.start(name, "mug", [target()], sink)
+    assert {a.session.check_every_s for a in manager.active.values()} == {1.0}  # four share 4 Hz
+    manager.stop("d", "done")
+    manager.stop("c", "done")
+    assert {a.session.check_every_s for a in manager.active.values()} == {0.5}
+    await manager.close()
+
+
 class FakeAskSession:
     def __init__(self, device: str | None = None) -> None:
         self.device = device

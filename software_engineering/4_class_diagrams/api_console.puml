@@ -60,6 +60,14 @@ package "Ingest" {
   class ProcessBackend {
     device, startup_timeout
     spawned worker process
+    _lock: PriorityLock
+    request(kind, payload)
+  }
+  class PriorityLock {
+    acquire(priority, timeout): bool
+    release()
+    hold(priority)
+    age_s = 1.0
   }
   class StubModel
   class DeviceRegistry {
@@ -195,6 +203,7 @@ Batcher --> InferenceBackend : infer
 Batcher --> DeviceRegistry : deliver
 InferenceBackend <|.. ProcessBackend
 ProcessBackend ..> StubModel : runs in the worker process
+ProcessBackend *-- PriorityLock : question > guidance > live > keyframe
 DeviceRegistry *-- DeviceSession
 TokenStore *-- TokenInfo
 PairingRequests *-- PairRequest

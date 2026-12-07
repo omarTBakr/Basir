@@ -126,6 +126,9 @@ class Settings(BaseModel):
     detector_compile: bool = Field(default=False, description="torch.compile Grounding DINO (compiled while warming)")
     guidance: bool = Field(default=True, description="After a where-answer, guide the asking phone to the object")
     guidance_check_hz: float = Field(default=2.0, gt=0, le=10, description="Re-acquire / track checks per second")
+    guidance_total_check_hz: float = Field(
+        default=4.0, gt=0, description="All guided phones together; past it each phone's checks slow down"
+    )
     guidance_timeout_s: float = Field(default=120.0, gt=0, description="Guidance stops after this long")
     guidance_found_m: float = Field(
         default=0.5, gt=0, description="A live mask counts as the object when its 3D point is this close to it"

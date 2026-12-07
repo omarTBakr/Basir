@@ -30,6 +30,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from basir.ask.tools import Sighting
+from basir.core.priority import QUESTION, WORKER_CALLER
 from basir.memory.models import mask_overlay
 
 logger = logging.getLogger("basir.api.memory")
@@ -95,6 +96,7 @@ class SightingLinks:
 
     async def _render(self, key: str, k: str, b: str, p: str) -> bytes:
         assert self.renderer is not None
+        WORKER_CALLER.set(QUESTION)  # this task's own context: the picture the user is waiting for
         try:
             jpeg = await self.renderer(k, b, p)
             self.keep(key, jpeg)

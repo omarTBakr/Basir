@@ -74,7 +74,7 @@ def test_stop_takes_the_lock_and_is_idempotent() -> None:
     backend.start()
     assert backend.alive and alive() == 1 and backend.device == "fake"
     assert asyncio.run(backend.infer([b"a", b"b"])) == pytest.approx(0.002)
-    backend._lock.acquire()  # a batch "in flight": stop must wait for it
+    backend._lock.acquire(0)  # a batch "in flight": stop must wait for it
     stopped = asyncio.run(_stop_while_locked(backend))
     assert stopped and backend._conn is None and alive() == 0
     backend.stop()  # again: nothing to do

@@ -67,7 +67,15 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("%-11s %s://%s:%d", name, "https" if tls else "http", host, port)
         cert, key = tls if tls else (None, None)
         config = uvicorn.Config(
-            app, host=host, port=port, log_level="info", ws_max_size=32 * 2**20, ssl_certfile=cert, ssl_keyfile=key
+            app,
+            host=host,
+            port=port,
+            log_level="info",
+            ws_max_size=32 * 2**20,
+            # Frames are JPEG and PNG: compressing them again cost ~7 % of the Console's CPU under load (docs/31)
+            ws_per_message_deflate=False,
+            ssl_certfile=cert,
+            ssl_keyfile=key,
         )
         return uvicorn.Server(config)
 
