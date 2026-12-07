@@ -100,6 +100,14 @@ class TranscriptEvents(Protocol):
     def events(self) -> AsyncIterator[dict[str, Any]]: ...
 
 
+class Guide(Protocol):
+    """What the session tells live guidance (the Console's `basir.guidance` wiring)."""
+
+    def found(self, result: FindResult, session: AskSession) -> None: ...
+
+    def stop(self, session: AskSession, why: str) -> None: ...
+
+
 class AskSession:
     def __init__(
         self,
@@ -115,8 +123,10 @@ class AskSession:
         sighting_url: Callable[[Sighting, str], str] | None = None,
         device: str | None = None,
         on_sighting: Callable[[Sighting, str], None] | None = None,
+        guide: Guide | None = None,
     ) -> None:
         self.llm = llm
+        self.guide = guide  # live guidance to what was found (basir.guidance)
         self.device = device  # the asking phone: directions are given from its current pose
         self.on_sighting = on_sighting  # e.g. put a marker in the 3D map
         self.sighting_url = sighting_url  # signs the image URL sent with a "sighting" event
@@ -133,6 +143,9 @@ class AskSession:
         self.answer_so_far = ""  # of the latest turn: what an echo would repeat
         self._turn_ended: float | None = None  # perf_counter when the latest turn's audio was all sent
         self._turn: asyncio.Task[None] | None = None
+        self.turn_lang = self.default_lang
+        self._lines: set[asyncio.Task[None]] = set()  # guidance lines being spoken
+        self._say_lock = asyncio.Lock()
 
     # --- settings from the client ----------------------------------------------------------
 
@@ -166,7 +179,10 @@ class AskSession:
     ) -> None:
         """Start a turn for *text* (`source` "voice" or "typed"); a turn already running is interrupted first."""
         await self.interrupt()
+        if self.guide is not None:
+            self.guide.stop(self, "new question")
         lang = pick_lang(text, self.lang or lang_hint, self.default_lang)
+        self.turn_lang = lang
         started = started or time.perf_counter()
         self.trace("turn_start", text=text, lang=lang, source=source, t0=started)
         self.answer_so_far = ""
@@ -178,6 +194,10 @@ class AskSession:
                 await self._turn
 
     async def close(self) -> None:
+        if self.guide is not None:
+            self.guide.stop(self, "asker gone")
+        for task in list(self._lines):
+            task.cancel()
         if self.busy and self._turn is not None:
             self._turn.cancel()
             with suppress(asyncio.CancelledError):
@@ -308,6 +328,39 @@ class AskSession:
             except Exception as e:  # a map marker must never break an answer
                 logger.warning("Showing the sighting failed: %s", e)
         await self.send(event)
+        if self.guide is not None:
+            try:
+                self.guide.found(result, self)
+            except Exception as e:  # guidance must never break an answer
+                logger.warning("Starting guidance failed: %s", e)
+
+    # --- lines spoken outside a turn (guidance) ----------------------------------------------
+
+    def say(self, text: str, lang: str | None = None) -> None:
+        """Speak one line outside a turn (after the answer, if one is still being spoken); text-only: nothing."""
+        if not self.speaking:
+            return
+        task = asyncio.get_running_loop().create_task(self._say(text, lang or self.turn_lang))
+        self._lines.add(task)
+        task.add_done_callback(self._lines.discard)
+
+    async def _say(self, text: str, lang: str) -> None:
+        async with self._say_lock:
+            await self.wait()
+            if not self.speaking or self.speaker is None:
+                return
+            spoken = script_lang(text)
+            try:
+                async with self.speaker.speak(text, voice=self.voices.get(spoken), lang=spoken) as audio:
+                    await self._send_audio(audio, text, filler=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.info("Speaking a guidance line failed: %s", e)
+                return
+            # The phone's microphone hears this line: treat it like an answer so it is not taken as a question.
+            self.answer_so_far = text
+            self._turn_ended = time.perf_counter()
 
     async def _speak(self, sentences: asyncio.Queue[str | None], started: float) -> None:
         """Speak each sentence in order while the answer goes on being written."""

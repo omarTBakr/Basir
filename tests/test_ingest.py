@@ -139,3 +139,26 @@ def test_the_current_pose_is_the_latest_and_expires() -> None:
     assert state.current_pose("a").device == "a"  # type: ignore[union-attr]
     assert state.current_pose().device == "b"  # type: ignore[union-attr]  # the most recent phone
     assert state.current_pose("a", max_age_s=2) is None and state.current_pose("nobody") is None
+
+
+def test_posed_frames_reach_guidance_with_the_phone_world(client: TestClient) -> None:
+    class Recorder:
+        def __init__(self) -> None:
+            self.got: list[tuple[str, int, str]] = []
+
+        def submit(self, frame, world: str) -> None:  # type: ignore[no-untyped-def]
+            self.got.append((frame.device, frame.header.seq, world))
+
+        def view(self, device: str) -> None:
+            return None
+
+    state = client.app.state.ingest  # type: ignore[attr-defined]
+    recorder = state.guidance = Recorder()
+    pose = np.eye(4).reshape(-1).tolist()
+    with client.websocket_connect("/ws/stream/guide-a") as ws:
+        ws.send_bytes(message(0))  # no pose: nothing to guide with
+        ws.receive_text()
+        ws.send_bytes(encode_frame(FrameHeader(seq=1, timestamp=1.0, pose=pose, world="tum-freiburg1"), JPEG))
+        ws.receive_text()
+    state.guidance = None
+    assert recorder.got == [("guide-a", 1, "tum-freiburg1")]

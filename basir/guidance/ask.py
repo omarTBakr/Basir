@@ -1,0 +1,33 @@
+"""Connects an answered "where is …?" to live guidance: the `Guide` an `AskSession` reports to."""
+
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+from basir.ask.tools import FindResult
+from basir.guidance.manager import GuidanceManager
+from basir.guidance.session import targets_from
+from basir.spatial.directions import CurrentPose
+
+
+class PoseSource(Protocol):
+    def current_pose(self, device: str | None = None) -> CurrentPose | None: ...
+
+
+class AskGuide:
+    """Starts guidance on the asking phone (the Console Ask tab: the phone that moved last), in its world."""
+
+    def __init__(self, manager: GuidanceManager, poses: PoseSource) -> None:
+        self.manager = manager
+        self.poses = poses
+
+    def found(self, result: FindResult, session: Any) -> None:
+        pose = self.poses.current_pose(session.device)
+        if pose is None:
+            return  # no posed phone right now: the one-off answer is all there is
+        targets = targets_from(result.sightings, result.phrase_en or result.phrase, pose.world)
+        if targets:
+            self.manager.start(pose.device, result.phrase, targets, session.send, session.say, session.turn_lang)
+
+    def stop(self, session: Any, why: str) -> None:
+        self.manager.stop_sink(session.send, why)

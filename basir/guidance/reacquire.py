@@ -1,0 +1,178 @@
+"""Look for the target where it should be in the live frame, and keep its mask while the user approaches.
+
+`Reacquirer.check`: Grounding DINO on the frame, the boxes nearest the projected point first, SAM 2 on the best,
+then the mask's 3D point (frame depth + pose). **Found** only if that point is within `found_m` of the remembered
+position: depth and pose make the check geometric, so a second mug across the room is never "found".
+
+`Tracker.step`: after "found", the remembered point is projected into each new frame and the last box is moved
+by the same pixel motion (and scaled by the change in distance); SAM 2 re-segments it. No detector call and no
+new model: ~0.1 s per step.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+import cv2
+import numpy as np
+
+from basir.guidance.projection import View, scale_intrinsics, view_of
+from basir.spatial.locate3d import mask_position
+
+CheckKind = Literal["found", "missing", "unknown", "tracked", "lost"]
+MAX_BOXES = 2  # boxes segmented per check, nearest the projected point first
+
+
+class Perception(Protocol):
+    async def detect(self, jpegs: list[bytes], phrase: str) -> list[list[dict[str, Any]]]: ...
+
+    async def segment(self, jpeg: bytes, box: list[float]) -> bytes: ...
+
+
+@dataclass(frozen=True)
+class LiveFrame:
+    """One live frame with what guidance needs (depth in metres at its own resolution)."""
+
+    device: str
+    seq: int
+    wall: float
+    jpeg: bytes
+    pose: np.ndarray  # T_world_cam
+    K: np.ndarray  # of the colour image
+    width: int
+    height: int
+    depth: np.ndarray | None
+    up: tuple[float, float, float]
+    world: str
+
+
+@dataclass(frozen=True)
+class Target:
+    phrase: str  # what the detector looks for (English)
+    xyz: np.ndarray
+    world: str
+    keyframe_id: str = ""
+    seen: str = ""
+
+
+@dataclass
+class Check:
+    kind: CheckKind
+    view: View
+    box: list[float] | None = None
+    mask: np.ndarray | None = None  # bool, colour image size
+    position: np.ndarray | None = None
+    score: float = 0.0
+    seconds: float = 0.0
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+def decode_mask(png: bytes, size: tuple[int, int]) -> np.ndarray | None:
+    decoded = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if decoded is None:
+        return None
+    if decoded.shape[::-1] != size:
+        decoded = cv2.resize(decoded, size, interpolation=cv2.INTER_NEAREST)
+    mask = decoded > 0
+    return mask if mask.any() else None
+
+
+def mask_point(frame: LiveFrame, mask: np.ndarray) -> np.ndarray | None:
+    """The mask's 3D point in the world, from the frame's own depth (at its own resolution)."""
+    if frame.depth is None:
+        return None
+    K = scale_intrinsics(frame.K, (frame.width, frame.height), (frame.depth.shape[1], frame.depth.shape[0]))
+    position = mask_position(mask, frame.depth, K, frame.pose)
+    return None if position is None else position.xyz
+
+
+def _distance_to(box: list[float], u: float, v: float) -> float:
+    x0, y0, x1, y1 = box
+    dx = max(x0 - u, 0.0, u - x1)
+    dy = max(y0 - v, 0.0, v - y1)
+    return float(np.hypot(dx, dy))  # 0 when the point is inside the box
+
+
+class Reacquirer:
+    def __init__(self, perception: Perception, found_m: float = 0.5, det_min: float = 0.35) -> None:
+        self.perception = perception
+        self.found_m = found_m
+        self.det_min = det_min
+
+    async def check(self, frame: LiveFrame, target: Target) -> Check:
+        view = view_of(target.xyz, frame.pose, frame.K, frame.width, frame.height, frame.depth)
+        if not view.in_view or view.occluded:
+            return Check("unknown", view)
+        found = (await self.perception.detect([frame.jpeg], target.phrase))[0]
+        boxes = sorted(
+            (b for b in found if b["score"] >= self.det_min), key=lambda b: _distance_to(b["box"], view.u, view.v)
+        )
+        nearest: float | None = None
+        for b in boxes[:MAX_BOXES]:
+            box = [float(x) for x in b["box"]]
+            mask = decode_mask(await self.perception.segment(frame.jpeg, box), (frame.width, frame.height))
+            if mask is None:
+                continue
+            point = mask_point(frame, mask)
+            if point is None:
+                continue
+            distance = float(np.linalg.norm(point - target.xyz))
+            nearest = distance if nearest is None else min(nearest, distance)
+            if distance <= self.found_m:
+                return Check("found", view, box, mask, point, float(b["score"]), extra={"distance_m": distance})
+        # Nothing of that kind at the spot. Only a frame that really sees the spot (depth agrees) can say so.
+        kind: CheckKind = "missing" if view.visible else "unknown"
+        return Check(kind, view, extra={"boxes": len(boxes), "nearest_m": nearest})
+
+
+class Tracker:
+    """Keeps the found object's mask frame after frame by moving its box with the projected 3D point."""
+
+    def __init__(self, perception: Perception, keep_m: float = 0.75) -> None:
+        self.perception = perception
+        self.keep_m = keep_m
+        self.box: list[float] | None = None
+        self.view: View | None = None
+
+    def start(self, check: Check) -> None:
+        self.box, self.view = check.box, check.view
+
+    async def step(self, frame: LiveFrame, target: Target) -> Check:
+        view = view_of(target.xyz, frame.pose, frame.K, frame.width, frame.height, frame.depth)
+        if self.box is None or self.view is None or not view.in_view:
+            return Check("lost", view)
+        box = self._moved_box(view, frame.width, frame.height)
+        if box is None:
+            return Check("lost", view)
+        mask = decode_mask(await self.perception.segment(frame.jpeg, box), (frame.width, frame.height))
+        point = mask_point(frame, mask) if mask is not None else None
+        if mask is None or point is None or float(np.linalg.norm(point - target.xyz)) > self.keep_m:
+            return Check("lost", view, box)
+        ys, xs = np.nonzero(mask)
+        tight = [float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())]
+        self.box, self.view = tight, view
+        return Check("tracked", view, tight, mask, point)
+
+    def _moved_box(self, view: View, width: int, height: int) -> list[float] | None:
+        assert self.box is not None and self.view is not None
+        x0, y0, x1, y1 = self.box
+        scale = self.view.z / view.z if view.z > 0 and self.view.z > 0 else 1.0
+        cx, cy = (x0 + x1) / 2 + view.u - self.view.u, (y0 + y1) / 2 + view.v - self.view.v
+        hw, hh = (x1 - x0) / 2 * scale, (y1 - y0) / 2 * scale
+        box = [max(0.0, cx - hw), max(0.0, cy - hh), min(float(width), cx + hw), min(float(height), cy + hh)]
+        return box if box[2] - box[0] >= 4 and box[3] - box[1] >= 4 else None
+
+
+def mask_polygon(mask: np.ndarray, max_points: int = 64) -> list[list[int]]:
+    """The mask's largest outline as at most `max_points` [x, y] pixels (for drawing on the phone)."""
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return []
+    contour = max(contours, key=cv2.contourArea)
+    epsilon = 1.0
+    approx = cv2.approxPolyDP(contour, epsilon, True)
+    while len(approx) > max_points:
+        epsilon *= 1.5
+        approx = cv2.approxPolyDP(contour, epsilon, True)
+    return [[int(x), int(y)] for x, y in approx.reshape(-1, 2)]

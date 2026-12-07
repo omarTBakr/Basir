@@ -66,6 +66,7 @@ class AskServices:
     monitor: AskMonitor = field(default_factory=AskMonitor)
     sighting_url: Any = None  # (Sighting, phrase) -> signed image URL (basir.api.memory.SightingLinks.url)
     on_sighting: Any = None  # (Sighting, phrase) -> None: the Console puts a marker in the 3D maps
+    guide: Any = None  # basir.guidance.ask.AskGuide: live guidance after a found answer
 
     def __post_init__(self) -> None:
         attach_log_handler(self.monitor)  # the newest Console's monitor gets the Ask log lines
@@ -102,6 +103,7 @@ class AskServices:
             sighting_url=self.sighting_url,
             device=device,
             on_sighting=self.on_sighting,
+            guide=self.guide,
         )
 
 

@@ -548,3 +548,63 @@ async def test_a_where_question_must_call_the_tool_and_small_talk_need_not() -> 
     await session.ask("Thank you!")
     await session.wait()
     assert llm.choices == ["required", "auto", "auto"]  # only the first round of a where-question
+
+
+# --- guidance hooks (Phase 4) -------------------------------------------------------------------
+
+
+class FoundLocator:
+    async def find(self, phrase: str, since_minutes: Any = None, phrase_en: Any = None, from_device: Any = None) -> Any:
+        sighting = Sighting(5, "phone-a", "k1", 0.9, seen="5 seconds ago", position=[0, 0, 2], world="w")
+        return FindResult(phrase, "found", "Seen.", [sighting], phrase_en="mug")
+
+
+class RecordingGuide:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    def found(self, result: FindResult, session: AskSession) -> None:
+        self.calls.append(("found", result.phrase_en))
+
+    def stop(self, session: AskSession, why: str) -> None:
+        self.calls.append(("stop", why))
+
+
+async def test_a_found_answer_starts_guidance_and_a_new_question_stops_it() -> None:
+    llm = ScriptedLLM(
+        [ToolCall("c1", "find_object", '{"phrase": "mug"}'), Finished("tool_calls")],
+        [TextDelta("It is ahead of you."), Finished("stop")],
+        [TextDelta("Hello."), Finished("stop")],
+    )
+    guide = RecordingGuide()
+    session, _ = _session(llm, guide=guide)
+    session.locator = FoundLocator()
+    await session.ask("where is my mug?")
+    await session.wait()
+    assert guide.calls == [("stop", "new question"), ("found", "mug")]
+    await session.ask("hello")
+    await session.wait()
+    assert guide.calls[-1] == ("stop", "new question")
+    await session.close()
+    assert guide.calls[-1] == ("stop", "asker gone")
+    result = await FoundLocator().find("mug")
+    assert "phrase_en" not in json.loads(result.to_json())  # the model never reads it
+
+
+async def test_say_speaks_a_line_after_the_answer_and_it_counts_as_an_echo() -> None:
+    speaker = FakeSpeaker()
+    session, sent = _session(_slow_answer("It is on the desk"), speaker)
+    await session.ask("where is my bag?")
+    session.say("Turn left, about 2.0 metres.", "en")  # while the answer is still being written
+    await session.wait()
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if speaker.spoken[-1][0].startswith("Turn left"):
+            break
+    assert speaker.spoken[-1] == ("Turn left, about 2.0 metres.", "en")  # after every answer sentence
+    assert session.is_echo("turn left about two metres") or session.is_echo("Turn left, about 2.0 metres.")
+    muted, sent_muted = _session(ScriptedLLM())
+    muted.say("Found it.")
+    await asyncio.sleep(0.01)
+    assert sent_muted == []  # text-only sessions get the event text, not a voice
+    assert "<pcm>" in _types(sent)

@@ -1,0 +1,259 @@
+"""One device's guidance to one object: live directions, "Found it", then the mask kept on it.
+
+    guiding ──found──▶ tracking ──(track_s)──▶ done
+       ▲                  │
+       └──────lost────────┘
+    guiding ──missing x N──▶ moved ──▶ next target (guiding) | done
+
+`step(frame, now)` is called with each live frame (the manager passes the newest one; the evaluation passes every
+frame in replay time) and returns the events to send. Directions cost nothing and are throttled; a perception check
+(re-acquire or track) runs at most every `check_every_s`. Spoken lines are fixed templates in the asker's language,
+so they are instant and need no LLM.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import time
+from typing import Any, Literal
+
+import numpy as np
+
+from basir.guidance.reacquire import Check, LiveFrame, Reacquirer, Target, Tracker, mask_polygon
+from basir.spatial.directions import AHEAD_DEG, BEHIND_DEG, directions
+
+State = Literal["guiding", "tracking", "done"]
+NEAR_M = 0.6
+GUIDE_MIN_S = 0.25  # at most 4 guide events a second
+GUIDE_BEARING_DEG = 10.0  # ... and only when the bearing or the distance moved this much
+GUIDE_DISTANCE_M = 0.3
+
+LINES = {
+    "found": {"en": "Found it.", "ar": "وجدته."},
+    "found_here": {"en": "Found it, right in front of you.", "ar": "وجدته، أمامك مباشرة."},
+    "moved": {"en": "It's not where I last saw it. It may have moved.", "ar": "ليس حيث رأيته آخر مرة، ربما نُقل."},
+    "next": {"en": "I also saw it {seen}. Let's try there.", "ar": "رأيته أيضًا {seen}. لنجرّب هناك."},
+    "gone": {"en": "I can't see it where I saw it.", "ar": "لا أراه حيث رأيته."},
+    "lost": {"en": "I lost it. Turn back a little.", "ar": "فقدته. ارجع قليلًا."},
+    "timeout": {"en": "I'll stop guiding now.", "ar": "سأتوقف عن الإرشاد الآن."},
+}
+WHERE = {
+    "near": {"en": "It's right next to you.", "ar": "إنه بجانبك تمامًا."},
+    "ahead": {"en": "It's ahead of you, about {d} metres.", "ar": "إنه أمامك، على بعد {d} متر تقريبًا."},
+    "left": {"en": "Turn left, about {d} metres.", "ar": "استدر إلى يسارك، على بعد {d} متر تقريبًا."},
+    "right": {"en": "Turn right, about {d} metres.", "ar": "استدر إلى يمينك، على بعد {d} متر تقريبًا."},
+    "behind": {"en": "It's behind you, about {d} metres.", "ar": "إنه خلفك، على بعد {d} متر تقريبًا."},
+}
+
+
+def bucket(bearing: float, distance: float) -> str:
+    if distance < NEAR_M:
+        return "near"
+    if abs(bearing) <= AHEAD_DEG:
+        return "ahead"
+    if abs(bearing) >= BEHIND_DEG:
+        return "behind"
+    return "right" if bearing > 0 else "left"
+
+
+def line(key: str, lang: str, **values: Any) -> str:
+    table = LINES.get(key) or WHERE[key]
+    return table.get(lang, table["en"]).format(**values)
+
+
+@dataclass
+class Stats:
+    started: float
+    checks: list[tuple[str, float]] = field(default_factory=list)  # (kind, seconds)
+    found_at: float | None = None
+    founds: list[Check] = field(default_factory=list)
+    moved: int = 0
+
+
+class GuidanceSession:
+    def __init__(
+        self,
+        phrase: str,
+        targets: list[Target],
+        reacquirer: Reacquirer,
+        tracker: Tracker,
+        lang: str = "en",
+        check_every_s: float = 0.5,
+        missing_checks: int = 3,
+        lost_checks: int = 3,
+        speak_every_s: float = 4.0,
+        track_s: float = 10.0,
+        timeout_s: float = 120.0,
+        now: float | None = None,
+    ) -> None:
+        if not targets:
+            raise ValueError("guidance needs at least one target")
+        self.phrase = phrase
+        self.targets = list(targets)
+        self.index = 0
+        self.reacquirer, self.tracker = reacquirer, tracker
+        self.lang = lang
+        self.check_every_s, self.speak_every_s = check_every_s, speak_every_s
+        self.missing_checks, self.lost_checks = missing_checks, lost_checks
+        self.track_s, self.timeout_s = track_s, timeout_s
+        start = time.time() if now is None else now
+        self.stats = Stats(start)
+        self.state: State = "guiding"
+        self.why = ""
+        self._missing = self._lost = 0
+        self._last_check = -1e9
+        self._found_since = 0.0
+        self._last_guide: tuple[float, float, float] | None = None  # (time, bearing, distance)
+        self._last_spoken = -1e9
+        self._bucket: str | None = None
+
+    @property
+    def target(self) -> Target:
+        return self.targets[self.index]
+
+    @property
+    def done(self) -> bool:
+        return self.state == "done"
+
+    def stop(self, why: str) -> dict[str, Any]:
+        self.state, self.why = "done", why
+        return {"type": "guide_done", "phrase": self.phrase, "why": why}
+
+    async def step(self, frame: LiveFrame, now: float | None = None) -> list[dict[str, Any]]:
+        now = time.time() if now is None else now
+        if self.done:
+            return []
+        if frame.world != self.target.world:
+            return []  # positions only mean something within the target's world
+        if now - self.stats.started > self.timeout_s:
+            return [self._said(self.stop("timeout"), "timeout", now)]
+        events = self._guide(frame, now)
+        if now - self._last_check >= self.check_every_s:
+            self._last_check = now
+            events += await self._check(frame, now)
+        return events
+
+    # --- directions ---------------------------------------------------------------------------
+
+    def _guide(self, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
+        d = directions(self.target.xyz, frame.pose, frame.up)
+        events: list[dict[str, Any]] = []
+        last = self._last_guide
+        if last is None or (
+            now - last[0] >= GUIDE_MIN_S
+            and (abs(d.bearing_deg - last[1]) >= GUIDE_BEARING_DEG or abs(d.distance_m - last[2]) >= GUIDE_DISTANCE_M)
+        ):
+            self._last_guide = (now, d.bearing_deg, d.distance_m)
+            events.append(
+                {
+                    "type": "guide",
+                    "phrase": self.phrase,
+                    "state": self.state,
+                    "text": d.text,
+                    "position": [round(float(v), 3) for v in self.target.xyz],
+                    "world": self.target.world,
+                    **d.as_dict(),
+                }
+            )
+        where = bucket(d.bearing_deg, d.distance_m)
+        if self.state == "guiding" and where != self._bucket and now - self._last_spoken >= self.speak_every_s:
+            self._bucket = where
+            event = {"type": "guide_say", "phrase": self.phrase}
+            events.append(self._said(event, where, now, d=_metres(d.distance_m)))
+        return events
+
+    # --- perception checks --------------------------------------------------------------------
+
+    async def _check(self, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
+        started = time.perf_counter()
+        if self.state == "tracking":
+            check = await self.tracker.step(frame, self.target)
+        else:
+            check = await self.reacquirer.check(frame, self.target)
+        check.seconds = time.perf_counter() - started
+        if check.kind != "unknown":
+            self.stats.checks.append((check.kind, check.seconds))
+        if self.state == "tracking":
+            return self._tracked(check, frame, now)
+        return self._reacquired(check, frame, now)
+
+    def _reacquired(self, check: Check, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
+        if check.kind == "found":
+            self.state, self._missing, self._lost = "tracking", 0, 0
+            self.tracker.start(check)
+            self.stats.founds.append(check)
+            if self.stats.found_at is None:
+                self.stats.found_at = now
+            self._found_since = now
+            key = "found_here" if check.view.z < NEAR_M * 2 else "found"
+            return [self._said(self._mask_event("guide_found", check, frame), key, now, force=True)]
+        if check.kind != "missing":
+            return []
+        self._missing += 1
+        if self._missing < self.missing_checks:
+            return []
+        return self._next_target(now)
+
+    def _tracked(self, check: Check, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        if check.kind == "tracked":
+            self._lost = 0
+            events.append(self._mask_event("guide_track", check, frame))
+        else:
+            self._lost += 1
+            if self._lost >= self.lost_checks:
+                self.state, self._bucket = "guiding", None
+                events.append(self._said({"type": "guide_lost", "phrase": self.phrase}, "lost", now, force=True))
+        if self.state == "tracking" and now - self._found_since >= self.track_s:
+            events.append(self.stop("found"))
+        return events
+
+    def _next_target(self, now: float) -> list[dict[str, Any]]:
+        self.stats.moved += 1
+        event: dict[str, Any] = {"type": "guide_moved", "phrase": self.phrase}
+        events = [self._said(event, "moved", now, force=True)]
+        self._missing = 0
+        if self.index + 1 >= len(self.targets):
+            events.append(self._said(self.stop("gone"), "gone", now, force=True))
+            return events
+        self.index += 1
+        self._bucket, self._last_guide = None, None
+        nxt = {"type": "guide_next", "phrase": self.phrase, "position": [float(v) for v in self.target.xyz]}
+        events.append(self._said(nxt, "next", now, force=True, seen=self.target.seen or "earlier"))
+        return events
+
+    # --- event helpers ------------------------------------------------------------------------
+
+    def _said(self, event: dict[str, Any], key: str, now: float, force: bool = False, **values: Any) -> dict[str, Any]:
+        """Attach a spoken line (`say`), unless one was spoken too recently and this one can wait."""
+        if force or now - self._last_spoken >= self.speak_every_s:
+            event["say"], event["lang"] = line(key, self.lang, **values), self.lang
+            self._last_spoken = now
+        return event
+
+    def _mask_event(self, kind: str, check: Check, frame: LiveFrame) -> dict[str, Any]:
+        event: dict[str, Any] = {
+            "type": kind,
+            "phrase": self.phrase,
+            "device": frame.device,
+            "seq": frame.seq,
+            "size": [frame.width, frame.height],
+            "box": [round(v, 1) for v in check.box] if check.box else None,
+            "polygon": mask_polygon(check.mask) if check.mask is not None else [],
+        }
+        if check.position is not None:
+            event["position"] = [round(float(v), 3) for v in check.position]
+        return event
+
+
+def _metres(distance: float) -> str:
+    return f"{distance:.1f}" if distance < 3 else str(round(distance))
+
+
+def targets_from(sightings: list[Any], phrase_en: str, world: str) -> list[Target]:
+    """Guidance targets from a `FindResult`'s sightings: those with a position in `world`, best first."""
+    return [
+        Target(phrase_en, np.asarray(s.position, dtype=np.float64), world, s.keyframe_id, s.seen)
+        for s in sightings
+        if s.position is not None and s.world == world
+    ]

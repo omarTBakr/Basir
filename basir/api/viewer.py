@@ -2,7 +2,8 @@
 
 Browser socket `/ws/view/{device_id}` (Console listener only). Server -> browser:
 
-    text   {"type": "stats", "connected": true, "fps": 29.8, "shown_fps": 15.0, ...}
+    text   {"type": "stats", "connected": true, "fps": 29.8, "shown_fps": 15.0, ...,
+            "guidance"?: {"guide": {...}, "mask"?: {"polygon", "size", ...}}}   while guiding (docs/29)
     binary b"C" + JPEG            colour, as the phone sent it
     binary b"D" + PNG             depth, colourised (turbo, near = red), when the phone sends depth
 
@@ -106,6 +107,11 @@ def _depth_png(frame: QueuedFrame, max_m: float) -> bytes:
     return depth_png(decode_depth(frame.depth, frame.header), max_m)
 
 
+def _guidance(state: Any, device: str) -> dict[str, Any] | None:
+    manager = getattr(state, "guidance", None)
+    return manager.view(device) if manager is not None else None
+
+
 def _stats(state: Any, device: str, frame: QueuedFrame | None, shown: list[float]) -> dict[str, Any]:
     session = state.devices.sessions.get(device)
     stats: dict[str, Any] = {"type": "stats", "device": device, "connected": session is not None}
@@ -123,4 +129,6 @@ def _stats(state: Any, device: str, frame: QueuedFrame | None, shown: list[float
             else "",
             "depth": f"{int(header.depth['width'])}x{int(header.depth['height'])}" if header.depth else "",
         }
+    if (guidance := _guidance(state, device)) is not None:
+        stats["guidance"] = guidance  # the newest guide event and mask, drawn over the frame
     return stats

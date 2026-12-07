@@ -235,6 +235,7 @@ class MemoryLocator:
             status="found",
             message=f"Seen {sightings[0].seen} on {sightings[0].device}.",
             sightings=sightings,
+            phrase_en=english,
         )
 
     async def _place(self, candidates: list[Candidate], timings: LocateTimings) -> None:

@@ -74,6 +74,7 @@ class IngestState:
     recordings: dict[str, SessionRecorder] = field(default_factory=dict)  # by device
     memory: Any = None  # basir.memory.service.KeyframeMemory, when the keyframe memory is on
     poses: dict[str, CurrentPose] = field(default_factory=dict)  # each phone's latest pose, for directions
+    guidance: Any = None  # basir.guidance.manager.GuidanceManager, when guidance is on
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
         """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`."""
@@ -334,6 +335,8 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 tuple(header.up or WEBXR_UP),
                 header.world or memory_session,
             )
+            if state.guidance is not None:
+                state.guidance.submit(frame, state.poses[device].world)
         dropped = state.bus.put(frame)
         session.record_received(dropped, frame.received_wall)
         FRAMES_RECEIVED.labels(device).inc()

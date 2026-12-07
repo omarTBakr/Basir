@@ -107,10 +107,12 @@ class FindResult:
     status: str  # "found", "not_found" or "no_memory"
     message: str
     sightings: list[Sighting] = field(default_factory=list)
+    phrase_en: str = ""  # what the detector looked for (guidance looks for the same)
 
     def to_json(self) -> str:
         """For the model: the sightings without keyframe ids and boxes."""
         data = asdict(self)
+        data.pop("phrase_en")
         data["sightings"] = [{k: s[k] for k in LLM_SIGHTING_FIELDS if s.get(k) is not None} for s in data["sightings"]]
         return json.dumps(data, ensure_ascii=False)
 

@@ -41,6 +41,16 @@ LOCATE_SECONDS = Histogram(
     "basir_locate_seconds", "Time per step of finding an object in memory", ["step"], buckets=_LATENCY_BUCKETS
 )
 
+GUIDANCE_CHECK_SECONDS = Histogram(
+    "basir_guidance_check_seconds", "One guidance perception check", ["kind"], buckets=_LATENCY_BUCKETS
+)
+GUIDANCE_EVENTS = Counter("basir_guidance_events", "Guidance events sent", ["kind"])
+GUIDANCE_TIME_TO_FOUND = Histogram(
+    "basir_guidance_time_to_found_seconds",
+    "From the start of guidance to 'Found it'",
+    buckets=(1, 2, 5, 10, 20, 30, 60, 120),
+)
+
 router = APIRouter()
 
 

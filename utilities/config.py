@@ -124,6 +124,17 @@ class Settings(BaseModel):
     )
     memory_warm: bool = Field(default=True, description="Load and run Grounding DINO and SAM 2 when the worker starts")
     detector_compile: bool = Field(default=False, description="torch.compile Grounding DINO (compiled while warming)")
+    guidance: bool = Field(default=True, description="After a where-answer, guide the asking phone to the object")
+    guidance_check_hz: float = Field(default=2.0, gt=0, le=10, description="Re-acquire / track checks per second")
+    guidance_timeout_s: float = Field(default=120.0, gt=0, description="Guidance stops after this long")
+    guidance_found_m: float = Field(
+        default=0.5, gt=0, description="A live mask counts as the object when its 3D point is this close to it"
+    )
+    guidance_missing_checks: int = Field(
+        default=3, ge=1, description="Checks that see the spot without the object before 'it may have moved'"
+    )
+    guidance_speak_every_s: float = Field(default=4.0, ge=0, description="At most one spoken direction this often")
+    guidance_track_s: float = Field(default=10.0, gt=0, description="Keep the mask on the object this long, then stop")
 
     def __init__(self, _env_file: Path | str | None = None, **values: Any):
         """Load settings. An explicit `_env_file` is used on its own: if it does not

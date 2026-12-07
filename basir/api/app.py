@@ -40,6 +40,8 @@ from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
 from basir.api.worker import InferenceBackend, ProcessBackend
 from basir.ask.tools import NoMemoryYet, Sighting
+from basir.guidance.ask import AskGuide
+from basir.guidance.manager import GuidanceManager, GuidanceOptions
 from basir.memory.locator import MemoryLocator
 from basir.memory.service import open_memory, perception_options
 from basir.pipelines.airflow_client import credentials
@@ -89,6 +91,10 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
         else:
             app.state.ask.locator = NoMemoryYet(why)
         app.state.ask.on_sighting = functools.partial(_mark_sighting, app.state.ingest)
+        if memory is not None and settings.guidance:
+            guidance = GuidanceManager(memory.perception, GuidanceOptions.from_settings(settings))
+            app.state.ingest.guidance = guidance
+            app.state.ask.guide = AskGuide(guidance, app.state.ingest)
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
         task = asyncio.create_task(batcher.run())
         try:
@@ -99,6 +105,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            if app.state.ingest.guidance is not None:
+                await app.state.ingest.guidance.close()
             await maps.stop()
             if memory is not None:
                 await memory.stop()
