@@ -20,6 +20,7 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 | [12 Architecture and project structure](12-architecture.md) | Module map, the design rules, the file tree |
 | [25 The phone page](25-phone-page.md) | Hold-to-ask and hands-free Ask on the phone, recording sessions in the TUM layout (Phase 0b), reconnecting, wake lock, adaptive frame rate, battery and heat, resuming AR |
 | [26 Keyframe memory (Phase 1)](26-memory.md) | Keyframes from the stream, SigLIP 2 in pgvector, Grounding DINO + SAM 2 at question time, "seen 3 min ago" with the picture, VRAM and timings |
+| [27 Spatial memory (Phase 3, on TUM)](27-spatial-memory.md) | 3D position from the SAM 2 mask + depth + pose, places 0.5 m apart, worlds and the up axis, directions from where you stand, the 3D map marker, the TUM evaluation (median 11 cm, bearings 100 % within 30°) |
 | [24 Ask: voice and text, Arabic and English](24-ask-voice.md) | Speech to text (Whisper), Gemma 4 on llama.cpp with the `find_object` tool, text to speech, barge-in, the phone's hold-to-ask button, GPU memory |
 
 ## Planned, not built
@@ -37,7 +38,7 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 | 0 Setup: environment, TUM data, geometry, frame source, replay, point-cloud check, MLflow + Langfuse wiring, DVC, Airflow pipeline, local stack | **Built**, final visual check pending |
 | 1 L1 temporal memory: keyframes, SigLIP embeddings in pgvector, query-time detection + SAM 2 mask, "seen 42 s ago" answers, Console Ask tab | **Built** ([26](26-memory.md)); the 30-query evaluation is pending |
 | 2 Small objects and speed: more frames searched, tile embeddings, ingest detection only if needed | Planned |
-| 3 L2 spatial memory: 3D positions from mask + depth + pose, grouped sightings, bearing + distance directions | Planned |
+| 3 L2 spatial memory: 3D positions from mask + depth + pose, grouped sightings, bearing + distance directions | **Built on TUM** ([27](27-spatial-memory.md)): median 11 cm, bearings 100 % within 30°; the phone AprilTag home frame is next |
 | 4 Re-acquisition and segmentation: live guidance, "Found it!" mask, tracking, moved-object handling | Planned |
 | 5 Smart querying: LLM query parsing, hybrid retrieval, VLM reranking | Planned |
 | 6 Real-time live pipeline: ARCore phone app streaming to the laptop, async workers, latency budget | Server side built: multi-phone ingest, GPU worker, metrics and UI ([09](09-server-and-ui.md)); phone app planned |

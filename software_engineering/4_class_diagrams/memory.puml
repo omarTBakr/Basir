@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Memory — basir/memory (as built, Phase 1)
+title Memory — basir/memory (as built, Phase 1 + Phase 3 positions)
 
 package "basir.memory.gate" {
   class CandidateGate {
@@ -33,6 +33,7 @@ package "basir.memory.service" {
     detector_name = "grounding-dino-tiny"
     +embed_images(jpegs) / embed_text(texts)
     +detect(jpegs, phrase) / segment(jpeg, box)
+    masks: LRU 64 (jpeg hash, box)
   }
   class "open_memory(settings, backend)" as open << (F,#dddddd) function >>
 }
@@ -48,11 +49,18 @@ package "basir.memory.store" {
     +get(id) / count() / sessions(limit)
     +delete_session(session): int
     +path(keyframe): Path
+    +session_frame(session): SessionFrame
+    +depth(keyframe): float32 metres
+  }
+  class SessionFrame {
+    world: str
+    up: (x, y, z)
   }
   class Keyframe {
     id, device, session, t_wall
     jpeg_path, width, height
-    pose?, depth_path?, similarity
+    pose?, intrinsics?, depth_path?, similarity
+    K / pose_matrix
   }
   class NewKeyframe
 }
@@ -62,9 +70,14 @@ package "basir.memory.locator" {
     top_k = 20
     det_min = 0.35
     last_timings: LocateTimings
-    +find(phrase, since_minutes, phrase_en): FindResult
+    poses: PoseSource?
+    +find(phrase, since_minutes, phrase_en, from_device): FindResult
+    -_place(candidate): position + world
   }
-  class "rank() / pick()" as rank << (F,#dddddd) function >>
+  class "rank() / pick() / choose()" as rank << (F,#dddddd) function >>
+  interface PoseSource {
+    +current_pose(device?): CurrentPose?
+  }
 }
 
 package "basir.memory.models (GPU worker process)" {
@@ -91,7 +104,7 @@ package "basir.api.memory" {
 
 package "basir.ask.tools" {
   interface Locator {
-    +find(phrase, since_minutes, phrase_en): FindResult
+    +find(phrase, since_minutes, phrase_en, from_device): FindResult
   }
   class NoMemoryYet
   class FindResult {
@@ -113,6 +126,9 @@ NoMemoryYet ..|> Locator
 MemoryLocator ..> FindResult
 MemoryStore ..> Keyframe
 MemoryStore ..> NewKeyframe
+MemoryStore ..> SessionFrame
+MemoryLocator --> PoseSource : IngestState in the app
+MemoryLocator ..> "basir.spatial\n(mask_position, directions)" : see spatial.puml
 WorkerPerception ..> PerceptionModel : ProcessBackend.request\n(pipe to the worker)
 SightingLinks ..> MemoryStore : render_sighting
 SightingLinks ..> WorkerPerception : segment

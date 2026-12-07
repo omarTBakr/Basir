@@ -55,3 +55,22 @@ def test_the_detector_finds_a_monitor_and_sam_masks_it(model, frames: list[bytes
     inside = mask[y0:y1, x0:x1] > 0
     assert inside.mean() > 0.2 and (mask > 0).sum() <= inside.sum() * 1.5  # mostly within its box
     assert all(b["score"] < 0.35 for boxes in model.detect(frames[:4], "elephant") for b in boxes)
+
+
+def test_the_teddy_bears_mask_lands_within_30_cm_of_its_label(model) -> None:  # type: ignore[no-untyped-def]
+    """Detect, mask and back-project the bear on one fr1_room frame; compare with eval/phase3's label."""
+    from basir.ingest.sources.tum import TUMDatasetSource
+    from basir.spatial.evaluate import frame_at, ground_truth, load_labels
+    from basir.spatial.locate3d import mask_position
+
+    labels = load_labels(Path(__file__).resolve().parent.parent / "eval" / "phase3" / "objects.yaml")
+    labels["objects"] = [o for o in labels["objects"] if o["phrase"] == "teddy bear"]
+    frames = {"fr1/room": list(TUMDatasetSource(ROOM.parent, require_pose=False))}
+    truth = ground_truth(labels, frames)["teddy bear"]
+    frame = frame_at(frames["fr1/room"], truth.points[0].rgb)
+    jpeg = cv2.imencode(".jpg", cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR))[1].tobytes()
+    best = max(model.detect([jpeg], "teddy bear")[0], key=lambda b: b["score"])
+    mask = cv2.imdecode(np.frombuffer(model.segment(jpeg, best["box"]), np.uint8), cv2.IMREAD_GRAYSCALE) > 0
+    assert frame.depth is not None and frame.pose is not None
+    position = mask_position(mask, frame.depth, frame.intrinsics.K, frame.pose.matrix)
+    assert position is not None and float(np.linalg.norm(position.xyz - truth.xyz)) < 0.30

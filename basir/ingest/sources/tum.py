@@ -28,6 +28,15 @@ class _Entry:
     pose: Pose | None
 
 
+def tum_world(root: str | Path) -> str:
+    """The motion-capture world a TUM sequence's ground truth is in: one per Freiburg room/sensor setup."""
+    name = Path(root).name
+    for room in ("freiburg1", "freiburg2", "freiburg3"):
+        if room in name:
+            return f"tum-{room}"
+    return f"tum-{name}"[:64]
+
+
 class TUMDatasetSource:
     """Iterate a TUM-layout dataset as `Frame`s with depth (metres) and ground-truth pose."""
 

@@ -4,6 +4,8 @@ Pure numpy, vectorised, no I/O. Conventions (see basir.core.types):
     * Camera frame: x right, y down, z forward.
     * T_world_cam takes camera-frame points to the world frame.
     * Points are N x 3 arrays; a single point may be a length-3 vector.
+    * World up (gravity): +y in a WebXR / ARCore world, +z in the TUM motion-capture world. Frames
+      say which in the protocol's `up` field; directions are measured perpendicular to it.
 """
 
 from __future__ import annotations
@@ -15,6 +17,9 @@ import numpy as np
 
 if TYPE_CHECKING:
     from basir.core.types import Frame
+
+WEBXR_UP = (0.0, 1.0, 0.0)  # the phone page's WebXR reference space
+TUM_UP = (0.0, 0.0, 1.0)  # TUM ground truth (Freiburg motion capture: camera heights are in z)
 
 # ---------------------------------------------------------------------------
 # Rotations and rigid transforms

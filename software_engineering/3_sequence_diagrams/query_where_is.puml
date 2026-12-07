@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Query — "where is the chair?" (Phase 1, as built; Phase 3 adds directions)
+title Query — "where is the teddy bear?" (as built: Phase 1 memory + Phase 3 position and directions)
 autonumber "<b>0"
 
 actor User as user
@@ -10,13 +10,15 @@ participant "Gemma 4\n(llama.cpp)" as llm
 participant "MemoryLocator\n(basir/memory/locator.py)" as loc
 participant "WorkerPerception →\nGPU worker" as gpu
 database "MemoryStore\n(Postgres + pgvector)" as store
+participant "IngestState\n(current poses)" as poses
 participant "SightingLinks\n(basir/api/memory.py)" as links
+participant "MapManager\n(3D map)" as map
 
 user -> ui : "Where is the chair?" (voice or text)
 ui -> ask : transcript / text
 ask -> llm : question + find_object tool
 llm --> ask : find_object(phrase, phrase_en = "chair")
-ask -> loc : find(phrase, since_minutes, phrase_en)
+ask -> loc : find(phrase, since_minutes, phrase_en, from_device)
 loc -> gpu : embed_text([phrase]) (SigLIP 2, multilingual)
 gpu --> loc : text vector
 loc -> store : nearest(vector, k = 20, since)\n(HNSW cosine)
@@ -28,7 +30,15 @@ opt keyframes without a cached result
   gpu --> loc : boxes + scores per frame
   loc -> store : cache_boxes (a miss is cached as [])
 end
-loc -> loc : rank(): frames with det ≥ 0.35;\nscore = 0.4·sim + 0.4·det + 0.2·recency;\npick(): best + up to 2 older, ≥ 2 min apart
+loc -> loc : rank(): frames with det ≥ 0.35;\nscore = 0.4·sim + 0.4·det + 0.2·recency
+loop top 5 ranked frames with depth and pose
+  loc -> gpu : segment(keyframe, box) (SAM 2.1 tiny; LRU of 64 masks)
+  loc -> store : depth(keyframe), session_frame(session)
+  loc -> loc : mask_position(): erode 3 px, back-project,\nmedian world point (box centre if no mask)
+end
+loc -> loc : choose(): best + others > 0.5 m away in the same world\n(no positions: pick(), ≥ 2 min apart)
+loc -> poses : current_pose(from_device) (≤ 30 s old)
+loc -> loc : directions() only if the pose is in the sighting's world:\nbearing, distance, height → "about 30° to your right, 2.1 m"
 alt nothing passes 0.35
   loc --> ask : FindResult(not_found)
   ask -> llm : tool result
@@ -39,8 +49,10 @@ else found
   ask -> links : url(best sighting, phrase)
   links -> links : sign (HMAC, 24 h);\nprefetch(): start render_sighting
   links -> gpu : segment(keyframe, box) (SAM 2.1 tiny)
-  ask --> ui : {"type": "sighting", seen, image}
-  llm --> ask : "I saw your chair 3 minutes ago.\nThe picture is on your screen."
+  ask --> ui : {"type": "sighting", seen, image, position, directions}
+  ask -> map : on_sighting → add_marker(device in the same world)
+  map --> ui : {"type": "marker"} → sphere + label in the 3D map
+  llm --> ask : "It is about two metres away, a bit to your right,\nlower than your phone. Seen 3 minutes ago."
   ask --> ui : answer text + speech
   ui -> links : GET /memory/sighting.jpg?…&s=signature
   links --> ui : keyframe with the mask and box\n(already rendered, or awaited)

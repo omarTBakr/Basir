@@ -96,8 +96,12 @@ class AskSession:
         mode: str = "voice",
         trace: Trace | None = None,
         sighting_url: Callable[[Sighting, str], str] | None = None,
+        device: str | None = None,
+        on_sighting: Callable[[Sighting, str], None] | None = None,
     ) -> None:
         self.llm = llm
+        self.device = device  # the asking phone: directions are given from its current pose
+        self.on_sighting = on_sighting  # e.g. put a marker in the 3D map
         self.sighting_url = sighting_url  # signs the image URL sent with a "sighting" event
         self.locator = locator
         self.send = send
@@ -242,7 +246,7 @@ class AskSession:
                 }
             )
             for call in calls:
-                result = await run_tool(call.name, call.arguments, self.locator)
+                result = await run_tool(call.name, call.arguments, self.locator, from_device=self.device)
                 ASK_TOOL_CALLS.labels(call.name, result.status).inc()
                 self.trace("tool", name=call.name, arguments=call.arguments, result=asdict(result))
                 await self.send({"type": "tool", "name": call.name, "phrase": result.phrase, "status": result.status})
@@ -264,8 +268,17 @@ class AskSession:
             "device": best.device,
             "keyframe_id": best.keyframe_id,
         }
+        if best.position is not None:
+            event["position"] = best.position
+        if best.directions:
+            event["directions"], event["direction"] = best.directions, best.direction
         if self.sighting_url is not None:
             event["image"] = self.sighting_url(best, result.phrase)
+        if self.on_sighting is not None:
+            try:
+                self.on_sighting(best, result.phrase)
+            except Exception as e:  # a map marker must never break an answer
+                logger.warning("Showing the sighting failed: %s", e)
         await self.send(event)
 
     async def _speak(self, sentences: asyncio.Queue[str | None], started: float) -> None:

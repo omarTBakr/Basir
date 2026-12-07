@@ -1,0 +1,64 @@
+@startuml
+!include ../_style.iuml
+title Spatial memory — basir/spatial (as built, Phase 3 on TUM)
+
+package "basir.spatial.locate3d" {
+  class ObjectPosition {
+    xyz: world metres
+    spread_m
+    depth_fraction
+    pixels
+    +as_list()
+  }
+  class "mask_position(mask, depth_m, K, T_world_cam)" as mp << (F,#dddddd) function >>
+  class "box_mask(shape, box)" as bm << (F,#dddddd) function >>
+}
+
+package "basir.spatial.directions" {
+  class Direction {
+    bearing_deg (+ right)
+    distance_m (horizontal)
+    height_m (along up)
+    text
+  }
+  class CurrentPose {
+    device, session
+    pose: T_world_cam
+    wall, up, world
+  }
+  class "directions(target, T_world_cam, up)" as dir << (F,#dddddd) function >>
+  class "describe(bearing, distance, height)" as desc << (F,#dddddd) function >>
+}
+
+package "basir.spatial.evaluate" {
+  class Truth {
+    phrase, xyz
+    views_apart_m
+    points: list[LabelPoint]
+  }
+  class "ground_truth / bearing_error /\nsummarize / meets_targets" as ev << (F,#dddddd) function >>
+}
+
+package "basir.memory.replay" {
+  class Fed
+  class FixedPose
+  class "feed(memory, root, device) /\nreplay_memory(settings, dsn, dir)" as feed << (F,#dddddd) function >>
+}
+
+class "MemoryLocator\n(basir.memory.locator)" as loc
+class "IngestState\n(basir.api.ingest)" as ingest
+class "scripts/eval_spatial.py\n(MLflow phase3-spatial)" as evalscript
+
+mp ..> ObjectPosition
+mp ..> bm : no SAM mask
+dir ..> Direction
+dir ..> desc
+loc ..> mp
+loc ..> dir
+loc --> CurrentPose : from PoseSource
+ingest *-- "per device" CurrentPose
+FixedPose ..> CurrentPose
+evalscript ..> feed
+evalscript ..> ev
+ev ..> dir
+@enduml

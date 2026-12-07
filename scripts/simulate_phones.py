@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from basir.api.phone_simulator import record, simulate
 from basir.ingest.datasets.prepare import dataset_dir
-from basir.ingest.sources.tum import TUMDatasetSource
+from basir.ingest.sources.tum import TUMDatasetSource, tum_world
 
 logger = logging.getLogger("simulate_phones")
 
@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         root = dataset_dir(args.dataset)
-        frames = record(TUMDatasetSource(root, require_pose=False), max_frames=args.max_frames)
+        frames = record(TUMDatasetSource(root, require_pose=False), max_frames=args.max_frames, world=tum_world(root))
     except (FileNotFoundError, ValueError) as e:
         logger.error("%s", e)
         return 1

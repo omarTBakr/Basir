@@ -39,7 +39,7 @@ from basir.api.pairing import PairingRequests
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
 from basir.api.worker import InferenceBackend, ProcessBackend
-from basir.ask.tools import NoMemoryYet
+from basir.ask.tools import NoMemoryYet, Sighting
 from basir.memory.locator import MemoryLocator
 from basir.memory.service import open_memory
 from basir.pipelines.airflow_client import credentials
@@ -58,12 +58,6 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
         await asyncio.to_thread(engine.start)
         memory, why = await open_memory(settings, engine)
         app.state.memory, app.state.memory_off_reason = memory, why
-        if memory is not None:
-            app.state.ask.locator = MemoryLocator(
-                memory.store, memory.perception, settings.locate_top_k, settings.locate_det_min
-            )
-        else:
-            app.state.ask.locator = NoMemoryYet(why)
         bus = InProcessFrameBus(settings.ingest_queue_size)
         devices = DeviceRegistry()
         maps = MapManager(settings)
@@ -79,6 +73,17 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             settings.datasets_dir,
             memory=memory,
         )
+        if memory is not None:
+            app.state.ask.locator = MemoryLocator(
+                memory.store,
+                memory.perception,
+                settings.locate_top_k,
+                settings.locate_det_min,
+                poses=app.state.ingest,
+            )
+        else:
+            app.state.ask.locator = NoMemoryYet(why)
+        app.state.ask.on_sighting = functools.partial(_mark_sighting, app.state.ingest)
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
         task = asyncio.create_task(batcher.run())
         try:
@@ -114,3 +119,12 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
     return app
+
+
+def _mark_sighting(ingest: IngestState, sighting: Sighting, phrase: str) -> None:
+    """Put the found object in the 3D map of every phone streaming in the world it was seen in."""
+    if sighting.position is None or sighting.world is None:
+        return
+    for device, pose in list(ingest.poses.items()):
+        if pose.world == sighting.world:
+            ingest.maps.add_marker(device, phrase, sighting.position, sighting.seen)

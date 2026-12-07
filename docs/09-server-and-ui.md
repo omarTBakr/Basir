@@ -170,6 +170,8 @@ Each phone holds one WebSocket at **`/ws/stream/{device_id}`**. The format is de
 | `intrinsics` | no | `{"fx", "fy", "cx", "cy", "width", "height"}` of the colour image |
 | `depth` | no | `{"width", "height", "scale"}`; `scale` = metres per unit (ARCore DEPTH16: `0.001`) |
 | `jpeg_bytes` | with `depth` | Length of the JPEG part, so the depth that follows can be found |
+| `up` | no | The world's up direction, 3 numbers (default `[0, 1, 0]`, WebXR; TUM replays send `[0, 0, 1]`) |
+| `world` | no | Name of the world the pose is in (`[A-Za-z0-9_-]`, up to 64); default: the session itself. Positions are compared and directions given only within one world ([27](27-spatial-memory.md)) |
 
 Without `depth`, everything after the header is the JPEG. The live map needs `depth`, `pose` and `intrinsics`.
 

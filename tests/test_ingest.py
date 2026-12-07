@@ -122,3 +122,20 @@ def test_connection_gauge_follows_connections(client: TestClient) -> None:
     with client.websocket_connect("/ws/stream/gauge-a"):
         assert gauge() == before + 1
     wait_until(lambda: gauge() == before)
+
+
+def test_the_current_pose_is_the_latest_and_expires() -> None:
+    import time as _time
+
+    import numpy as np
+
+    from basir.api.ingest import IngestState
+    from basir.spatial.directions import CurrentPose
+
+    state = IngestState(None, None, "cpu", None, None, None, None)  # type: ignore[arg-type]
+    now = _time.time()
+    state.poses["a"] = CurrentPose("a", "s-a", np.eye(4), now - 5, (0.0, 1.0, 0.0), "s-a")
+    state.poses["b"] = CurrentPose("b", "s-b", np.eye(4), now - 1, (0.0, 0.0, 1.0), "tum-freiburg1")
+    assert state.current_pose("a").device == "a"  # type: ignore[union-attr]
+    assert state.current_pose().device == "b"  # type: ignore[union-attr]  # the most recent phone
+    assert state.current_pose("a", max_age_s=2) is None and state.current_pose("nobody") is None

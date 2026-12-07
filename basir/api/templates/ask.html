@@ -66,7 +66,8 @@
         case "user": if (partial) { partial.textContent = e.text; partial = null; } else bubble("you", e.text); answer = null; busy(true); status("Thinking…"); break;
         case "tool": bubble("note muted", e.status === "no_memory" ? `Looked for “${e.phrase}”: nothing remembered yet` : `Looked for “${e.phrase}”: ${e.status.replace("_", " ")}`); break;
         case "sighting": {
-          const card = bubble("note sighting", `${e.phrase}: seen ${e.seen} on ${e.device}`);
+          const where = e.directions ? ` · ${e.directions}` : "";
+          const card = bubble("note sighting", `${e.phrase}: seen ${e.seen} on ${e.device}${where}`);
           if (e.image) { const img = document.createElement("img"); img.src = e.image; img.alt = `Where ${e.phrase} was seen`; img.style.cssText = "display:block;max-width:100%;max-height:360px;margin-top:6px;border-radius:8px"; card.appendChild(img); }
           break;
         }

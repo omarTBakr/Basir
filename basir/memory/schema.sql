@@ -27,3 +27,15 @@ CREATE TABLE IF NOT EXISTS detections (
     boxes       jsonb NOT NULL,                -- [{"box": [x0, y0, x1, y1], "score": s}, ...] in pixels
     PRIMARY KEY (keyframe_id, phrase, model)
 );
+
+-- Phase 3: the world each session's poses are in. Positions are only compared, grouped or turned into
+-- directions within one world. A phone (WebXR) session is its own world (its origin is where AR started);
+-- TUM sequences of one motion-capture room share one ("tum-freiburg1"). The AprilTag home frame will
+-- later map worlds into one home.
+CREATE TABLE IF NOT EXISTS memory_sessions (
+    session     text PRIMARY KEY,
+    device      text NOT NULL,
+    world       text NOT NULL,
+    world_up    real[] NOT NULL,               -- gravity "up" in that world: [0,1,0] WebXR, [0,0,1] TUM
+    created     timestamptz NOT NULL DEFAULT now()
+);

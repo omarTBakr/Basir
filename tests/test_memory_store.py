@@ -12,7 +12,7 @@ import time
 import numpy as np
 import pytest
 
-from basir.memory.store import MemoryStore, NewKeyframe, memory_dsn
+from basir.memory.store import MemoryStore, NewKeyframe, SessionFrame, memory_dsn
 from utilities.config import Settings
 
 pytestmark = [pytest.mark.anyio, pytest.mark.pg]
@@ -78,3 +78,15 @@ async def test_detections_are_cached_and_go_with_their_session(store: MemoryStor
     assert await store.delete_session("s1") == 1
     assert await store.count() == 0 and not (store.keyframe_dir / "s1").exists()
     assert await store.cached_boxes([kf.id], "keys", "dino") == {}
+
+
+async def test_a_posed_session_records_its_world_and_up(store: MemoryStore) -> None:
+    pose = [float(v) for v in np.eye(4).reshape(-1)]
+    frame = NewKeyframe(
+        "sim", "room", time.time(), 1.0, b"\xff\xd8", 640, 480, _unit(1), pose=pose, up=[0, 0, 1], world="tum-freiburg1"
+    )
+    await store.insert(frame)
+    assert await store.session_frame("room") == SessionFrame("tum-freiburg1", (0.0, 0.0, 1.0))
+    assert await store.session_frame("phone_x") == SessionFrame("phone_x", (0.0, 1.0, 0.0))  # never seen: its own
+    await store.delete_session("room")
+    assert (await store.session_frame("room")).world == "room"

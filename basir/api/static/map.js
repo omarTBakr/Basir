@@ -34,6 +34,41 @@ cameraMarker.visible = false;
 world.add(cameraMarker);
 let trailPoints = [];
 
+// Found objects (Ask answers): a sphere, a label drawn on a canvas, and a line from the phone. Fade after 5 min.
+const MARKER_TTL_MS = 5 * 60 * 1000;
+const markers = new THREE.Group();
+world.add(markers);
+function labelSprite(text) {
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  ctx.font = "bold 28px system-ui, sans-serif";
+  canvas.width = Math.ceil(ctx.measureText(text).width) + 24; canvas.height = 44;
+  ctx.font = "bold 28px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(12, 14, 16, 0.75)"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#ffb03b"; ctx.fillText(text, 12, 31);  // text is drawn as pixels: no HTML involved
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false }));
+  sprite.scale.set(canvas.width / canvas.height * 0.12, 0.12, 1);
+  return sprite;
+}
+function addMarker(m) {
+  const at = new THREE.Vector3(...m.xyz);
+  const item = new THREE.Group();
+  item.userData.expires = (m.at ? m.at * 1000 : Date.now()) + MARKER_TTL_MS;
+  const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.06, 20, 14), new THREE.MeshBasicMaterial({ color: 0xffb03b }));
+  sphere.position.copy(at);
+  const label = labelSprite(`${m.label} · ${m.seen}`);
+  label.position.copy(at); label.center.set(0.5, -0.6);  // just above the sphere
+  item.add(sphere, label);
+  if (cameraMarker.visible) {
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([cameraMarker.position.clone(), at]),
+      new THREE.LineDashedMaterial({ color: 0xffb03b, dashSize: 0.05, gapSize: 0.04 }));
+    line.computeLineDistances(); item.add(line);
+  }
+  markers.add(item);
+}
+function clearMarkers() { while (markers.children.length) markers.remove(markers.children[0]); }
+setInterval(() => { for (const item of [...markers.children]) if (Date.now() > item.userData.expires) markers.remove(item); }, 10000);
+
 function reserve(n) {
   if (n <= capacity) return;
   const size = Math.max(n, capacity * 2, 1 << 18);
@@ -45,6 +80,7 @@ function reserve(n) {
 }
 
 function clearPoints() {
+  clearMarkers();
   count = 0; trailPoints = []; geometry.setDrawRange(0, 0);
   trailGeometry.setFromPoints([]); cameraMarker.visible = false; updateStats();
 }
@@ -126,7 +162,8 @@ function openLive() {
   ws.onmessage = (e) => {
     if (typeof e.data !== "string") return append(...unpack(e.data));
     const m = JSON.parse(e.data);
-    if (m.type === "meta") { setTrail(m.trail); updateStats(m); }
+    if (m.type === "meta") { setTrail(m.trail); updateStats(m); clearMarkers(); (m.markers || []).forEach(addMarker); }
+    if (m.type === "marker") addMarker(m);
     if (m.type === "stats") {
       trailPoints.push(new THREE.Vector3(...m.camera)); setTrail(trailPoints.map((v) => [v.x, v.y, v.z]));
       if ($("follow").checked) controls.target.lerp(cameraMarker.getWorldPosition(new THREE.Vector3()), 0.25);

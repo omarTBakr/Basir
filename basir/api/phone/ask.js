@@ -99,7 +99,8 @@ function showSighting(e) {
   for (const prefix of ["overlay", "ask"]) {
     const card = $(`${prefix}-sighting`);
     if (!e) { card.hidden = true; card.classList.remove("big"); continue; }
-    $(`${prefix}-sighting-text`).textContent = `${e.phrase} · seen ${e.seen}${e.device ? ` · ${e.device}` : ""}`;
+    const where = e.directions ? ` · ${e.directions}` : "";
+    $(`${prefix}-sighting-text`).textContent = `${e.phrase} · seen ${e.seen}${where}${e.device ? ` · ${e.device}` : ""}`;
     if (e.image) $(`${prefix}-sighting-img`).src = e.image;
     $(`${prefix}-sighting-img`).hidden = !e.image;
     card.hidden = false;

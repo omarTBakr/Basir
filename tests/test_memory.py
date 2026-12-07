@@ -17,8 +17,9 @@ from basir.ask.tools import Sighting
 from basir.memory.gate import CandidateGate, Novelty, sharpness
 from basir.memory.locator import Candidate, MemoryLocator, pick, rank
 from basir.memory.models import mask_overlay
-from basir.memory.service import KeyframeMemory
-from basir.memory.store import Keyframe, NewKeyframe, memory_dsn
+from basir.memory.service import KeyframeMemory, WorkerPerception
+from basir.memory.store import Keyframe, NewKeyframe, SessionFrame, memory_dsn
+from basir.spatial.directions import CurrentPose
 from utilities.config import Settings
 
 pytestmark = pytest.mark.anyio
@@ -119,6 +120,8 @@ class FakeStore:
         self.root = root
         self.keyframes = keyframes
         self.cache: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        self.depths: dict[str, float] = {}  # keyframe id → constant depth (m)
+        self.worlds: dict[str, str] = {}  # session → world
         for kf in keyframes:
             (root / kf.jpeg_path).parent.mkdir(parents=True, exist_ok=True)
             (root / kf.jpeg_path).write_bytes(_jpeg())
@@ -139,6 +142,13 @@ class FakeStore:
     def path(self, keyframe: Keyframe) -> Path:
         return self.root / keyframe.jpeg_path
 
+    async def session_frame(self, session: str) -> SessionFrame:
+        return SessionFrame(self.worlds.get(session, session), (0.0, 0.0, 1.0))
+
+    async def depth(self, keyframe: Keyframe) -> np.ndarray | None:
+        d = self.depths.get(keyframe.id)
+        return None if d is None else np.full((keyframe.height, keyframe.width), d, np.float32)
+
 
 class FakePerception:
     detector_name = "fake-dino"
@@ -150,6 +160,12 @@ class FakePerception:
 
     async def embed_text(self, texts: list[str]) -> np.ndarray:
         return np.ones((len(texts), 4), np.float32) / 2
+
+    async def segment(self, jpeg: bytes, box: list[float]) -> bytes:
+        mask = np.zeros((480, 640), np.uint8)
+        x0, y0, x1, y1 = (round(v) for v in box)
+        mask[y0:y1, x0:x1] = 255
+        return cv2.imencode(".png", mask)[1].tobytes()
 
     async def detect(self, jpegs: list[bytes], phrase: str) -> list[list[dict[str, Any]]]:
         self.detect_calls += 1
@@ -328,3 +344,89 @@ def test_the_dsn_comes_from_the_stack_env(tmp_path: Path) -> None:
         memory_dsn(Settings(_env_file=tmp_path / "none.env", memory_db_url="postgresql://x/y"), env)
         == "postgresql://x/y"
     )
+
+
+# --- Phase 3: positions, places, directions ----------------------------------------------------
+
+INTRINSICS = {"fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480}
+FACING_X = [0, 0, 1, 0, -1, 0, 0, 0, 0, -1, 0, 1.4, 0, 0, 0, 1]  # z-up world, camera looks along +x at 1.4 m
+
+
+def _posed(kid: str, t_wall: float, session: str = "s1", similarity: float = 0.1) -> Keyframe:
+    return Keyframe(
+        kid,
+        "sim",
+        session,
+        t_wall,
+        f"{session}/{kid}.jpg",
+        640,
+        480,
+        [float(v) for v in FACING_X],
+        f"{session}/{kid}.png",
+        similarity,
+        INTRINSICS,
+    )
+
+
+class Poses:
+    def __init__(self, pose: CurrentPose | None) -> None:
+        self.pose = pose
+        self.asked: list[str | None] = []
+
+    def current_pose(self, device: str | None = None) -> CurrentPose | None:
+        self.asked.append(device)
+        return self.pose
+
+
+async def test_sightings_in_the_same_place_are_one_object_and_another_place_is_kept(tmp_path: Path) -> None:
+    now = time.time()
+    keyframes = [_posed("a", now - 60, similarity=0.3), _posed("b", now - 900, similarity=0.2), _posed("c", now - 1800)]
+    store = FakeStore(tmp_path, keyframes)
+    store.depths = {"a": 2.0, "b": 2.1, "c": 4.0}  # a and b: the same spot; c: 2 m further
+    result = await MemoryLocator(store, FakePerception({0: 0.9, 1: 0.8, 2: 0.7})).find("keys", phrase_en="keys")
+    assert [s.keyframe_id for s in result.sightings] == ["a", "c"]
+    assert result.sightings[0].position is not None and result.sightings[0].position[0] == pytest.approx(2.0, abs=0.05)
+    assert result.sightings[0].directions is None  # nobody's current pose: where, but no way there
+
+
+async def test_directions_come_from_the_asking_phone_in_the_same_world(tmp_path: Path) -> None:
+    now = time.time()
+    store = FakeStore(tmp_path, [_posed("a", now - 60, session="room")])
+    store.depths, store.worlds = {"a": 2.0}, {"room": "tum-freiburg1"}
+    behind = np.array(FACING_X, dtype=np.float64).reshape(4, 4) @ np.diag([-1.0, 1.0, -1.0, 1.0])  # turned around
+    here = CurrentPose("sim", "desk", behind, now, (0.0, 0.0, 1.0), "tum-freiburg1")
+    poses = Poses(here)
+    found = await MemoryLocator(store, FakePerception({0: 0.9}), poses=poses).find(
+        "keys", phrase_en="keys", from_device="sim"
+    )
+    assert poses.asked == ["sim"]
+    # The box is in the image's top-left: seen from behind, the object is behind and to the right, and higher.
+    direction = found.sightings[0].direction
+    assert direction is not None and 120 < direction["bearing_deg"] < 170 and direction["height_m"] > 0.25
+    assert found.sightings[0].directions == "about 150° to your right, about 2.3 m away, higher than your phone"
+
+    elsewhere = CurrentPose("phone", "phone_x", behind, now, (0.0, 1.0, 0.0), "phone_x")
+    other = await MemoryLocator(store, FakePerception({0: 0.9}), poses=Poses(elsewhere)).find("keys", phrase_en="keys")
+    assert other.sightings[0].position is not None and other.sightings[0].directions is None  # another world
+
+
+async def test_a_keyframe_without_depth_falls_back_to_time_apart(tmp_path: Path) -> None:
+    now = time.time()
+    store = FakeStore(tmp_path, [_posed("a", now - 60, similarity=0.3), _posed("b", now - 900)])
+    result = await MemoryLocator(store, FakePerception({0: 0.9, 1: 0.8})).find("keys", phrase_en="keys")
+    assert [s.keyframe_id for s in result.sightings] == ["a", "b"] and result.sightings[0].position is None
+
+
+async def test_a_mask_is_made_once_for_the_locator_and_the_picture() -> None:
+    class Backend:
+        calls = 0
+
+        async def request(self, kind: str, payload: Any) -> bytes:
+            Backend.calls += 1
+            return b"png"
+
+    perception = WorkerPerception(Backend())
+    assert await perception.segment(b"jpeg", [1.0, 2.0, 3.0, 4.0]) == b"png"
+    assert await perception.segment(b"jpeg", [1.0, 2.0, 3.0, 4.04]) == b"png"  # same box at 0.1 px
+    await perception.segment(b"other", [1.0, 2.0, 3.0, 4.0])
+    assert Backend.calls == 2

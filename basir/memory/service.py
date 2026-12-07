@@ -11,7 +11,9 @@ If the database cannot be reached at start, the memory stays off and `find_objec
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from dataclasses import dataclass, field
+import hashlib
 import logging
 from typing import Any
 
@@ -26,6 +28,7 @@ from basir.memory.store import MemoryStore, NewKeyframe
 logger = logging.getLogger("basir.memory")
 
 QUEUE_SIZE = 32
+MASK_CACHE = 64
 EMBED_BATCH = 8
 
 CANDIDATES = Counter(
@@ -42,6 +45,7 @@ class WorkerPerception:
 
     def __init__(self, backend: Any) -> None:
         self.backend = backend
+        self._masks: OrderedDict[tuple[bytes, tuple[float, ...]], bytes] = OrderedDict()
 
     async def embed_images(self, jpegs: list[bytes]) -> np.ndarray:
         return np.asarray(await self.backend.request("embed_images", jpegs), dtype=np.float32)
@@ -53,7 +57,16 @@ class WorkerPerception:
         return list(await self.backend.request("detect", (jpegs, phrase)))
 
     async def segment(self, jpeg: bytes, box: list[float]) -> bytes:
-        return bytes(await self.backend.request("segment", (jpeg, box)))
+        """SAM 2 mask PNG; the last `MASK_CACHE` are kept, so the locator's 3D step and the picture share one."""
+        key = (hashlib.blake2b(jpeg, digest_size=16).digest(), tuple(round(v, 1) for v in box))
+        if (png := self._masks.get(key)) is not None:
+            self._masks.move_to_end(key)
+            return png
+        png = bytes(await self.backend.request("segment", (jpeg, box)))
+        self._masks[key] = png
+        while len(self._masks) > MASK_CACHE:
+            self._masks.popitem(last=False)
+        return png
 
 
 @dataclass
@@ -67,6 +80,8 @@ class Candidate:
     intrinsics: dict[str, float] | None
     depth: bytes | None
     depth_meta: dict[str, float] | None
+    up: list[float] | None = None
+    world: str | None = None
 
 
 @dataclass
@@ -110,6 +125,8 @@ class KeyframeMemory:
         intrinsics: dict[str, float] | None = None,
         depth: bytes | None = None,
         depth_meta: dict[str, float] | None = None,
+        up: list[float] | None = None,
+        world: str | None = None,
     ) -> bool:
         """Called for every received frame; True when it was queued as a keyframe candidate."""
         phone = self.phones.get(device)
@@ -121,7 +138,9 @@ class KeyframeMemory:
         if not phone.gate.offer(jpeg, wall, matrix):
             return False
         try:
-            self.queue.put_nowait(Candidate(device, session, wall, t_sensor, jpeg, pose, intrinsics, depth, depth_meta))
+            self.queue.put_nowait(
+                Candidate(device, session, wall, t_sensor, jpeg, pose, intrinsics, depth, depth_meta, up, world)
+            )
         except asyncio.QueueFull:
             self.dropped += 1
             STORED.labels("dropped").inc()
@@ -167,6 +186,8 @@ class KeyframeMemory:
                     pose=c.pose,
                     intrinsics=c.intrinsics,
                     depth_png=_depth_png(c, (width, height)),
+                    up=c.up,
+                    world=c.world,
                 )
             )
         except Exception as e:

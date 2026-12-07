@@ -19,6 +19,7 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
 from basir.api.protocol import FrameHeader, encode_frame
+from basir.core.geometry import TUM_UP
 from basir.ingest.sources.base import FrameSource
 
 JPEG_QUALITY = 80
@@ -69,7 +70,10 @@ def _depth_mm(depth_m: np.ndarray, width: int | None) -> np.ndarray:
 
 
 def record(
-    source: FrameSource, max_frames: int | None = None, depth_width: int | None = ARCORE_DEPTH_WIDTH
+    source: FrameSource,
+    max_frames: int | None = None,
+    depth_width: int | None = ARCORE_DEPTH_WIDTH,
+    world: str | None = None,
 ) -> list[RecordedFrame]:
     """Encode a source's frames as they would leave a phone: JPEG colour, depth, pose and intrinsics.
 
@@ -92,6 +96,8 @@ def record(
             depth={"width": depth.shape[1], "height": depth.shape[0], "scale": DEPTH_SCALE}
             if depth is not None
             else None,
+            up=list(TUM_UP) if frame.pose is not None else None,
+            world=world if frame.pose is not None else None,
         )
         frames.append(RecordedFrame(header, jpeg.tobytes(), depth.tobytes() if depth is not None else None))
         if max_frames is not None and len(frames) >= max_frames:

@@ -65,6 +65,7 @@ class AskServices:
     settings: Settings
     monitor: AskMonitor = field(default_factory=AskMonitor)
     sighting_url: Any = None  # (Sighting, phrase) -> signed image URL (basir.api.memory.SightingLinks.url)
+    on_sighting: Any = None  # (Sighting, phrase) -> None: the Console puts a marker in the 3D maps
 
     def __post_init__(self) -> None:
         attach_log_handler(self.monitor)  # the newest Console's monitor gets the Ask log lines
@@ -79,7 +80,14 @@ class AskServices:
             sighting_url=sighting_url,
         )
 
-    def session(self, send: Any, mode: str, speak: bool = True, conversation: Conversation | None = None) -> AskSession:
+    def session(
+        self,
+        send: Any,
+        mode: str,
+        speak: bool = True,
+        conversation: Conversation | None = None,
+        device: str | None = None,
+    ) -> AskSession:
         s = self.settings
         return AskSession(
             self.llm,
@@ -92,6 +100,8 @@ class AskServices:
             mode=mode,
             trace=conversation.record if conversation else None,
             sighting_url=self.sighting_url,
+            device=device,
+            on_sighting=self.on_sighting,
         )
 
 
@@ -182,7 +192,7 @@ async def _converse(websocket: WebSocket, mode: str, client: str) -> None:
             else:
                 await websocket.send_text(json.dumps(event, ensure_ascii=False))
 
-    session = services.session(send, mode=mode, conversation=conversation)
+    session = services.session(send, mode=mode, conversation=conversation, device=client if mode == "phone" else None)
     try:
         await _run_conversation(websocket, services, session, conversation, send)
     finally:

@@ -12,6 +12,7 @@ Server -> browser:
     binary b"P" + u32 n + float32 xyz * n + uint8 rgb * n                                     points
     text   {"type": "stats", "voxels", "keyframes", "camera": [x, y, z], "fuse_ms"}           per keyframe
     text   {"type": "reset"}                                                                  map cleared
+    text   {"type": "marker", "label", "xyz": [x, y, z], "seen", "at"}                        an Ask answer's object
 
 The first `P` messages after `meta` are the whole map; later ones are only the new voxels.
 """
@@ -47,6 +48,8 @@ TARGET_COLUMNS = 160  # pixel stride is chosen so about this many columns are fu
 SNAPSHOT_CHUNK = 200_000  # points per binary message when sending the whole map
 SUBSCRIBER_QUEUE = 64
 SAVED_CLOUD_MAX_POINTS = 600_000
+MAX_MARKERS = 10  # per map: the latest found objects
+MARKER_TTL_S = 300.0
 MAP_EXPERIMENT = "console-live-map"
 CLOUD_EXPERIMENTS = ("phase0-pointcloud", MAP_EXPERIMENT)
 POLICY_VIOLATION, TRY_AGAIN_LATER = 1008, 1013  # WebSocket close codes
@@ -85,6 +88,12 @@ class MapSession:
     task: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_active: float = field(default_factory=time.monotonic)  # last frame, or last browser leaving
+    markers: list[dict[str, Any]] = field(default_factory=list)
+
+    def live_markers(self, now: float | None = None) -> list[dict[str, Any]]:
+        now = time.time() if now is None else now
+        self.markers = [m for m in self.markers if now - m["at"] < MARKER_TTL_S][-MAX_MARKERS:]
+        return self.markers
 
     def meta(self) -> dict[str, Any]:
         return {
@@ -94,6 +103,7 @@ class MapSession:
             "keyframes": self.keyframes,
             "voxel_m": self.vmap.voxel,
             "trail": self.trail,
+            "markers": self.live_markers(),
         }
 
     def broadcast(self, message: bytes | str) -> None:
@@ -152,6 +162,23 @@ class MapManager:
         session.wake.set()
         if session.task is None or session.task.done():
             session.task = asyncio.create_task(self._fuse_loop(session))
+
+    def add_marker(self, device: str, label: str, xyz: list[float], seen: str) -> bool:
+        """Show a found object in `device`'s map (its world); False if that phone has no live map."""
+        session = self.sessions.get(device)
+        if session is None:
+            return False
+        marker = {
+            "type": "marker",
+            "label": label[:60],
+            "xyz": [float(v) for v in xyz],
+            "seen": seen,
+            "at": time.time(),
+        }
+        session.markers.append(marker)
+        session.live_markers()
+        session.broadcast(json.dumps(marker))
+        return True
 
     def disconnected(self, device: str) -> None:
         """The phone left: its map stays for `map_idle_ttl_s` (so it can still be saved), then is evicted."""

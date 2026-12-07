@@ -22,6 +22,7 @@ dependencies = [
     "psycopg[binary,pool]>=3.3",
     "pydantic>=2.14.3",
     "python-multipart>=0.0.20",
+    "pyyaml>=6",
     "torch>=2.15.0",
     "torchvision>=0.29.2",
     "tqdm>=4.70.1",
@@ -39,6 +40,7 @@ dev = [
     "pytest>=9.2.0",
     "ruff==0.15.4",
     "scipy>=1.18.1",
+    "types-pyyaml>=6.0.12.20261206",
     "types-tqdm>=4.67.0",
 ]
 

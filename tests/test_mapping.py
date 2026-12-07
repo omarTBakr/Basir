@@ -229,3 +229,18 @@ def test_reset_waits_for_a_running_fuse_step(
     assert kinds == ["points", "stats", "reset"]  # the whole fuse step, then the reset; never interleaved
     xyz, _ = unpack_points(messages[0])  # type: ignore[arg-type]
     assert np.isfinite(xyz).all()
+
+
+def test_a_found_object_is_marked_in_a_live_map_and_kept_for_new_viewers(tmp_path: Path) -> None:
+    maps = manager(tmp_path)
+    assert not maps.add_marker("nobody", "keys", [0, 0, 0], "now")  # no map: nothing to mark
+    session = maps.session("sim")
+    assert session is not None
+    viewer: asyncio.Queue[bytes | str] = asyncio.Queue(8)
+    session.subscribers.add(viewer)
+    assert maps.add_marker("sim", "teddy bear", [1.5, 0.8, 0.9], "1 minute ago")
+    sent = json.loads(viewer.get_nowait())  # type: ignore[arg-type]
+    assert sent["type"] == "marker" and sent["label"] == "teddy bear" and sent["xyz"] == [1.5, 0.8, 0.9]
+    assert [m["label"] for m in session.meta()["markers"]] == ["teddy bear"]
+    session.markers[0]["at"] -= 3600  # an hour later it is gone
+    assert session.meta()["markers"] == []

@@ -72,7 +72,10 @@ class Sighting:
     seen: str = ""  # describe_age(seen_seconds_ago), so the model can say it as is
     det_score: float = 0.0
     box: list[float] = field(default_factory=list)  # x0, y0, x1, y1 in keyframe pixels
-    directions: str | None = None  # Phase 3: "turn right ~120°, about 2.3 m"
+    directions: str | None = None  # Phase 3: "about 120° to your right, about 2.3 m away, ..."
+    position: list[float] | None = None  # metres, in `world`
+    world: str | None = None
+    direction: dict[str, Any] | None = None  # bearing_deg, distance_m, height_m (for the page and the map)
 
 
 # What the model reads of a sighting (ids and boxes are for the page, not for the answer).
@@ -99,7 +102,11 @@ class Locator(Protocol):
     """Where an object was seen."""
 
     async def find(
-        self, phrase: str, since_minutes: float | None = None, phrase_en: str | None = None
+        self,
+        phrase: str,
+        since_minutes: float | None = None,
+        phrase_en: str | None = None,
+        from_device: str | None = None,
     ) -> FindResult: ...
 
 
@@ -109,13 +116,21 @@ class NoMemoryYet:
     def __init__(self, reason: str = "the keyframe memory is off") -> None:
         self.reason = reason
 
-    async def find(self, phrase: str, since_minutes: float | None = None, phrase_en: str | None = None) -> FindResult:
+    async def find(
+        self,
+        phrase: str,
+        since_minutes: float | None = None,
+        phrase_en: str | None = None,
+        from_device: str | None = None,
+    ) -> FindResult:
         return FindResult(
             phrase=phrase, status="no_memory", message=f"Nothing can be remembered right now: {self.reason}."
         )
 
 
-async def run_tool(name: str, arguments: str | dict[str, Any], locator: Locator) -> FindResult:
+async def run_tool(
+    name: str, arguments: str | dict[str, Any], locator: Locator, from_device: str | None = None
+) -> FindResult:
     """Run the tool the model asked for; a bad call becomes an answer the model can read, not an exception."""
     if name != "find_object":
         return FindResult(phrase="", status="error", message=f"Unknown tool {name!r}.")
@@ -129,6 +144,6 @@ async def run_tool(name: str, arguments: str | dict[str, Any], locator: Locator)
     since = args.get("since_minutes")
     since = float(since) if isinstance(since, int | float) and since > 0 else None
     phrase_en = str(args.get("phrase_en") or "").strip()[:120] or None
-    result = await locator.find(phrase[:120], since, phrase_en)
+    result = await locator.find(phrase[:120], since, phrase_en, from_device=from_device)
     logger.info("find_object(%r, en=%r, since=%s) -> %s", phrase, phrase_en, since, result.status)
     return result

@@ -13,6 +13,9 @@ Phone -> server, one binary WebSocket message per frame:
         "timestamp": 1305031453.36,      # seconds on the phone's own clock (required; the web page sends
                                          # performance.now(), not wall time: the server keeps its own receipt time)
         "pose": [16 floats] | null,      # T_world_cam, row-major 4x4 (optional)
+        "up": [x, y, z] | null,          # the pose's world up axis (optional; absent = [0, 1, 0], WebXR)
+        "world": "tum-freiburg1" | null, # name of the pose's world frame, when several sessions share one
+                                         # (optional; absent = this connection's own world, as in WebXR)
         "intrinsics": {"fx", "fy", "cx", "cy", "width", "height"} | null,  # of the colour image (optional)
         "depth": {"width", "height", "scale"} | null,  # scale = metres per unit (ARCore DEPTH16: 0.001)
         "jpeg_bytes": 48213 | null       # length of the JPEG part; required when "depth" is set
@@ -46,6 +49,7 @@ from typing import Any
 
 _LENGTH = struct.Struct(">I")
 _INTRINSIC_KEYS = ("fx", "fy", "cx", "cy", "width", "height")
+_WORLD = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _DEPTH_KEYS = ("width", "height", "scale")
 
 DEVICE_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")  # every route and socket that takes a device id checks it
@@ -66,6 +70,8 @@ class FrameHeader:
     intrinsics: dict[str, float] | None = None
     depth: dict[str, float] | None = None
     jpeg_bytes: int | None = None
+    up: list[float] | None = None
+    world: str | None = None
 
 
 @dataclass(frozen=True)
@@ -184,9 +190,26 @@ def _validate(raw: Any, max_side: int = MAX_IMAGE_SIDE) -> FrameHeader:
             "height": _side(depth["height"], "depth.height", max_side),
             "scale": _positive(depth["scale"], "depth.scale"),
         }
+    up = raw.get("up")
+    if up is not None:
+        if not isinstance(up, list) or len(up) != 3:
+            raise ProtocolError("'up' must be 3 numbers")
+        up = [_number(v, "up") for v in up]
+        if sum(v * v for v in up) < 1e-6:
+            raise ProtocolError("'up' must not be the zero vector")
+    world = raw.get("world")
+    if world is not None and (not isinstance(world, str) or not _WORLD.fullmatch(world)):
+        raise ProtocolError("'world' must be 1-64 letters, digits, '-' or '_'")
     jpeg_bytes = raw.get("jpeg_bytes")
     if jpeg_bytes is not None and (isinstance(jpeg_bytes, bool) or not isinstance(jpeg_bytes, int) or jpeg_bytes < 0):
         raise ProtocolError("'jpeg_bytes' must be a non-negative integer")
     return FrameHeader(
-        seq=seq, timestamp=timestamp, pose=pose, intrinsics=intrinsics, depth=depth, jpeg_bytes=jpeg_bytes
+        seq=seq,
+        timestamp=timestamp,
+        pose=pose,
+        intrinsics=intrinsics,
+        depth=depth,
+        jpeg_bytes=jpeg_bytes,
+        up=up,
+        world=world,
     )

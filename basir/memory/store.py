@@ -17,6 +17,7 @@ import uuid
 
 import numpy as np
 
+from basir.core.geometry import WEBXR_UP
 from basir.pipelines.airflow_client import STACK_ENV
 from utilities.config import Settings, parse_env_file
 
@@ -50,6 +51,18 @@ class Keyframe:
     pose: list[float] | None = None
     depth_path: str | None = None
     similarity: float = 0.0  # to the query text, when returned by `nearest`
+    intrinsics: dict[str, float] | None = None  # of the JPEG (and the depth PNG, stored at the same size)
+
+    @property
+    def K(self) -> np.ndarray | None:
+        k = self.intrinsics
+        if not k:
+            return None
+        return np.array([[k["fx"], 0.0, k["cx"]], [0.0, k["fy"], k["cy"]], [0.0, 0.0, 1.0]])
+
+    @property
+    def pose_matrix(self) -> np.ndarray | None:
+        return np.asarray(self.pose, dtype=np.float64).reshape(4, 4) if self.pose else None
 
 
 @dataclass(frozen=True)
@@ -65,6 +78,16 @@ class NewKeyframe:
     pose: list[float] | None = None
     intrinsics: dict[str, float] | None = None
     depth_png: bytes | None = None
+    up: list[float] | None = None  # the pose's world up; stored per session
+    world: str | None = None  # the pose's world frame; None = the session's own
+
+
+@dataclass(frozen=True)
+class SessionFrame:
+    """The world a session's poses are in, and that world's up axis."""
+
+    world: str
+    up: tuple[float, float, float]
 
 
 class MemoryStore:
@@ -74,6 +97,7 @@ class MemoryStore:
         self.dsn = dsn
         self.keyframe_dir = Path(keyframe_dir)
         self._pool: Any = None
+        self._sessions_known: set[str] = set()
 
     async def open(self) -> None:
         """Create the `basir` database if needed, apply the schema, and open the pool."""
@@ -107,6 +131,13 @@ class MemoryStore:
             depth_rel = f"{frame.session}/{stamp}.png"
             (self.keyframe_dir / depth_rel).write_bytes(frame.depth_png)
         async with self._pool.connection() as conn:
+            if frame.pose is not None and frame.session not in self._sessions_known:
+                await conn.execute(
+                    "INSERT INTO memory_sessions (session, device, world, world_up) VALUES (%s, %s, %s, %s)"
+                    " ON CONFLICT (session) DO NOTHING",
+                    (frame.session, frame.device, frame.world or frame.session, list(frame.up or WEBXR_UP)),
+                )
+                self._sessions_known.add(frame.session)
             await conn.execute(
                 "INSERT INTO keyframes (id, device, session, t_wall, t_sensor, jpeg_path, depth_path, pose,"
                 " intrinsics, width, height, embedding) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -126,7 +157,16 @@ class MemoryStore:
                 ),
             )
         return Keyframe(
-            kid, frame.device, frame.session, frame.t_wall, rel, frame.width, frame.height, frame.pose, depth_rel
+            kid,
+            frame.device,
+            frame.session,
+            frame.t_wall,
+            rel,
+            frame.width,
+            frame.height,
+            frame.pose,
+            depth_rel,
+            intrinsics=frame.intrinsics,
         )
 
     async def cache_boxes(self, keyframe_id: str, phrase: str, model: str, boxes: list[dict[str, Any]]) -> None:
@@ -142,6 +182,8 @@ class MemoryStore:
         async with self._pool.connection() as conn:
             cur = await conn.execute("DELETE FROM keyframes WHERE session = %s", (session,))
             removed = cur.rowcount
+            await conn.execute("DELETE FROM memory_sessions WHERE session = %s", (session,))
+        self._sessions_known.discard(session)
         folder = self.keyframe_dir / session
         if folder.is_dir() and folder.resolve().parent == self.keyframe_dir.resolve():
             for path in folder.iterdir():
@@ -155,7 +197,7 @@ class MemoryStore:
         """The `k` keyframes most similar to the text embedding (cosine), optionally since a wall time."""
         query = (
             "SELECT id, device, session, extract(epoch from t_wall), jpeg_path, width, height, pose, depth_path,"
-            " 1 - (embedding <=> %s) AS similarity FROM keyframes"
+            " 1 - (embedding <=> %s) AS similarity, intrinsics FROM keyframes"
         )
         vector = np.asarray(text_embedding, dtype=np.float32)
         params: list[Any] = [vector]
@@ -166,12 +208,7 @@ class MemoryStore:
         params += [vector, k]
         async with self._pool.connection() as conn:
             rows = await (await conn.execute(query, params)).fetchall()
-        return [
-            Keyframe(
-                str(r[0]), r[1], r[2], float(r[3]), r[4], r[5], r[6], list(r[7]) if r[7] else None, r[8], float(r[9])
-            )
-            for r in rows
-        ]
+        return [_keyframe(r[:9], similarity=float(r[9]), intrinsics=r[10]) for r in rows]
 
     async def cached_boxes(self, keyframe_ids: list[str], phrase: str, model: str) -> dict[str, list[dict[str, Any]]]:
         if not keyframe_ids:
@@ -190,16 +227,34 @@ class MemoryStore:
         async with self._pool.connection() as conn:
             row = await (
                 await conn.execute(
-                    "SELECT id, device, session, extract(epoch from t_wall), jpeg_path, width, height, pose, depth_path"
-                    " FROM keyframes WHERE id = %s",
+                    "SELECT id, device, session, extract(epoch from t_wall), jpeg_path, width, height, pose,"
+                    " depth_path, intrinsics FROM keyframes WHERE id = %s",
                     (keyframe_id,),
                 )
             ).fetchone()
         if row is None:
             return None
-        return Keyframe(
-            str(row[0]), row[1], row[2], float(row[3]), row[4], row[5], row[6], list(row[7]) if row[7] else None, row[8]
-        )
+        return _keyframe(row[:9], intrinsics=row[9])
+
+    async def session_frame(self, session: str) -> SessionFrame:
+        """The session's world and up axis (its own world, WebXR up, if it was never recorded)."""
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute("SELECT world, world_up FROM memory_sessions WHERE session = %s", (session,))
+            ).fetchone()
+        if row is None:
+            return SessionFrame(session, WEBXR_UP)
+        up = [float(v) for v in row[1]]
+        return SessionFrame(row[0], (up[0], up[1], up[2]))
+
+    async def depth(self, keyframe: Keyframe) -> np.ndarray | None:
+        """The keyframe's depth in metres (float32), or None."""
+        if not keyframe.depth_path:
+            return None
+        import cv2
+
+        mm = cv2.imread(str(self.keyframe_dir / keyframe.depth_path), cv2.IMREAD_UNCHANGED)
+        return None if mm is None else mm.astype(np.float32) / 1000.0
 
     async def count(self) -> int:
         async with self._pool.connection() as conn:
@@ -232,6 +287,12 @@ class MemoryStore:
 
     def path(self, keyframe: Keyframe) -> Path:
         return self.keyframe_dir / keyframe.jpeg_path
+
+
+def _keyframe(r: Any, similarity: float = 0.0, intrinsics: Any = None) -> Keyframe:
+    """A Keyframe from (id, device, session, epoch, jpeg_path, width, height, pose, depth_path)."""
+    pose = [float(v) for v in r[7]] if r[7] else None
+    return Keyframe(str(r[0]), r[1], r[2], float(r[3]), r[4], r[5], r[6], pose, r[8], similarity, intrinsics or None)
 
 
 async def _configure(conn: Any) -> None:

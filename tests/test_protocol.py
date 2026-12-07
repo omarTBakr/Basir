@@ -64,6 +64,10 @@ def _raw(header: object) -> bytes:
         _raw({"seq": 1, "timestamp": 1.0, "depth": {"width": 2}}),  # depth incomplete
         _raw({"seq": 1, "timestamp": 1.0, "depth": {"width": 2, "height": 2, "scale": 1}}),  # no jpeg_bytes
         _raw({"seq": 1, "timestamp": 1.0, "depth": {"width": 64, "height": 64, "scale": 1}, "jpeg_bytes": 1}),
+        _raw({"seq": 1, "timestamp": 1.0, "up": [0, 1]}),  # up not 3 numbers
+        _raw({"seq": 1, "timestamp": 1.0, "up": [0, 0, 0]}),  # up is no direction
+        _raw({"seq": 1, "timestamp": 1.0, "world": "a b/../c"}),  # world name with odd characters
+        _raw({"seq": 1, "timestamp": 1.0, "world": 7}),
     ],
 )
 def test_malformed_messages_are_rejected(message: bytes) -> None:
@@ -163,3 +167,11 @@ def test_result_json() -> None:
         "latency_ms": 8.5,
         "dropped": 1,
     }
+
+
+def test_up_and_world_round_trip_and_default_to_none() -> None:
+    header = FrameHeader(seq=1, timestamp=2.0, pose=[0.0] * 16, up=[0.0, 0.0, 1.0], world="tum-freiburg1")
+    decoded, _, _ = decode_frame(encode_frame(header, JPEG))
+    assert decoded.up == [0.0, 0.0, 1.0] and decoded.world == "tum-freiburg1"
+    plain, _, _ = decode_frame(encode_frame(FrameHeader(seq=1, timestamp=2.0), JPEG))
+    assert plain.up is None and plain.world is None  # a WebXR phone: y up, its own world

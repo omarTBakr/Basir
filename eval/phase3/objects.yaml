@@ -1,0 +1,29 @@
+# Phase 3 ground truth: one 3D point per object in the TUM "tum-freiburg1" world (fr1_room and fr1_desk
+# share the motion-capture frame). Each object has points placed by hand on frames (the rgb/ file's timestamp; pixel u, v in the
+# 640x480 colour image) from one or both sequences; the ground-truth position is the ground-truth depth
+# (median of a 5x5 window) at each point, back-projected with the ground-truth pose, averaged.
+# Only objects that exist once in the office (no monitors or keyboards: there are several).
+# Check them by eye: scripts/eval_spatial.py --labels-only writes an overlay per object.
+world: tum-freiburg1
+sequences: [fr1/room, fr1/desk]
+objects:
+  - phrase: teddy bear
+    points: [{seq: fr1/room, rgb: 1305031925.769246, uv: [130, 360]}, {seq: fr1/room, rgb: 1305031924.265335, uv: [90, 420]}]
+  - phrase: plant
+    points: [{seq: fr1/room, rgb: 1305031933.269079, uv: [475, 240]}, {seq: fr1/room, rgb: 1305031934.769124, uv: [100, 130]}]
+  - phrase: water bottle
+    points: [{seq: fr1/room, rgb: 1305031922.765373, uv: [238, 275]}, {seq: fr1/room, rgb: 1305031923.433112, uv: [52, 300]}]
+  - phrase: red letter tray
+    points: [{seq: fr1/room, rgb: 1305031922.765373, uv: [318, 200]}, {seq: fr1/room, rgb: 1305031924.265335, uv: [40, 200]}]
+  - phrase: book
+    points: [{seq: fr1/room, rgb: 1305031948.269041, uv: [400, 420]}, {seq: fr1/desk, rgb: 1305031463.195657, uv: [495, 235]}]
+  - phrase: game controller
+    points: [{seq: fr1/room, rgb: 1305031955.772963, uv: [400, 410]}, {seq: fr1/desk, rgb: 1305031472.795640, uv: [310, 430]}]
+  - phrase: laptop
+    points: [{seq: fr1/room, rgb: 1305031946.769059, uv: [140, 290]}, {seq: fr1/desk, rgb: 1305031461.591690, uv: [130, 380]}]
+  - phrase: telephone
+    points: [{seq: fr1/room, rgb: 1305031919.765060, uv: [305, 195]}, {seq: fr1/desk, rgb: 1305031455.191655, uv: [200, 215]}]
+  - phrase: fan
+    points: [{seq: fr1/room, rgb: 1305031927.269153, uv: [570, 110]}, {seq: fr1/room, rgb: 1305031928.769202, uv: [95, 75]}]
+  - phrase: cereal box
+    points: [{seq: fr1/desk, rgb: 1305031471.995573, uv: [360, 110]}, {seq: fr1/room, rgb: 1305031954.272870, uv: [290, 300]}]

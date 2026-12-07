@@ -27,6 +27,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+import numpy as np
 from pydantic import BaseModel, Field
 from starlette.responses import Response
 from starlette.websockets import WebSocketState
@@ -41,7 +42,9 @@ from basir.api.pairing import PairingRequests
 from basir.api.protocol import DEVICE_ID, ProtocolError, decode_frame, valid_device_id
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
+from basir.core.geometry import WEBXR_UP
 from basir.ingest.recorder import RecordedFrame, SessionRecorder, new_session_id, valid_session_id
+from basir.spatial.directions import POSE_MAX_AGE_S, CurrentPose
 
 logger = logging.getLogger("basir.ingest")
 
@@ -70,6 +73,15 @@ class IngestState:
     datasets_dir: Path | None = None  # where recordings go (settings.datasets_dir)
     recordings: dict[str, SessionRecorder] = field(default_factory=dict)  # by device
     memory: Any = None  # basir.memory.service.KeyframeMemory, when the keyframe memory is on
+    poses: dict[str, CurrentPose] = field(default_factory=dict)  # each phone's latest pose, for directions
+
+    def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
+        """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`."""
+        if device is not None:
+            pose = self.poses.get(device)
+        else:
+            pose = max(self.poses.values(), key=lambda p: p.wall, default=None)
+        return pose if pose is not None and time.time() - pose.wall <= max_age_s else None
 
     def stop_recording(self, device: str) -> dict[str, Any] | None:
         recorder = self.recordings.pop(device, None)
@@ -310,6 +322,17 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 header.intrinsics,
                 depth,
                 header.depth,
+                header.up,
+                header.world,
+            )
+        if header.pose is not None:
+            state.poses[device] = CurrentPose(
+                device,
+                memory_session,
+                np.asarray(header.pose, dtype=np.float64).reshape(4, 4),
+                frame.received_wall,
+                tuple(header.up or WEBXR_UP),
+                header.world or memory_session,
             )
         dropped = state.bus.put(frame)
         session.record_received(dropped, frame.received_wall)

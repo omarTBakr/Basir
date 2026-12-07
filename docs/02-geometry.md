@@ -15,7 +15,8 @@ The code is in [`basir/core/geometry.py`](../basir/core/geometry.py) (pure numpy
 | Depth | `float32` metres; **0 means "no reading"** |
 | Points | `N x 3` arrays; a single point may be a 3-vector |
 | Images | `H x W x 3` `uint8` in **RGB** order (OpenCV's BGR is converted on load) |
-| TUM world frame | The x-y plane is the floor plane, which the top-down image uses |
+| TUM world frame | The x-y plane is the floor plane, which the top-down image uses; up is +z (`TUM_UP`) |
+| WebXR world frame | y up (`WEBXR_UP`), the origin where the AR session started; each phone session is its own world until the AprilTag home frame ([27](27-spatial-memory.md)) |
 
 ```mermaid
 flowchart LR

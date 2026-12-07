@@ -106,7 +106,11 @@ async def test_tool_passes_a_positive_time_window_only() -> None:
 
     class Spy:
         async def find(
-            self, phrase: str, since_minutes: float | None = None, phrase_en: str | None = None
+            self,
+            phrase: str,
+            since_minutes: float | None = None,
+            phrase_en: str | None = None,
+            from_device: str | None = None,
         ) -> FindResult:
             seen.append((phrase, since_minutes, phrase_en))
             return FindResult(phrase, "found", "ok", [Sighting(42.0, "realme-14", "kf-1", 0.9)])
@@ -155,7 +159,11 @@ def test_ages_read_naturally(seconds: float, text: str) -> None:
 async def test_a_found_object_sends_a_sighting_with_its_image() -> None:
     class Found:
         async def find(
-            self, phrase: str, since_minutes: float | None = None, phrase_en: str | None = None
+            self,
+            phrase: str,
+            since_minutes: float | None = None,
+            phrase_en: str | None = None,
+            from_device: str | None = None,
         ) -> FindResult:
             return FindResult(
                 phrase,
