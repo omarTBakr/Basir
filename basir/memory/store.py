@@ -177,6 +177,12 @@ class MemoryStore:
                 (keyframe_id, phrase, model, json.dumps(boxes)),
             )
 
+    async def clear_detections(self) -> int:
+        """Forget every cached detection (e.g. to time detection from scratch); returns the rows removed."""
+        async with self._pool.connection() as conn:
+            cursor = await conn.execute("DELETE FROM detections")
+            return int(cursor.rowcount or 0)
+
     async def delete_session(self, session: str) -> int:
         """Remove a session's rows (detections cascade) and files; returns the keyframes removed."""
         async with self._pool.connection() as conn:

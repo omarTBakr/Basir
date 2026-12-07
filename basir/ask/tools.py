@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 import json
 import logging
+import re
 from typing import Any, Protocol
 
 logger = logging.getLogger("basir.ask.tools")
@@ -47,6 +48,22 @@ FIND_OBJECT = {
 }
 
 TOOLS = [FIND_OBJECT]
+
+# "Where is …?" / "have you seen …?" in English and Arabic (MSA, Egyptian, Levantine, Gulf). For these
+# the first LLM round must call find_object: Gemma 4 E4B otherwise answered «وين الكرسي؟» with
+# "I'll look for the chair now" (or asked for the English name) instead of calling it, in about half of
+# Arabic questions (2026-12-07, 12 of 24); with the call required, 24 of 24 searched.
+_WHERE = re.compile(
+    r"\b(where('s| is| are| did| was| were)?|have you seen|did you see|seen my|find my|look for|locate)\b"
+    r"|(^|\s)(وين|فين|أين|اين|وينه|وينها|فينه|فينها|شفت|شفتي|شايف|رأيت|لقيت"
+    r"|دور|دوّر|دوري|ابحث|أبحث|ابحثي)(\s|$|[؟?])",
+    re.IGNORECASE,
+)
+
+
+def asks_where(text: str) -> bool:
+    """True when the question asks where something is or whether it was seen."""
+    return bool(_WHERE.search(text or ""))
 
 
 def describe_age(seconds: float) -> str:

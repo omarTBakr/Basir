@@ -34,18 +34,19 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import asdict
+import json
 import logging
 import re
 import time
 from typing import Any, Protocol
 
-from basir.api.metrics import ASK_FIRST_AUDIO, ASK_FIRST_TOKEN, ASK_QUESTIONS, ASK_TOOL_CALLS
+from basir.api.metrics import ASK_ANSWER_AUDIO, ASK_FIRST_AUDIO, ASK_FIRST_TOKEN, ASK_QUESTIONS, ASK_TOOL_CALLS
 from basir.ask.language import LANGS, pick_lang, script_lang, with_answer_line
 from basir.ask.llm import Finished, LLMClient, LLMError, TextDelta, ToolCall
 from basir.ask.prompts import system_prompt
 from basir.ask.sentences import SentenceBuffer
 from basir.ask.speech import SpeechUnavailable, SpokenAudio
-from basir.ask.tools import TOOLS, FindResult, Locator, Sighting, run_tool
+from basir.ask.tools import TOOLS, FindResult, Locator, Sighting, asks_where, run_tool
 from utilities.tracing import observe
 
 logger = logging.getLogger("basir.ask")
@@ -59,6 +60,22 @@ def _no_trace(kind: str, **data: Any) -> None:
 
 
 MAX_TOOL_ROUNDS = 2  # find_object, then the answer; a model that keeps calling tools is cut off
+# Spoken while the memory search runs (~1.5 s), so the user hears Basir about a second after asking.
+LOOKING = {"en": "Let me look.", "ar": "لحظة، أبحث."}
+
+
+class Filler(str):
+    """A spoken-only sentence: not part of the answer text, the history or the answer-audio timing."""
+
+
+def _phrase(arguments: str) -> str:
+    try:
+        value = json.loads(arguments or "{}").get("phrase", "")
+    except (ValueError, AttributeError):
+        return ""
+    return value if isinstance(value, str) else ""
+
+
 HISTORY_TURNS = 4  # earlier question/answer pairs kept, so "and my keys?" makes sense
 BARGE_IN_WORDS = 2  # new words in a partial transcript that interrupt an answer
 ECHO_OVERLAP = 0.6  # a transcript whose words are mostly in the answer is the speaker's echo
@@ -208,6 +225,10 @@ class AskSession:
         buffer = SentenceBuffer()
         answer = ""
         first_token = True
+        where = asks_where(text)
+        looking = self.speaking and where  # a where-question will search: say so before the LLM even starts
+        if looking:
+            sentences.put_nowait(Filler(LOOKING.get(lang, LOOKING["en"])))
         for round_ in range(MAX_TOOL_ROUNDS + 1):
             calls: list[ToolCall] = []
             tools = TOOLS if round_ < MAX_TOOL_ROUNDS else None
@@ -217,7 +238,9 @@ class AskSession:
                 tools=[str(t["function"]["name"]) for t in tools or []],  # type: ignore[index]
                 messages=[dict(m) for m in messages],
             )
-            async for event in self.llm.stream(messages, tools):
+            # A where-question must search: Gemma otherwise sometimes only says it will.
+            choice = "required" if round_ == 0 and tools and where else "auto"
+            async for event in self.llm.stream(messages, tools, choice):
                 if isinstance(event, TextDelta):
                     if first_token:
                         ASK_FIRST_TOKEN.observe(time.perf_counter() - started)
@@ -245,6 +268,11 @@ class AskSession:
                     ],
                 }
             )
+            if self.speaking and not looking and not answer.strip():  # a search the question did not announce
+                sentences.put_nowait(Filler(LOOKING.get(lang, LOOKING["en"])))
+                looking = True
+            phrase = _phrase(calls[0].arguments)
+            await self.send({"type": "searching", "name": calls[0].name, "phrase": phrase})
             for call in calls:
                 result = await run_tool(call.name, call.arguments, self.locator, from_device=self.device)
                 ASK_TOOL_CALLS.labels(call.name, result.status).inc()
@@ -285,6 +313,7 @@ class AskSession:
         """Speak each sentence in order while the answer goes on being written."""
         failed = False
         first = True
+        first_answer = True
         while (sentence := await sentences.get()) is not None:
             if self.muted or failed or self.speaker is None or not sentence.strip():
                 continue
@@ -293,10 +322,13 @@ class AskSession:
             try:
                 asked = time.perf_counter()
                 async with self.speaker.speak(sentence, voice=self.voices.get(spoken), lang=spoken) as audio:
-                    await self._send_audio(audio, sentence, asked)
+                    await self._send_audio(audio, sentence, asked, filler=isinstance(sentence, Filler))
                 if first:
                     ASK_FIRST_AUDIO.observe(time.perf_counter() - started)
                     first = False
+                if first_answer and not isinstance(sentence, Filler):
+                    ASK_ANSWER_AUDIO.observe(time.perf_counter() - started)
+                    first_answer = False
             except asyncio.CancelledError:
                 raise
             except SpeechUnavailable as e:  # the service went away: one line, not a traceback
@@ -310,8 +342,16 @@ class AskSession:
                 failed = True
                 await self.send({"type": "speech_error", "detail": "The answer could not be spoken."})
 
-    async def _send_audio(self, audio: SpokenAudio, sentence: str, asked: float | None = None) -> None:
-        self.trace("sentence", text=sentence, voice=audio.voice, sample_rate=audio.sample_rate, asked=asked)
+    @property
+    def speaking(self) -> bool:
+        return self.speaker is not None and not self.muted
+
+    async def _send_audio(
+        self, audio: SpokenAudio, sentence: str, asked: float | None = None, filler: bool = False
+    ) -> None:
+        self.trace(
+            "sentence", text=sentence, voice=audio.voice, sample_rate=audio.sample_rate, asked=asked, filler=filler
+        )
         await self.send({"type": "audio", "sample_rate": audio.sample_rate, "text": sentence})
         odd = b""
         async for chunk in audio.chunks:

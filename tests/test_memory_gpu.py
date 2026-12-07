@@ -74,3 +74,9 @@ def test_the_teddy_bears_mask_lands_within_30_cm_of_its_label(model) -> None:  #
     assert frame.depth is not None and frame.pose is not None
     position = mask_position(mask, frame.depth, frame.intrinsics.K, frame.pose.matrix)
     assert position is not None and float(np.linalg.norm(position.xyz - truth.xyz)) < 0.30
+
+
+def test_warm_loads_the_question_time_models(model) -> None:  # type: ignore[no-untyped-def]
+    model.warm()
+    assert model._dino is not None and model._sam is not None
+    assert model.memory["dino_gb"] > 0 and model.memory["sam_gb"] > 0

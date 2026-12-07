@@ -81,7 +81,7 @@ Result on 2026-12-07 (RTX 4060 8 GB, 58 keyframes):
 | p90 position error | 40 cm | |
 | Within 30 cm | 8 / 10 | |
 | Bearings within ±30° | **100 %** of 191 (median error 1°) | ≥ 80 % |
-| Query latency, cached models | 2.05 s median (detection + 5 masks) | < 2 s |
+| Query latency, cached models | 2.05 s median (detection + 5 masks); **0.63 s** after [28](28-latency.md) | < 2 s |
 | Same query again (detections cached) | 0.04 s | |
 
 The two misses: *telephone* (47 cm) — Grounding DINO boxed a blurred dark object at the back of the desk;

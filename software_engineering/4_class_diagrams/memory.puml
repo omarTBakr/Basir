@@ -83,7 +83,8 @@ package "basir.memory.locator" {
 package "basir.memory.models (GPU worker process)" {
   class PerceptionModel {
     siglip (resident, fp16)
-    dino, sam (lazy, unloaded after 10 idle min)
+    dino, sam (warmed at start, resident;\n  idle_unload_s > 0 frees them)
+    +warm()
     +embed_images / embed_text
     +detect(jpegs, phrase): boxes
     +segment(jpeg, box): mask PNG

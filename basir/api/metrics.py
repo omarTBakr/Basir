@@ -34,6 +34,12 @@ ASK_QUESTIONS = Counter("basir_ask_questions", "Questions asked", ["lang", "mode
 ASK_TOOL_CALLS = Counter("basir_ask_tool_calls", "Tool calls made by the Ask LLM", ["tool", "status"])
 ASK_FIRST_TOKEN = Histogram("basir_ask_first_token_seconds", "Question to first answer token", buckets=_ASK_BUCKETS)
 ASK_FIRST_AUDIO = Histogram("basir_ask_first_audio_seconds", "Question to first spoken sentence", buckets=_ASK_BUCKETS)
+ASK_ANSWER_AUDIO = Histogram(
+    "basir_ask_answer_audio_seconds", "Question to the answer's first spoken sentence", buckets=_ASK_BUCKETS
+)
+LOCATE_SECONDS = Histogram(
+    "basir_locate_seconds", "Time per step of finding an object in memory", ["step"], buckets=_LATENCY_BUCKETS
+)
 
 router = APIRouter()
 

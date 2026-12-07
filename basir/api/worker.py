@@ -93,13 +93,16 @@ class ProcessBackend:
         restarts: int = 1,
         target: Callable[[Connection, str], None] | None = None,
         perception: bool = False,
+        perception_options: dict[str, Any] | None = None,
     ) -> None:
         self.device = device
         self.requested_device = device
         self.startup_timeout = startup_timeout
         self.restarts_left = restarts
         self.perception = perception
-        self._target = target or functools.partial(_serve, perception=perception)
+        self._target = target or functools.partial(
+            _serve, perception=perception, perception_options=perception_options or {}
+        )
         self._conn: Connection | None = None
         self._process: Any = None
         self._lock = threading.Lock()  # one batch in flight on the pipe at a time; stop() takes it too
@@ -205,8 +208,15 @@ class ProcessBackend:
 IDLE_CHECK_S = 30.0  # how often the child checks whether to free the question-time models
 
 
-def _serve(conn: Connection, device: str, perception: bool = False) -> None:
-    """Child process: load the model(s) once, then answer batches and requests until told to stop."""
+def _serve(
+    conn: Connection, device: str, perception: bool = False, perception_options: dict[str, Any] | None = None
+) -> None:
+    """Child process: load the model(s) once, then answer batches and requests until told to stop.
+
+    `perception_options`: `idle_unload_s` (0 = keep the question-time models), `warm` (load and run them
+    right after "ready", before the first request) and `compile_detector` (torch.compile Grounding DINO).
+    """
+    options = perception_options or {}
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S"
     )
@@ -217,12 +227,24 @@ def _serve(conn: Connection, device: str, perception: bool = False) -> None:
         if perception:
             from basir.memory.models import PerceptionModel
 
-            memory = PerceptionModel(model.device)
+            memory = PerceptionModel(
+                model.device,
+                idle_unload_s=float(options.get("idle_unload_s", 0.0)),
+                compile_detector=bool(options.get("compile_detector", False)),
+            )
             memory.embed_images([_blank_jpeg()])
     except Exception as e:  # e.g. CUDA out of memory: tell the parent why instead of just dying
         conn.send(("error", repr(e)))
         return
     conn.send(("ready", model.device))
+    if memory is not None and options.get("warm", True):
+        # After "ready": the server starts at once and its first requests wait in the pipe meanwhile.
+        start = time.perf_counter()
+        try:
+            memory.warm()
+            logging.getLogger("basir.worker").info("Question-time models warm in %.1f s", time.perf_counter() - start)
+        except Exception as e:  # a failed warm-up only means the first question loads them
+            logging.getLogger("basir.worker").warning("Warming the question-time models failed: %r", e)
     while True:
         if not conn.poll(IDLE_CHECK_S):
             if memory is not None:

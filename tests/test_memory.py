@@ -162,6 +162,7 @@ class FakePerception:
         return np.ones((len(texts), 4), np.float32) / 2
 
     async def segment(self, jpeg: bytes, box: list[float]) -> bytes:
+        self.segment_calls = getattr(self, "segment_calls", 0) + 1
         mask = np.zeros((480, 640), np.uint8)
         x0, y0, x1, y1 = (round(v) for v in box)
         mask[y0:y1, x0:x1] = 255
@@ -430,3 +431,70 @@ async def test_a_mask_is_made_once_for_the_locator_and_the_picture() -> None:
     assert await perception.segment(b"jpeg", [1.0, 2.0, 3.0, 4.04]) == b"png"  # same box at 0.1 px
     await perception.segment(b"other", [1.0, 2.0, 3.0, 4.0])
     assert Backend.calls == 2
+
+
+# --- latency: two-stage detection, one mask -------------------------------------------------
+
+
+def _many(n: int, now: float) -> list[Keyframe]:
+    return [_kf(f"k{i}", now - 60, similarity=0.30 - i * 0.005) for i in range(n)]
+
+
+async def test_a_confident_first_stage_skips_the_second(tmp_path: Path) -> None:
+    now = time.time()
+    perception = FakePerception({0: 0.8})
+    locator = MemoryLocator(FakeStore(tmp_path, _many(20, now)), perception, top_k=20, first_k=8, confident=0.5)
+    result = await locator.find("keys")
+    t = locator.last_timings
+    assert result.status == "found" and perception.detect_calls == 1 and t.detected == 8 and t.stages == 1
+
+
+async def test_an_unsure_first_stage_detects_the_rest(tmp_path: Path) -> None:
+    now = time.time()
+    perception = FakePerception({0: 0.4})  # seen, but below `confident`
+    locator = MemoryLocator(FakeStore(tmp_path, _many(20, now)), perception, top_k=20, first_k=8, confident=0.5)
+    await locator.find("keys")
+    t = locator.last_timings
+    assert perception.detect_calls == 2 and t.detected == 20 and t.stages == 2
+    # Without staging everything goes in one call.
+    plain = FakePerception({0: 0.4})
+    await MemoryLocator(FakeStore(tmp_path / "b", _many(20, now)), plain, top_k=20).find("keys")
+    assert plain.detect_calls == 1
+
+
+async def test_the_first_stage_favours_recent_frames_not_only_similar_ones(tmp_path: Path) -> None:
+    now = time.time()
+    old = [_kf(f"old{i}", now - 7200, similarity=0.20 - i * 0.01) for i in range(9)]
+    recent = _kf("recent", now - 60, similarity=0.11)  # the least similar, but a minute old
+    store = FakeStore(tmp_path, [*old, recent])
+    locator = MemoryLocator(store, FakePerception({0: 0.9}), top_k=10, first_k=7, confident=0.5)
+    await locator.find("keys")
+    detected = {kid for kid, _, _ in store.cache}
+    assert len(detected) == 7 and "recent" in detected and "old8" not in detected
+
+
+async def test_only_the_best_candidate_gets_a_mask(tmp_path: Path) -> None:
+    now = time.time()
+    frames = [_posed(f"k{i}", now - 60 * i) for i in range(4)]
+    store = FakeStore(tmp_path, frames)
+    for kf in frames:
+        store.depths[kf.id] = 2.0
+    perception = FakePerception({0: 0.9, 1: 0.8, 2: 0.7, 3: 0.6})  # all four frames see it
+    locator = MemoryLocator(store, perception, top_k=4)
+    result = await locator.find("keys")
+    t = locator.last_timings
+    assert result.status == "found" and t.placed == 4  # every candidate has a position (box for the others)
+    assert getattr(perception, "segment_calls", 0) == 1 and t.masked == 1
+
+
+def test_question_time_models_stay_loaded_unless_an_idle_limit_is_set() -> None:
+    from basir.memory.models import PerceptionModel
+
+    model = PerceptionModel.__new__(PerceptionModel)  # no weights: only the idle logic
+    model.device, model._dino, model._sam, model._last_query = "cpu", object(), object(), 0.0
+    model.idle_unload_s = 0.0
+    model.idle()
+    assert model._dino is not None and model._sam is not None  # 0 = resident (the default)
+    model.idle_unload_s = 1.0
+    model.idle()
+    assert model._dino is None and model._sam is None

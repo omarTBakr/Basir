@@ -60,7 +60,13 @@ async def remember(
         )
         here = pose_of(ask_from) if ask_from else fed.last_pose
         locator = MemoryLocator(
-            memory.store, memory.perception, settings.locate_top_k, settings.locate_det_min, poses=FixedPose(here)
+            memory.store,
+            memory.perception,
+            settings.locate_top_k,
+            settings.locate_det_min,
+            poses=FixedPose(here),
+            first_k=settings.locate_first_k,
+            confident=settings.locate_confident,
         )
         for q in questions:
             start = time.perf_counter()

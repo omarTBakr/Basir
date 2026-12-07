@@ -34,7 +34,7 @@ W_SIMILARITY, W_DETECTION, W_RECENCY = 0.4, 0.4, 0.2
 RECENCY_TAU_S = 3600.0  # recency = exp(-age / tau): an hour-old sighting counts ~0.37
 OLDER_APART_S = 120.0  # older sightings shown only if this far apart in time from the ones kept
 MIN_SIMILARITY_RANGE = 0.05  # SigLIP cosines of the top keyframes differ by ~0.01: do not blow that up
-MAX_PLACED = 5  # 3D positions are computed for this many of the best candidates (one SAM 2 mask each)
+MAX_PLACED = 5  # 3D positions for this many of the best candidates (from the box; a SAM 2 mask for the best)
 SAME_PLACE_M = 0.5  # sightings this close (in one world) are the same object
 
 
@@ -88,18 +88,25 @@ class LocateTimings:
     detected: int = 0
     place_s: float = 0.0
     placed: int = 0
+    masked: int = 0
+    stages: int = 0  # detection stages run (0 = everything cached)
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+def prior(keyframe: Keyframe, similarities: dict[str, float], now: float) -> float:
+    """The part of a candidate's score known before detection: similarity and recency."""
+    values = list(similarities.values())
+    low, high = (min(values), max(values)) if values else (0.0, 0.0)
+    sim = similarities.get(keyframe.id, low)
+    sim_norm = (sim - low) / max(high - low, MIN_SIMILARITY_RANGE)
+    recency = math.exp(-max(0.0, now - keyframe.t_wall) / RECENCY_TAU_S)
+    return W_SIMILARITY * sim_norm + W_RECENCY * recency
 
 
 def rank(candidates: list[Candidate], similarities: dict[str, float], now: float) -> list[Candidate]:
     """Score and sort, best first. `similarities` maps keyframe id → cosine to the text."""
-    values = list(similarities.values())
-    low, high = (min(values), max(values)) if values else (0.0, 0.0)
     for c in candidates:
-        sim = similarities.get(c.keyframe.id, low)
-        sim_norm = (sim - low) / max(high - low, MIN_SIMILARITY_RANGE)
-        recency = math.exp(-max(0.0, now - c.keyframe.t_wall) / RECENCY_TAU_S)
-        c.score = W_SIMILARITY * sim_norm + W_DETECTION * c.det_score + W_RECENCY * recency
+        c.score = prior(c.keyframe, similarities, now) + W_DETECTION * c.det_score
     return sorted(candidates, key=lambda c: c.score, reverse=True)
 
 
@@ -149,11 +156,15 @@ class MemoryLocator:
         top_k: int = 20,
         det_min: float = 0.35,
         poses: PoseSource | None = None,
+        first_k: int = 0,
+        confident: float = 0.5,
     ) -> None:
         self.store = store
         self.perception = perception
         self.top_k = top_k
         self.det_min = det_min
+        self.first_k = first_k  # 0 = detect all top_k at once
+        self.confident = confident
         self.poses = poses
         self.last_timings = LocateTimings()
 
@@ -186,7 +197,7 @@ class MemoryLocator:
             )
 
         start = time.perf_counter()
-        boxes = await self._boxes(nearest, english, timings)
+        boxes = await self._boxes(nearest, english, timings, now)
         timings.detect_s = time.perf_counter() - start
 
         candidates = []
@@ -207,6 +218,18 @@ class MemoryLocator:
         timings.place_s = time.perf_counter() - start
         current = self.poses.current_pose(from_device) if self.poses is not None else None
         sightings = [self._sighting(c, now, current) for c in choose(ranked)]
+        _observe(timings)
+        logger.info(
+            "find %r: retrieve %.2f s, detect %.2f s (%d frames in %d stages, %d cached), place %.2f s (%d placed)",
+            english,
+            timings.retrieve_s,
+            timings.detect_s,
+            timings.detected,
+            timings.stages,
+            timings.cached,
+            timings.place_s,
+            timings.placed,
+        )
         return FindResult(
             phrase=phrase,
             status="found",
@@ -215,9 +238,14 @@ class MemoryLocator:
         )
 
     async def _place(self, candidates: list[Candidate], timings: LocateTimings) -> None:
-        """A 3D position for each candidate whose keyframe has depth, a pose and intrinsics."""
+        """A 3D position for each candidate whose keyframe has depth, a pose and intrinsics.
+
+        Only the best candidate gets a SAM 2 mask (~0.1 s each); the others are placed from the central
+        half of their box, which is enough to tell whether two sightings are the same place (0.5 m).
+        The best one's mask is cached, so its sighting picture reuses it.
+        """
         frames: dict[str, SessionFrame] = {}
-        for c in candidates:
+        for i, c in enumerate(candidates):
             kf = c.keyframe
             K, pose = kf.K, kf.pose_matrix
             if K is None or pose is None or not kf.depth_path:
@@ -226,12 +254,14 @@ class MemoryLocator:
             if depth is None:
                 continue
             mask = None
-            try:
-                png = await self.perception.segment(self.store.path(kf).read_bytes(), c.box)
-                decoded = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
-                mask = decoded > 0 if decoded is not None else None
-            except Exception as e:
-                logger.warning("SAM 2 mask for keyframe %s failed, using the box: %s", kf.id, e)
+            if i == 0:
+                try:
+                    png = await self.perception.segment(self.store.path(kf).read_bytes(), c.box)
+                    decoded = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
+                    mask = decoded > 0 if decoded is not None else None
+                    timings.masked += 1
+                except Exception as e:
+                    logger.warning("SAM 2 mask for keyframe %s failed, using the box: %s", kf.id, e)
             if mask is None or not mask.any():
                 mask = box_mask((kf.height, kf.width), c.box)
             position = mask_position(mask, depth, K, pose)
@@ -262,16 +292,44 @@ class MemoryLocator:
         return sighting
 
     async def _boxes(
-        self, keyframes: list[Keyframe], phrase: str, timings: LocateTimings
+        self, keyframes: list[Keyframe], phrase: str, timings: LocateTimings, now: float | None = None
     ) -> dict[str, list[dict[str, Any]]]:
+        """Detections per keyframe: cached ones, then the missing ones in up to two stages.
+
+        With `first_k`, the `first_k` missing frames with the best prior (similarity + recency) are detected
+        first; the rest only if no frame so far has a detection of at least `confident`. Frames that were
+        not detected are absent from the result (and not cached).
+        """
         model = self.perception.detector_name
         cached = await self.store.cached_boxes([kf.id for kf in keyframes], phrase, model)
         missing = [kf for kf in keyframes if kf.id not in cached]
-        timings.cached, timings.detected = len(cached), len(missing)
-        if missing:
-            jpegs = [self.store.path(kf).read_bytes() for kf in missing]
-            results = await self.perception.detect(jpegs, phrase)
-            for kf, found in zip(missing, results, strict=True):
+        timings.cached = len(cached)
+        if not missing:
+            return cached
+        stages = [missing]
+        if 0 < self.first_k < len(missing):
+            similarities = {kf.id: kf.similarity for kf in keyframes}
+            when = time.time() if now is None else now
+            ordered = sorted(missing, key=lambda kf: prior(kf, similarities, when), reverse=True)
+            stages = [ordered[: self.first_k], ordered[self.first_k :]]
+        for i, stage in enumerate(stages):
+            if i > 0 and self._confident(cached):
+                break
+            results = await self.perception.detect([self.store.path(kf).read_bytes() for kf in stage], phrase)
+            for kf, found in zip(stage, results, strict=True):
                 cached[kf.id] = found
                 await self.store.cache_boxes(kf.id, phrase, model, found)
+            timings.detected += len(stage)
+            timings.stages += 1
         return cached
+
+    def _confident(self, boxes: dict[str, list[dict[str, Any]]]) -> bool:
+        return any(b["score"] >= self.confident for found in boxes.values() for b in found)
+
+
+def _observe(timings: LocateTimings) -> None:
+    from basir.api.metrics import LOCATE_SECONDS
+
+    LOCATE_SECONDS.labels("retrieve").observe(timings.retrieve_s)
+    LOCATE_SECONDS.labels("detect").observe(timings.detect_s)
+    LOCATE_SECONDS.labels("place").observe(timings.place_s)

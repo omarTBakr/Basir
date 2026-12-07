@@ -113,6 +113,17 @@ class Settings(BaseModel):
     )
     locate_top_k: int = Field(default=20, ge=1, description="Keyframes checked by the detector per question")
     locate_det_min: float = Field(default=0.35, gt=0, lt=1, description="Grounding DINO score that counts as seen")
+    locate_first_k: int = Field(
+        default=8, ge=0, description="Detect these frames first; the rest only without a confident hit (0 = all)"
+    )
+    locate_confident: float = Field(
+        default=0.5, gt=0, lt=1, description="A first-stage detection this sure skips the second stage"
+    )
+    memory_idle_unload_s: float = Field(
+        default=0.0, ge=0, description="Free Grounding DINO and SAM 2 after this long without a question (0 = never)"
+    )
+    memory_warm: bool = Field(default=True, description="Load and run Grounding DINO and SAM 2 when the worker starts")
+    detector_compile: bool = Field(default=False, description="torch.compile Grounding DINO (compiled while warming)")
 
     def __init__(self, _env_file: Path | str | None = None, **values: Any):
         """Load settings. An explicit `_env_file` is used on its own: if it does not

@@ -16,8 +16,10 @@ participant "MapManager\n(3D map)" as map
 
 user -> ui : "Where is the chair?" (voice or text)
 ui -> ask : transcript / text
-ask -> llm : question + find_object tool
+ask --> ui : asks_where(): spoken "Let me look." / «لحظة، أبحث.»\n(heard ~1 s after the question ends)
+ask -> llm : question + find_object tool\n(tool_choice "required" for a where-question)
 llm --> ask : find_object(phrase, phrase_en = "chair")
+ask --> ui : {"type": "searching", phrase} → "Looking for chair…"
 ask -> loc : find(phrase, since_minutes, phrase_en, from_device)
 loc -> gpu : embed_text([phrase]) (SigLIP 2, multilingual)
 gpu --> loc : text vector
@@ -25,16 +27,22 @@ loc -> store : nearest(vector, k = 20, since)\n(HNSW cosine)
 store --> loc : keyframes + similarity
 loc -> store : cached_boxes(ids, phrase_en, grounding-dino-tiny)
 store --> loc : hits; the rest are misses
-opt keyframes without a cached result
-  loc -> gpu : detect(jpegs, phrase_en) (Grounding DINO, bf16, 480 px)
+opt keyframes without a cached result (two stages)
+  loc -> gpu : detect(8 best by similarity + recency) (Grounding DINO, bf16, 480 px, ~70 ms/frame)
   gpu --> loc : boxes + scores per frame
+  opt no detection ≥ 0.5 yet
+    loc -> gpu : detect(the other 12)
+    gpu --> loc : boxes + scores
+  end
   loc -> store : cache_boxes (a miss is cached as [])
 end
 loc -> loc : rank(): frames with det ≥ 0.35;\nscore = 0.4·sim + 0.4·det + 0.2·recency
 loop top 5 ranked frames with depth and pose
-  loc -> gpu : segment(keyframe, box) (SAM 2.1 tiny; LRU of 64 masks)
+  opt the best one only
+    loc -> gpu : segment(keyframe, box) (SAM 2.1 tiny, ~0.1 s; LRU of 64 masks)
+  end
   loc -> store : depth(keyframe), session_frame(session)
-  loc -> loc : mask_position(): erode 3 px, back-project,\nmedian world point (box centre if no mask)
+  loc -> loc : mask_position(): erode 3 px, back-project, median world point\n(the others: central half of the box)
 end
 loc -> loc : choose(): best + others > 0.5 m away in the same world\n(no positions: pick(), ≥ 2 min apart)
 loc -> poses : current_pose(from_device) (≤ 30 s old)

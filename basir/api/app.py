@@ -41,7 +41,7 @@ from basir.api.viewer import LatestFrames
 from basir.api.worker import InferenceBackend, ProcessBackend
 from basir.ask.tools import NoMemoryYet, Sighting
 from basir.memory.locator import MemoryLocator
-from basir.memory.service import open_memory
+from basir.memory.service import open_memory, perception_options
 from basir.pipelines.airflow_client import credentials
 from utilities.config import Settings, get_settings
 
@@ -53,7 +53,10 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = backend or ProcessBackend(
-            settings.device, settings.worker_startup_timeout_s, perception=settings.perception_model == "siglip"
+            settings.device,
+            settings.worker_startup_timeout_s,
+            perception=settings.perception_model == "siglip",
+            perception_options=perception_options(settings),
         )
         await asyncio.to_thread(engine.start)
         memory, why = await open_memory(settings, engine)
@@ -80,6 +83,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 settings.locate_top_k,
                 settings.locate_det_min,
                 poses=app.state.ingest,
+                first_k=settings.locate_first_k,
+                confident=settings.locate_confident,
             )
         else:
             app.state.ask.locator = NoMemoryYet(why)

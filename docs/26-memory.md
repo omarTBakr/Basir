@@ -86,10 +86,12 @@ loaded through `transformers` at pinned revisions:
 | Model | Use | Loaded | VRAM (allocated) |
 |---|---|---|---|
 | `google/siglip2-base-patch16-256` | image and text embeddings, 768-d | at start, fp16 | 0.77 GB |
-| `IDEA-Research/grounding-dino-tiny` | open-vocabulary boxes | first question, bf16, frames at 480 px | 0.36 GB |
-| `facebook/sam2.1-hiera-tiny` | mask from a box | first picture | 0.13 GB |
+| `IDEA-Research/grounding-dino-tiny` | open-vocabulary boxes | at start (warmed), bf16, frames at 480 px | 0.36 GB |
+| `facebook/sam2.1-hiera-tiny` | mask from a box | at start (warmed) | 0.13 GB |
 
-Grounding DINO and SAM 2 are unloaded after 10 idle minutes. Peak with all three: **1.64 GB allocated**, and the
+Since 2026-12-07 Grounding DINO and SAM 2 are loaded and run once when the worker starts, and stay resident
+(`MEMORY_IDLE_UNLOAD_S=0`): loading them at the first question cost ~20 s, again after every 10 idle minutes
+([28](28-latency.md)). Peak with all three: **1.64 GB allocated**, and the
 worker process takes 1.9 GB. With Gemma (4.1 GB) and Whisper (1.2 GB) the GPU sits at **7.35 of 8 GB**.
 
 That leaves no room for anything else. **Ollama must not hold models** while Basir runs: it reloads them on every
@@ -106,7 +108,7 @@ attention memory.
 |---|---|
 | Text embedding | 2–12 ms |
 | Top 20 from pgvector | under 70 ms (0 ms warm) |
-| Grounding DINO, 20 frames, first question ever (loads the model) | 12 s |
+| Grounding DINO, 20 frames, first question ever (loads the model; now done at start) | 12 s |
 | Grounding DINO, 20 frames, a new phrase | 1.45–1.55 s |
 | The same phrase again (cached) | 0.2 s |
 | SAM 2 mask, first (loads) / then | 9.5 s / 0.12 s |

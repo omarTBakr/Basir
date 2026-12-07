@@ -226,6 +226,15 @@ def _depth_png(c: Candidate, size: tuple[int, int]) -> bytes | None:
     return png.tobytes() if ok else None
 
 
+def perception_options(settings: Any) -> dict[str, Any]:
+    """The GPU worker's options for the perception models, from Settings."""
+    return {
+        "idle_unload_s": settings.memory_idle_unload_s,
+        "warm": settings.memory_warm,
+        "compile_detector": settings.detector_compile,
+    }
+
+
 async def open_memory(settings: Any, backend: Any) -> tuple[KeyframeMemory | None, str]:
     """Open the store and start the service; (None, why) if it cannot run."""
     from basir.memory.store import memory_dsn

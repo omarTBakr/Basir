@@ -87,7 +87,7 @@ def eval_dsn(settings: Any) -> str:
     return make_conninfo(memory_dsn(settings), dbname=EVAL_DB)
 
 
-async def run(out: Path, labels_only: bool) -> int:
+async def run(out: Path, labels_only: bool, first_k_arg: int = 0) -> int:
     settings = get_settings()
     cfg = load_labels(LABELS)
     roots = {seq: dataset_dir(seq) for seq in cfg["sequences"]}
@@ -112,65 +112,133 @@ async def run(out: Path, labels_only: bool) -> int:
                 print(
                     f"{seq}: {fed[seq].offered} candidates → {fed[seq].stored} keyframes ({fed[seq].blurred} blurred)"
                 )
-            locator = MemoryLocator(
-                memory.store, memory.perception, settings.locate_top_k, settings.locate_det_min, poses=FixedPose(None)
-            )
             poses = query_poses(frames)
-            rows, errors, bearings, cold, cached = [], [], [], [], []
-            for truth in truths.values():
-                start = time.perf_counter()
-                result = await locator.find(truth.phrase, phrase_en=truth.phrase)
-                cold.append(time.perf_counter() - start)
-                start = time.perf_counter()
-                await locator.find(truth.phrase, phrase_en=truth.phrase)
-                cached.append(time.perf_counter() - start)
-                best = result.sightings[0] if result.sightings else None
-                error = None
-                object_bearings: list[float] = []
-                if best is not None and best.position is not None:
-                    estimate = np.asarray(best.position)
-                    error = float(np.linalg.norm(estimate - truth.xyz))
-                    for pose in poses:
-                        if (b := bearing_error(estimate, truth.xyz, pose, TUM_UP)) is not None:
-                            object_bearings.append(b)
-                    bearings += object_bearings
-                    await _sighting_overlay(memory, best, truth.phrase, out)
-                errors.append(error)
-                rows.append(
-                    {
-                        "phrase": truth.phrase,
-                        "status": result.status,
-                        "truth": [round(float(v), 3) for v in truth.xyz],
-                        "estimate": best.position if best else None,
-                        "error_m": None if error is None else round(error, 3),
-                        "det_score": best.det_score if best else None,
-                        "directions_within_30deg": float(np.mean(np.array(object_bearings) <= 30))
-                        if object_bearings
-                        else None,
-                        "cold_s": round(cold[-1], 2),
-                    }
+            passes: dict[str, dict[str, Any]] = {}
+            for name, first_k in (("full", 0), ("staged", first_k_arg)):
+                if name == "staged" and first_k_arg <= 0:
+                    continue
+                await memory.store.clear_detections()  # time detection from scratch in each pass
+                locator = MemoryLocator(
+                    memory.store,
+                    memory.perception,
+                    settings.locate_top_k,
+                    settings.locate_det_min,
+                    poses=FixedPose(None),
+                    first_k=first_k,
+                    confident=settings.locate_confident,
                 )
-                print(
-                    f"  {truth.phrase:16s} {result.status:9s} error "
-                    f"{'-' if error is None else f'{error * 100:.0f} cm'}  in {cold[-1]:.2f} s"
-                )
-        summary = summarize(errors, bearings)
+                print(f"pass {name} (first_k={first_k}):")
+                passes[name] = await _ask_all(locator, truths, poses, memory, out, overlays=name == "full")
+        full = passes["full"]
+        summary = summarize(full["errors"], full["bearings"])
         summary |= {
-            "latency_cold_p50_s": float(np.median(cold)),
-            "latency_cold_max_s": float(np.max(cold)),
-            "latency_cached_p50_s": float(np.median(cached)),
+            "latency_cold_p50_s": float(np.median(full["cold"])),
+            "latency_cold_max_s": float(np.max(full["cold"])),
+            "latency_cached_p50_s": float(np.median(full["cached"])),
+            "detect_p50_s": float(np.median(full["detect"])),
+            "place_p50_s": float(np.median(full["place"])),
             "keyframes": float(sum(f.stored for f in fed.values())),
         }
+        if staged := passes.get("staged"):
+            same = [_same_place(a, b) for a, b in zip(full["rows"], staged["rows"], strict=True)]
+            staged_summary = summarize(staged["errors"], staged["bearings"])
+            summary |= {
+                "staged_first_k": float(first_k_arg),
+                "staged_same_winner": float(np.mean(same)),
+                "staged_position_median_m": staged_summary["position_median_m"],
+                "staged_directions_within_30deg": staged_summary["directions_within_30deg"],
+                "staged_latency_cold_p50_s": float(np.median(staged["cold"])),
+                "staged_detect_p50_s": float(np.median(staged["detect"])),
+                "staged_two_stage_rate": float(np.mean([r["stages"] == 2 for r in staged["rows"]])),
+            }
+            for a, b, ok in zip(full["rows"], staged["rows"], same, strict=True):
+                a["staged"] = {k: b[k] for k in ("estimate", "error_m", "keyframe", "stages", "cold_s")} | {"same": ok}
         passed = meets_targets(summary)
-        log_params({"objects": len(truths), "query_poses": len(poses), "top_k": settings.locate_top_k})
+        log_params(
+            {"objects": len(truths), "query_poses": len(poses), "top_k": settings.locate_top_k, "first_k": first_k_arg}
+        )
         log_metrics(summary)
         set_tags({"targets_met": str(passed).lower()})
-        (out / "results.json").write_text(json.dumps({"summary": summary, "objects": rows}, indent=2))
+        (out / "results.json").write_text(json.dumps({"summary": summary, "objects": full["rows"]}, indent=2))
         for path in [out / "results.json", LABELS, *overlays, *sorted(out.glob("sighting_*.jpg"))]:
             log_artifact(path)
     print(json.dumps(summary, indent=2))
     print("targets met" if passed else "targets NOT met")
     return 0 if passed else 2
+
+
+def _same_place(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Both passes chose the same keyframe, or winners within 0.5 m of each other."""
+    if a["keyframe"] == b["keyframe"]:
+        return True
+    if a["estimate"] is None or b["estimate"] is None:
+        return False
+    return float(np.linalg.norm(np.asarray(a["estimate"]) - np.asarray(b["estimate"]))) <= 0.5
+
+
+async def _ask_all(
+    locator: MemoryLocator, truths: dict[str, Truth], poses: list[np.ndarray], memory: Any, out: Path, overlays: bool
+) -> dict[str, Any]:
+    """Ask for every object (cold, then again with its detections cached) and score the answers."""
+    rows: list[dict[str, Any]] = []
+    errors: list[float | None] = []
+    bearings: list[float] = []
+    cold: list[float] = []
+    cached: list[float] = []
+    detect: list[float] = []
+    place: list[float] = []
+    for truth in truths.values():
+        start = time.perf_counter()
+        result = await locator.find(truth.phrase, phrase_en=truth.phrase)
+        cold.append(time.perf_counter() - start)
+        t = locator.last_timings
+        detect.append(t.detect_s)
+        place.append(t.place_s)
+        start = time.perf_counter()
+        await locator.find(truth.phrase, phrase_en=truth.phrase)
+        cached.append(time.perf_counter() - start)
+        best = result.sightings[0] if result.sightings else None
+        error = None
+        object_bearings: list[float] = []
+        if best is not None and best.position is not None:
+            estimate = np.asarray(best.position)
+            error = float(np.linalg.norm(estimate - truth.xyz))
+            for pose in poses:
+                if (b := bearing_error(estimate, truth.xyz, pose, TUM_UP)) is not None:
+                    object_bearings.append(b)
+            bearings += object_bearings
+            if overlays:
+                await _sighting_overlay(memory, best, truth.phrase, out)
+        errors.append(error)
+        rows.append(
+            {
+                "phrase": truth.phrase,
+                "status": result.status,
+                "truth": [round(float(v), 3) for v in truth.xyz],
+                "estimate": best.position if best else None,
+                "keyframe": best.keyframe_id if best else None,
+                "error_m": None if error is None else round(error, 3),
+                "det_score": best.det_score if best else None,
+                "directions_within_30deg": float(np.mean(np.array(object_bearings) <= 30)) if object_bearings else None,
+                "cold_s": round(cold[-1], 2),
+                "detect_s": round(t.detect_s, 2),
+                "place_s": round(t.place_s, 2),
+                "stages": t.stages,
+            }
+        )
+        print(
+            f"  {truth.phrase:16s} {result.status:9s} error {'-' if error is None else f'{error * 100:.0f} cm'}  "
+            f"in {cold[-1]:.2f} s (detect {t.detect_s:.2f} s in {t.stages} stage(s), place {t.place_s:.2f} s)"
+        )
+    return {
+        "rows": rows,
+        "errors": errors,
+        "bearings": bearings,
+        "cold": cold,
+        "cached": cached,
+        "detect": detect,
+        "place": place,
+    }
 
 
 async def _sighting_overlay(memory: Any, sighting: Any, phrase: str, out: Path) -> None:
@@ -189,12 +257,15 @@ async def _sighting_overlay(memory: Any, sighting: Any, phrase: str, out: Path) 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--labels-only", action="store_true", help="Ground truth and label overlays only.")
+    parser.add_argument(
+        "--first-k", type=int, default=8, help="Also run with two-stage detection, this many first (0 = skip)."
+    )
     parser.add_argument("--out", type=Path, help="Folder for the overlays and results.json (default: a temp dir).")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
     out = args.out or Path(tempfile.mkdtemp(prefix="basir-phase3-"))
     out.mkdir(parents=True, exist_ok=True)
-    return asyncio.run(run(out, args.labels_only))
+    return asyncio.run(run(out, args.labels_only, args.first_k))
 
 
 if __name__ == "__main__":

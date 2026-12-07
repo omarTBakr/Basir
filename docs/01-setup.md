@@ -72,6 +72,9 @@ Only what the built phases use is configurable. Each later phase adds its own se
 | `KEYFRAME_BLUR_MIN` | `60` | Absolute sharpness floor; the main blur check is relative to the phone's recent frames |
 | `KEYFRAME_NOVELTY_MAX` | `0.92` | A candidate is stored only if its cosine to the phone's last keyframe is below this |
 | `LOCATE_TOP_K`, `LOCATE_DET_MIN` | `20`, `0.35` | Keyframes searched per question, and the detector score a sighting needs |
+| `LOCATE_FIRST_K`, `LOCATE_CONFIDENT` | `8`, `0.5` | Detect this many of them first; the rest only without a detection this sure (`0` = all at once) ([28](28-latency.md)) |
+| `MEMORY_IDLE_UNLOAD_S`, `MEMORY_WARM` | `0`, `true` | Free Grounding DINO + SAM 2 after this long idle (`0` = never); load and run them when the worker starts |
+| `DETECTOR_COMPILE` | `false` | `torch.compile` Grounding DINO (measured 1.11x and a recompile per phrase length: off) |
 
 Derived values are read-only properties on `Settings`, not settings: `datasets_dir`, `outputs_dir`, `mlflow_uri`, `mlflow_artifacts_dir`, `mlflow_ui_url`, `devices_file`, `certs_dir`, `live_map_dir`, `langfuse_enabled`, `effective_device` (with `auto` resolved) and `default_camera_intrinsics` (the TUM / Kinect v1 camera, used when a dataset has no calibration of its own; see [Geometry](02-geometry.md#camera-intrinsics)).
 

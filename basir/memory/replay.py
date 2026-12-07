@@ -119,8 +119,14 @@ async def replay_memory(
 ) -> AsyncIterator[KeyframeMemory]:
     """A running keyframe memory with its own GPU worker (stop the Console first: same GPU)."""
     from basir.api.worker import ProcessBackend
+    from basir.memory.service import perception_options
 
-    backend = ProcessBackend(settings.device, max(600.0, settings.worker_startup_timeout_s), perception=True)
+    backend = ProcessBackend(
+        settings.device,
+        max(600.0, settings.worker_startup_timeout_s),
+        perception=True,
+        perception_options=perception_options(settings),
+    )
     await asyncio.to_thread(backend.start)
     store = MemoryStore(dsn or memory_dsn(settings), keyframe_dir or settings.keyframe_path)
     memory: KeyframeMemory | None = None

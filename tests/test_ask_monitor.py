@@ -76,9 +76,15 @@ async def test_a_turn_records_everything_the_monitor_shows() -> None:
         }
     ]
     assert turn["answer"] == "I have not seen your water bottle yet. Walk around."
-    assert [s["text"] for s in turn["spoken"]] == ["I have not seen your water bottle yet.", "Walk around."]
+    # "Let me look." is heard while the tool runs; it is not part of the answer.
+    assert [s["text"] for s in turn["spoken"]] == [
+        "Let me look.",
+        "I have not seen your water bottle yet.",
+        "Walk around.",
+    ]
     assert all(s["has_audio"] and s["voice"] == "piper-en-lessac" for s in turn["spoken"])
-    assert None not in (turn["first_token_s"], turn["first_audio_s"], turn["total_s"])
+    assert None not in (turn["first_token_s"], turn["first_audio_s"], turn["answer_audio_s"], turn["total_s"])
+    assert turn["answer_audio_s"] >= turn["first_audio_s"]
     assert conversation.turn(turn["id"]).spoken[0].pcm == bytearray(b"\x01\x00\x02\x00")
 
 
@@ -87,7 +93,7 @@ async def test_errors_and_interruptions_are_recorded() -> None:
     conversation = monitor.open("console", "console")
 
     class Down:
-        async def stream(self, messages: Any, tools: Any = None) -> Any:
+        async def stream(self, messages: Any, tools: Any = None, tool_choice: str = "auto") -> Any:
             from basir.ask import LLMError
 
             raise LLMError("llm not reachable")

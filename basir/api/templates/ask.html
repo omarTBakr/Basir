@@ -64,6 +64,7 @@
         case "partial": partial = partial || bubble("you", ""); partial.textContent = e.text; break;
         case "discarded": partial?.remove(); partial = null; break;
         case "user": if (partial) { partial.textContent = e.text; partial = null; } else bubble("you", e.text); answer = null; busy(true); status("Thinking…"); break;
+        case "searching": if (e.phrase) bubble("note muted", `Looking for “${e.phrase}”…`); break;
         case "tool": bubble("note muted", e.status === "no_memory" ? `Looked for “${e.phrase}”: nothing remembered yet` : `Looked for “${e.phrase}”: ${e.status.replace("_", " ")}`); break;
         case "sighting": {
           const where = e.directions ? ` · ${e.directions}` : "";

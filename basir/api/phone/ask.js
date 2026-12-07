@@ -140,6 +140,7 @@ function onEvent(e) {
     case "partial": showHeard(e.text); break;
     case "discarded": talking = false; if (!inTurn) { showHeard("Didn't catch that."); setState(listening ? "listening" : "idle"); } break;
     case "echo": talking = false; break; // the laptop heard the answer coming back out of the speaker and ignored it
+    case "searching": if (!answer && e.phrase) showAnswer(`Looking for ${e.phrase}…`); break;
     case "sighting": vibrate([20, 30, 20]); showSighting(e); break;
     case "user":
       showSighting(null);

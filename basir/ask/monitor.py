@@ -88,7 +88,8 @@ class Turn:
     t0: float  # perf_counter: the timings below count from here
     stt_s: float | None = None  # button released → final transcript
     first_token_s: float | None = None
-    first_audio_s: float | None = None
+    first_audio_s: float | None = None  # anything heard, the "let me look" phrase included
+    answer_audio_s: float | None = None  # the first sentence of the answer itself
     total_s: float | None = None
     status: str = "running"  # running | done | interrupted | error
     error: str | None = None
@@ -108,6 +109,7 @@ class Turn:
             "stt_s": _round(self.stt_s),
             "first_token_s": _round(self.first_token_s),
             "first_audio_s": _round(self.first_audio_s),
+            "answer_audio_s": _round(self.answer_audio_s),
             "total_s": _round(self.total_s),
             "status": self.status,
             "error": self.error,
@@ -265,6 +267,8 @@ class Conversation:
             turn.spoken.append(spoken)
             if turn.first_audio_s is None:
                 turn.first_audio_s = now - turn.t0
+            if turn.answer_audio_s is None and not data.get("filler"):
+                turn.answer_audio_s = now - turn.t0
             self._turn_changed(turn)
         elif kind == "audio_out":
             if turn.spoken:

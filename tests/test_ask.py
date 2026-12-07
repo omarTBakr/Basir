@@ -16,8 +16,9 @@ from basir.ask.language import answer_language, pick_lang, script_lang, with_ans
 from basir.ask.llm import Finished, TextDelta, ToolCall
 from basir.ask.prompts import system_prompt
 from basir.ask.sentences import SentenceBuffer
+from basir.ask.session import LOOKING
 from basir.ask.speech import SpokenAudio
-from basir.ask.tools import FindResult, Sighting, run_tool
+from basir.ask.tools import FindResult, Sighting, asks_where, run_tool
 
 pytestmark = pytest.mark.anyio  # async tests run on AnyIO's pytest plugin (installed with anyio)
 
@@ -269,10 +270,14 @@ class ScriptedLLM:
     def __init__(self, *rounds: list[Any], delay: float = 0.0) -> None:
         self.rounds = list(rounds)
         self.calls: list[tuple[list[dict[str, Any]], Any]] = []
+        self.choices: list[str] = []
         self.delay = delay
 
-    async def stream(self, messages: list[dict[str, Any]], tools: Any = None) -> AsyncIterator[Any]:
+    async def stream(
+        self, messages: list[dict[str, Any]], tools: Any = None, tool_choice: str = "auto"
+    ) -> AsyncIterator[Any]:
         self.calls.append(([dict(m) for m in messages], tools))
+        self.choices.append(tool_choice)
         for event in self.rounds.pop(0) if self.rounds else [Finished("stop")]:
             if self.delay:
                 await asyncio.sleep(self.delay)
@@ -323,11 +328,15 @@ async def test_a_turn_calls_the_tool_then_answers_and_speaks() -> None:
 
     types = _types(sent)
     # The text is done before the last sentence has been spoken; turn_end waits for the voice.
-    assert types[:3] == ["user", "tool", "delta"] and types[-1] == "turn_end"
-    assert types.count("audio") == 2 and types.count("done") == 1
-    assert sent[1] == {"type": "tool", "name": "find_object", "phrase": "water bottle", "status": "no_memory"}
-    assert [b for b in sent if isinstance(b, bytes)] == [b"\x01\x00", b"\x02\x00"] * 2  # whole samples only
-    assert [lang for _, lang in speaker.spoken] == ["en", "en"]
+    assert types[:4] == ["user", "searching", "tool", "delta"] and types[-1] == "turn_end"
+    assert sent[1] == {"type": "searching", "name": "find_object", "phrase": "water bottle"}
+    # "Let me look." is spoken while the search runs: 3 sentences heard, 2 in the answer text.
+    assert types.count("audio") == 3 and types.count("done") == 1
+    assert sent[2] == {"type": "tool", "name": "find_object", "phrase": "water bottle", "status": "no_memory"}
+    assert [b for b in sent if isinstance(b, bytes)] == [b"\x01\x00", b"\x02\x00"] * 3  # whole samples only
+    assert speaker.spoken[0] == ("Let me look.", "en") and [lang for _, lang in speaker.spoken] == ["en"] * 3
+    done = next(m for m in sent if isinstance(m, dict) and m.get("type") == "done")
+    assert "Let me look" not in done["text"]
     # The second call saw the tool's answer, and offered the tool again.
     messages, tools = llm.calls[1]
     assert messages[-1]["role"] == "tool" and json.loads(messages[-1]["content"])["status"] == "no_memory"
@@ -463,7 +472,7 @@ async def test_history_lets_a_follow_up_make_sense() -> None:
 
 async def test_llm_down_is_reported_and_the_session_survives() -> None:
     class Down:
-        async def stream(self, messages: Any, tools: Any = None) -> AsyncIterator[Any]:
+        async def stream(self, messages: Any, tools: Any = None, tool_choice: str = "auto") -> AsyncIterator[Any]:
             raise LLMError("not reachable")
             yield  # pragma: no cover
 
@@ -482,3 +491,60 @@ async def test_config_pins_the_language_and_mutes() -> None:
     await session.wait()
     assert llm.calls[0][0][0]["content"] == system_prompt("ar")
     assert speaker.spoken == [] and "<pcm>" not in _types(sent)
+
+
+async def test_a_text_only_session_does_not_queue_the_looking_phrase() -> None:
+    llm = ScriptedLLM(
+        [ToolCall("c1", "find_object", '{"phrase": "keys"}'), Finished("tool_calls")],
+        [TextDelta("I have not seen your keys."), Finished("stop")],
+    )
+    session, sent = _session(llm)  # no speaker
+    await session.ask("Where are my keys?")
+    await session.wait()
+    assert "searching" in _types(sent) and "audio" not in _types(sent)
+    assert session.history[-1]["content"] == "I have not seen your keys."
+
+
+async def test_an_arabic_search_says_the_arabic_looking_phrase() -> None:
+    llm = ScriptedLLM(
+        [ToolCall("c1", "find_object", '{"phrase": "مفاتيح", "phrase_en": "keys"}'), Finished("tool_calls")],
+        [TextDelta("لم أرَ مفاتيحك بعد."), Finished("stop")],
+    )
+    speaker = FakeSpeaker()
+    session, _ = _session(llm, speaker)
+    await session.ask("وين مفاتيحي؟")
+    await session.wait()
+    assert speaker.spoken[0] == (LOOKING["ar"], "ar")
+
+
+@pytest.mark.parametrize(
+    ("text", "where"),
+    [
+        ("Where is my water bottle?", True),
+        ("where's the remote", True),
+        ("Have you seen my keys?", True),
+        ("وين الكرسي؟", True),
+        ("فين الماوس؟", True),
+        ("أين المفاتيح؟", True),
+        ("شفت الريموت؟", True),
+        ("Thank you!", False),
+        ("What time is it?", False),
+        ("شكراً", False),
+    ],
+)
+def test_where_questions_are_recognised(text: str, where: bool) -> None:
+    assert asks_where(text) is where
+
+
+async def test_a_where_question_must_call_the_tool_and_small_talk_need_not() -> None:
+    llm = ScriptedLLM(
+        [ToolCall("c1", "find_object", '{"phrase": "الكرسي", "phrase_en": "chair"}'), Finished("tool_calls")],
+        [TextDelta("لم أرَ الكرسي بعد."), Finished("stop")],
+        [TextDelta("You are welcome."), Finished("stop")],
+    )
+    session, _ = _session(llm)
+    await session.ask("وين الكرسي؟")
+    await session.wait()
+    await session.ask("Thank you!")
+    await session.wait()
+    assert llm.choices == ["required", "auto", "auto"]  # only the first round of a where-question

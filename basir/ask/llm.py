@@ -72,7 +72,9 @@ class LLMClient:
             return False
         return response.status_code == 200
 
-    def request_body(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> dict[str, Any]:
+    def request_body(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, tool_choice: str = "auto"
+    ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -83,19 +85,24 @@ class LLMClient:
         }
         if tools:
             body["tools"] = tools
-            body["tool_choice"] = "auto"
+            body["tool_choice"] = tool_choice
         return body
 
     async def stream(
-        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, tool_choice: str = "auto"
     ) -> AsyncIterator[StreamEvent]:
-        """The answer, as `TextDelta`s, then any `ToolCall`s, then one `Finished`."""
+        """The answer, as `TextDelta`s, then any `ToolCall`s, then one `Finished`.
+
+        `tool_choice` "required" makes the model call a tool instead of answering in text.
+        """
         calls: dict[int, dict[str, str]] = {}
         reason = "stop"
         try:
             async with (
                 self._client() as client,
-                client.stream("POST", "/v1/chat/completions", json=self.request_body(messages, tools)) as response,
+                client.stream(
+                    "POST", "/v1/chat/completions", json=self.request_body(messages, tools, tool_choice)
+                ) as response,
             ):
                 if response.is_error:
                     detail = (await response.aread()).decode(errors="replace")[:300]

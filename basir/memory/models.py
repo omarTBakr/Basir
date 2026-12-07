@@ -5,8 +5,9 @@
 - Grounding DINO tiny: open-vocabulary boxes for an English phrase, at question time only.
 - SAM 2.1 tiny: an instance mask from the winning box, at question time only.
 
-Grounding DINO and SAM 2 load on first use and are freed after `idle_unload_s` without use, so
-they only hold GPU memory around questions. Every model is pinned to a Hugging Face revision.
+Grounding DINO and SAM 2 are loaded and run once by `warm()` when the worker starts, and stay resident
+(`idle_unload_s` = 0, the default; a positive value frees them after that long without a question).
+Loading them at the first question cost ~20 s. Every model is pinned to a Hugging Face revision.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ class PerceptionModel:
 
     detector_name = DETECTOR_NAME
 
-    def __init__(self, device: str, idle_unload_s: float = 600.0) -> None:
+    def __init__(self, device: str, idle_unload_s: float = 0.0, compile_detector: bool = False) -> None:
         import torch
         from transformers import AutoModel, AutoProcessor
 
@@ -52,6 +53,7 @@ class PerceptionModel:
         self.dtype = torch.float16 if device.startswith("cuda") else torch.float32
         self.detector_dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         self.idle_unload_s = idle_unload_s
+        self.compile_detector = compile_detector and device.startswith("cuda")
         name, revision = SIGLIP
         self.siglip_processor = AutoProcessor.from_pretrained(name, revision=revision)
         self.siglip = AutoModel.from_pretrained(name, revision=revision, torch_dtype=self.dtype).to(device).eval()
@@ -151,6 +153,8 @@ class PerceptionModel:
                 name, revision=revision, torch_dtype=self.detector_dtype
             )
             model = model.to(self.device).eval()  # type: ignore[arg-type]
+            if self.compile_detector:  # compiled on its first call, in warm(); same 480 px shape after that
+                model = self.torch.compile(model, dynamic=False)  # type: ignore[assignment]
             self._dino = (processor, model)
             self.memory["dino_gb"] = self._allocated_gb() - before
             logger.info("Loaded %s (%.2f GB)", name, self.memory["dino_gb"])
@@ -171,8 +175,18 @@ class PerceptionModel:
             logger.info("Loaded %s (%.2f GB)", name, self.memory["sam_gb"])
         return self._sam
 
+    def warm(self) -> None:
+        """Load Grounding DINO and SAM 2 and run each once, so no question pays for loading or first calls."""
+        ok, jpeg = cv2.imencode(".jpg", np.full((480, 640, 3), 127, np.uint8))
+        if not ok:
+            raise ValueError("could not encode the warm-up image")
+        self.detect([jpeg.tobytes()], "chair")
+        self.segment(jpeg.tobytes(), [100.0, 100.0, 300.0, 300.0])
+
     def idle(self) -> None:
-        """Free Grounding DINO and SAM 2 after `idle_unload_s` without a question."""
+        """Free Grounding DINO and SAM 2 after `idle_unload_s` without a question (never when it is 0)."""
+        if self.idle_unload_s <= 0:
+            return
         if (self._dino or self._sam) and time.monotonic() - self._last_query > self.idle_unload_s:
             self._dino = self._sam = None
             if self.device.startswith("cuda"):
