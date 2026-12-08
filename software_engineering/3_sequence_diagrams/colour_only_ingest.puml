@@ -8,7 +8,7 @@ participant "Ingest\n_receive_frames" as ingest
 participant "ColourOnlyEstimator\n(one per connection)" as est
 participant "GPU worker\nestimate_depth (ESTIMATE)" as gpu
 participant "FeatureTracker\n(CPU thread)" as trk
-participant "Relocaliser\n(background task)" as rel
+participant "Relocaliser\n(only with SEPARATE_SESSIONS off)" as rel
 participant "_fan_out\nmap · memory · pose · guidance" as fan
 
 phone -> ingest : JPEG, no depth, no pose

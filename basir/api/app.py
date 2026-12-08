@@ -111,6 +111,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 first_k=settings.locate_first_k,
                 confident=settings.locate_confident,
                 reranker=reranker,
+                separate_sessions=settings.separate_sessions,
             )
             if reranker is not None:  # in the background: a missing llm container only means a cold first check
                 app.state.rerank_warm = asyncio.create_task(reranker.warm())
@@ -121,7 +122,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             depth_fn = (memory.perception if memory is not None else WorkerPerception(engine)).estimate_depth
             relocaliser = (
                 Relocaliser(memory.store, memory.perception, settings.home_world)
-                if memory is not None and settings.home_world
+                if memory is not None and settings.home_world and not settings.separate_sessions
                 else None
             )
             app.state.relocaliser = relocaliser

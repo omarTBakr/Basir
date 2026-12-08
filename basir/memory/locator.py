@@ -31,7 +31,7 @@ import numpy as np
 from basir.ask.tools import Description, FindResult, Sighting, describe_age
 from basir.core.priority import QUESTION, WORKER_CALLER
 from basir.memory import describe as dsc
-from basir.memory.store import Keyframe, SessionFrame
+from basir.memory.store import Keyframe, SessionFrame, session_root
 from basir.spatial.directions import CurrentPose, directions
 from basir.spatial.locate3d import box_mask, mask_position
 
@@ -66,7 +66,11 @@ class PoseSource(Protocol):
 class KeyframeStore(Protocol):
     async def count(self) -> int: ...
 
-    async def nearest(self, text_embedding: np.ndarray, k: int, since: float | None = None) -> list[Keyframe]: ...
+    async def nearest(
+        self, text_embedding: np.ndarray, k: int, since: float | None = None, session: str | None = None
+    ) -> list[Keyframe]: ...
+
+    async def latest_session(self, device: str) -> str | None: ...
 
     async def similarities(self, keyframe_ids: list[str], text_embedding: np.ndarray) -> dict[str, float]: ...
 
@@ -177,6 +181,7 @@ class MemoryLocator:
         first_k: int = 0,
         confident: float = 0.5,
         reranker: Any = None,
+        separate_sessions: bool = False,
     ) -> None:
         self.store = store
         self.perception = perception
@@ -186,6 +191,8 @@ class MemoryLocator:
         self.confident = confident
         self.poses = poses
         self.reranker = reranker  # basir.query.rerank.Reranker, or None (no picture check)
+        # a phone's question searches only its own session (SEPARATE_SESSIONS); the Console's searches every session
+        self.separate_sessions = separate_sessions
         self.last_timings = LocateTimings()
 
     async def find(
@@ -201,6 +208,16 @@ class MemoryLocator:
             return await self._find(phrase, since_minutes, phrase_en, from_device, describe)
         finally:
             WORKER_CALLER.reset(token)
+
+    async def scope(self, device: str | None) -> str | None:
+        """The session a question from `device` may search: its current one, else its latest; None = every session."""
+        if not self.separate_sessions or device is None:
+            return None
+        current = self.poses.current_pose(device) if self.poses is not None else None
+        if current is not None:
+            return session_root(current.session)
+        latest = await self.store.latest_session(device)
+        return latest if latest is not None else f"{device}:none"  # a phone with no session sees nothing
 
     async def _find(
         self,
@@ -218,6 +235,7 @@ class MemoryLocator:
                 status="no_memory",
                 message="Nothing has been remembered yet: no keyframes are stored. Stream with the phone first.",
             )
+        scope = await self.scope(from_device)
         english = (phrase_en or phrase).strip().lower()
         now = time.time()
         since = now - since_minutes * 60 if since_minutes else None
@@ -227,16 +245,20 @@ class MemoryLocator:
         start = time.perf_counter()
         object_text = describe.text(english) if describe.attributes or describe.near else ""
         text = await self.perception.embed_text([phrase, object_text] if object_text else [phrase])
-        nearest = await self.store.nearest(text[0], self.top_k, since)
+        only = {"session": scope} if scope is not None else {}
+        nearest = await self.store.nearest(text[0], self.top_k, since, **only)
         if object_text:  # frames that match the description, without pushing out frames of the noun
             known = {kf.id for kf in nearest}
-            extra = [kf for kf in await self.store.nearest(text[1], self.top_k, since) if kf.id not in known]
+            extra = [kf for kf in await self.store.nearest(text[1], self.top_k, since, **only) if kf.id not in known]
             nearest += extra[: self.top_k // 2]
         timings.retrieve_s = time.perf_counter() - start
         if not nearest:
-            return FindResult(
-                phrase=phrase, status="not_found", message=f"No keyframes in the last {since_minutes:g} minutes."
+            message = (
+                f"No keyframes in the last {since_minutes:g} minutes."
+                if since_minutes
+                else "Nothing has been remembered in this session yet: walk around with the camera on first."
             )
+            return FindResult(phrase=phrase, status="not_found", message=message)
 
         start = time.perf_counter()
         boxes = await self._boxes(nearest, english, timings, now)

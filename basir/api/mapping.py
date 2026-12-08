@@ -89,6 +89,8 @@ class MapSession:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_active: float = field(default_factory=time.monotonic)  # last frame, or last browser leaving
     markers: list[dict[str, Any]] = field(default_factory=list)
+    world: str | None = None  # the world (phone session) the map is in; a new one clears it
+    reset_pending: bool = False
 
     def live_markers(self, now: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if now is None else now
@@ -149,14 +151,21 @@ class MapManager:
             self._start_janitor()
         return self.sessions[device]
 
-    def submit(self, frame: QueuedFrame) -> None:
-        """Offer a frame for fusion; frames without depth, pose or intrinsics are ignored."""
+    def submit(self, frame: QueuedFrame, world: str | None = None) -> None:
+        """Offer a frame for fusion; frames without depth, pose or intrinsics are ignored.
+
+        `world`: the frame's coordinate frame (its phone session, or a tracking segment of it). A frame from another
+        world than the map's starts the map again, so two sessions' points never share one map."""
         header = frame.header
         if frame.depth is None or header.pose is None or header.intrinsics is None:
             return
         session = self.session(frame.device)
         if session is None:
             return
+        if world is not None and session.world != world:
+            if session.world is not None:
+                session.reset_pending = True
+            session.world = world
         session.pending = frame
         session.last_active = time.monotonic()
         session.wake.set()
@@ -232,6 +241,9 @@ class MapManager:
             if frame is None:
                 continue
             async with session.lock:
+                if session.reset_pending:
+                    session.reset_pending = False
+                    self._clear(session)
                 await self._fuse_step(session, frame)
 
     async def _fuse_step(self, session: MapSession, frame: QueuedFrame) -> None:
@@ -281,14 +293,19 @@ class MapManager:
         if session is None:
             return False
         async with session.lock:
-            s = self.settings
-            session.vmap = VoxelMap(s.map_voxel_m, s.map_max_points)
-            session.gate.reset()
-            session.trail.clear()
-            session.keyframes = 0
-            MAP_VOXELS.labels(device).set(0)
-            session.broadcast(json.dumps({"type": "reset"}))
+            self._clear(session)
         return True
+
+    def _clear(self, session: MapSession) -> None:
+        """Empty the map, trail and markers and tell the viewers; the caller holds `session.lock`."""
+        s = self.settings
+        session.vmap = VoxelMap(s.map_voxel_m, s.map_max_points)
+        session.gate.reset()
+        session.trail.clear()
+        session.markers.clear()
+        session.keyframes = 0
+        MAP_VOXELS.labels(session.device).set(0)
+        session.broadcast(json.dumps({"type": "reset"}))
 
     async def save(self, device: str) -> dict[str, Any]:
         """Write the map (.ply) and camera trail (.csv) and log them as an MLflow run (blocking work in a thread)."""

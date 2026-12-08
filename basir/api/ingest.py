@@ -349,7 +349,7 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
 
     `session`: the memory session its keyframes go to (an estimated frame's tracking segment has its own)."""
     header = frame.header
-    state.maps.submit(frame)
+    state.maps.submit(frame, world)
     if state.memory is not None:
         state.memory.offer(
             frame.device,

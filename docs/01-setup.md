@@ -77,7 +77,8 @@ Only what the built phases use is configurable. Each later phase adds its own se
 | `DETECTOR_COMPILE` | `false` | `torch.compile` Grounding DINO (measured 1.11x and a recompile per phrase length: off) |
 | `ESTIMATE`, `ESTIMATE_HZ` | `true`, `4` | Colour-only phones: estimate depth and pose on the laptop, this many frames a second per phone ([32](32-colour-only.md)) |
 | `ESTIMATE_DEPTH_WIDTH`, `ESTIMATE_HFOV_DEG` | `256`, `65` | Columns of the estimated depth; field of view assumed without the phone's intrinsics |
-| `HOME_WORLD` | `home` | The world colour-only sessions relocalise into (the first one claims it); empty = off |
+| `SEPARATE_SESSIONS` | `true` | Every phone session is independent: its own live map and world, its questions search only its own keyframes, no relocalisation; the Console still searches all ([35](35-separate-sessions.md)) |
+| `HOME_WORLD` | `home` | With `SEPARATE_SESSIONS=false`: the world colour-only sessions relocalise into (the first one claims it); empty = off |
 | `CATALOGUE`, `CATALOGUE_CHUNK`, `CATALOGUE_MIN_SCORE` | `true`, `16`, `0.35` | The background object catalogue: on, nouns per prompt, box score floor ([33](33-objects-guide.md)) |
 | `CATALOGUE_MERGE_M`, `CATALOGUE_IDLE_S` | `0.5`, `0.5` | Same label and world this close is one object; quiet time on the GPU worker before each scan |
 | `GUIDANCE` | `true` | After a found answer, guide the asking phone to the object ([29](29-guidance.md)) |

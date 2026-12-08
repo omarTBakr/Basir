@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import json
 import logging
 from pathlib import Path
+import re
 from typing import Any
 import uuid
 
@@ -35,6 +36,14 @@ def memory_dsn(settings: Settings, stack_env: Path = STACK_ENV) -> str:
     user, password = env.get("POSTGRES_USER", "basir"), env.get("POSTGRES_PASSWORD", "")
     port = env.get("POSTGRES_PORT", "15433")
     return f"postgresql://{user}:{password}@127.0.0.1:{port}/basir"
+
+
+_DERIVED = re.compile(r"(\.s\d+)?(\.h)?$")
+
+
+def session_root(session: str) -> str:
+    """The phone session a memory session belongs to: `x.s2` (tracking segment) and `x.s2.h` (relocalised) -> `x`."""
+    return _DERIVED.sub("", session, count=1)
 
 
 @dataclass(frozen=True)
@@ -231,17 +240,27 @@ class MemoryStore:
 
     # --- reading --------------------------------------------------------------------------
 
-    async def nearest(self, text_embedding: np.ndarray, k: int, since: float | None = None) -> list[Keyframe]:
-        """The `k` keyframes most similar to the text embedding (cosine), optionally since a wall time."""
+    async def nearest(
+        self, text_embedding: np.ndarray, k: int, since: float | None = None, session: str | None = None
+    ) -> list[Keyframe]:
+        """The `k` keyframes most similar to the text embedding (cosine), optionally since a wall time.
+
+        `session`: only that phone session's keyframes (its tracking segments included, see `session_root`)."""
         query = (
             "SELECT id, device, session, extract(epoch from t_wall), jpeg_path, width, height, pose, depth_path,"
             " 1 - (embedding <=> %s) AS similarity, intrinsics FROM keyframes"
         )
         vector = np.asarray(text_embedding, dtype=np.float32)
         params: list[Any] = [vector]
+        where: list[str] = []
         if since is not None:
-            query += " WHERE t_wall >= %s"
+            where.append("t_wall >= %s")
             params.append(datetime.fromtimestamp(since, UTC))
+        if session is not None:
+            where.append("(session = %s OR left(session, %s) = %s)")
+            params += [session, len(session) + 1, session + "."]
+        if where:
+            query += " WHERE " + " AND ".join(where)
         query += " ORDER BY embedding <=> %s LIMIT %s"
         params += [vector, k]
         async with self._pool.connection() as conn:
@@ -286,6 +305,16 @@ class MemoryStore:
         if row is None:
             return None
         return _keyframe(row[:9], intrinsics=row[9])
+
+    async def latest_session(self, device: str) -> str | None:
+        """The phone session `device` streamed most recently (its root, without segment suffixes)."""
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT session FROM keyframes WHERE device = %s ORDER BY t_wall DESC LIMIT 1", (device,)
+                )
+            ).fetchone()
+        return session_root(row[0]) if row else None
 
     async def session_frame(self, session: str) -> SessionFrame:
         """The session's world and up axis (its own world, WebXR up, if it was never recorded)."""

@@ -129,10 +129,16 @@ class Settings(BaseModel):
     )
     estimate_hz: float = Field(default=4.0, gt=0, le=15, description="Estimated frames a second per colour-only phone")
     estimate_depth_width: int = Field(default=256, ge=64, le=640, description="Columns of the estimated depth image")
+    separate_sessions: bool = Field(
+        default=True,
+        description="Every phone session is independent: its own map and world, and a phone's questions search only"
+        " its own session (no relocalisation into HOME_WORLD); the Console still searches all (docs/35)",
+    )
     home_world: str = Field(
         default="home",
         pattern=r"^[A-Za-z0-9._\-]{0,64}$",
-        description="Colour-only sessions join this world by relocalisation (the first one claims it); '' = off",
+        description="With SEPARATE_SESSIONS off: colour-only sessions join this world by relocalisation (the first one"
+        " claims it); '' = off",
     )
     estimate_hfov_deg: float = Field(
         default=65.0, gt=20, lt=150, description="Horizontal field of view assumed when a phone sends no intrinsics"

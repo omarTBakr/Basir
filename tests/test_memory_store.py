@@ -66,6 +66,17 @@ async def test_nearest_finds_the_most_similar_keyframes(store: MemoryStore) -> N
     assert all(kf.t_wall >= now - 60 for kf in await store.nearest(_unit(0, 1), 5, since=now - 60))
 
 
+async def test_nearest_can_keep_to_one_phone_session(store: MemoryStore) -> None:
+    now = time.time()
+    await store.insert(_frame("phone_a_1", now - 30, _unit(1, 0)))
+    await store.insert(_frame("phone_a_1.s1", now - 20, _unit(1, 0)))
+    await store.insert(_frame("phone_a_10", now - 10, _unit(1, 0)))  # starts with the same text: another session
+    await store.insert(_frame("phone_b_1", now - 5, _unit(1, 0)))
+    scoped = await store.nearest(_unit(1, 0), 10, session="phone_a_1")
+    assert sorted(kf.session for kf in scoped) == ["phone_a_1", "phone_a_1.s1"]
+    assert await store.latest_session("realme-14") == "phone_b_1"
+
+
 async def test_similarities_of_listed_keyframes_to_a_text(store: MemoryStore) -> None:
     now = time.time()
     a = await store.insert(_frame("s1", now - 100, _unit(1, 0)))

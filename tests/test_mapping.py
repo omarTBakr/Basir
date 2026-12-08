@@ -244,3 +244,32 @@ def test_a_found_object_is_marked_in_a_live_map_and_kept_for_new_viewers(tmp_pat
     assert [m["label"] for m in session.meta()["markers"]] == ["teddy bear"]
     session.markers[0]["at"] -= 3600  # an hour later it is gone
     assert session.meta()["markers"] == []
+
+
+def test_a_new_session_starts_the_phones_live_map_again(tmp_path: Path, toy_frames: list[RecordedFrame]) -> None:
+    async def scenario() -> None:
+        maps = manager(tmp_path)
+
+        async def fused(n: int) -> None:
+            for _ in range(200):
+                if maps.sessions["phone"].keyframes == n and maps.sessions["phone"].pending is None:
+                    return
+                await asyncio.sleep(0.01)
+            raise AssertionError("not fused")
+
+        maps.submit(queued(toy_frames[0], "phone"), "phone_phone_1")
+        await fused(1)
+        first = maps.sessions["phone"]
+        first.markers.append({"type": "marker", "label": "keys", "xyz": [0, 0, 0], "seen": "now", "at": time.time()})
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        first.subscribers.add(watcher)
+        maps.submit(queued(toy_frames[0], "phone"), "phone_phone_2")  # the phone reconnected: a new origin
+        await fused(1)
+        assert first.world == "phone_phone_2" and first.markers == [] and len(first.trail) == 1
+        messages = []
+        while not watcher.empty():
+            messages.append(watcher.get_nowait())
+        assert '{"type": "reset"}' in messages
+        await maps.stop()
+
+    asyncio.run(scenario())

@@ -27,7 +27,8 @@ tool -> tool : split_name(): "wooden chair" → noun "chair",\nattributes ["wood
 tool -> loc : find(phrase, since_minutes, phrase_en, from_device[, describe])
 loc -> gpu : embed_text([phrase]) (SigLIP 2, multilingual)
 gpu --> loc : text vector
-loc -> store : nearest(vector, k = 20, since)\n(HNSW cosine)
+loc -> loc : scope(from_device): SEPARATE_SESSIONS → the phone's current session\n(else its latest; the Console: every session)
+loc -> store : nearest(vector, k = 20, since, session)\n(HNSW cosine; the session and its .sN segments)
 store --> loc : keyframes + similarity
 opt described (Phase 5)
   loc -> store : nearest(vector of "wooden chair", k) → up to k/2 more keyframes

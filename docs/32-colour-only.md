@@ -47,6 +47,9 @@ phone (colour only) ──/ws/stream──▶ ingest ──▶ live view + live 
 
 ## Relocalisation: back into the home map (`basir/spatial/relocalise.py`, `basir/memory/relocaliser.py`)
 
+> **Off by default since [35](35-separate-sessions.md):** sessions are independent (`SEPARATE_SESSIONS=true`).
+> Everything below applies only with `SEPARATE_SESSIONS=false`.
+
 1. The first colour-only session claims the home world (`HOME_WORLD`, default `home`): its origin becomes home's.
 2. Every later segment tries, at most every 2 s and in the background:
    - SigLIP 2 embedding → the home world's 5 most similar keyframes that have depth and a pose (pgvector);
@@ -84,7 +87,7 @@ phone (colour only) ──/ws/stream──▶ ingest ──▶ live view + live 
 | `ESTIMATE_HZ` | `4` | Estimated frames a second per phone |
 | `ESTIMATE_DEPTH_WIDTH` | `256` | Columns of the estimated depth |
 | `ESTIMATE_HFOV_DEG` | `65` | Field of view assumed when the phone sends no intrinsics |
-| `HOME_WORLD` | `home` | The world colour-only sessions join; empty = no relocalisation |
+| `HOME_WORLD` | `home` | With `SEPARATE_SESSIONS=false`: the world colour-only sessions join; empty = no relocalisation |
 
 ## End-to-end on TUM (`scripts/eval_spatial.py --colour-only`)
 

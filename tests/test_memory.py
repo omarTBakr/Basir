@@ -18,7 +18,7 @@ from basir.memory.gate import CandidateGate, Novelty, sharpness
 from basir.memory.locator import Candidate, MemoryLocator, pick, rank
 from basir.memory.models import mask_overlay
 from basir.memory.service import KeyframeMemory, WorkerPerception
-from basir.memory.store import Keyframe, NewKeyframe, SessionFrame, memory_dsn
+from basir.memory.store import Keyframe, NewKeyframe, SessionFrame, memory_dsn, session_root
 from basir.spatial.directions import CurrentPose
 from utilities.config import Settings
 
@@ -130,9 +130,17 @@ class FakeStore:
     async def count(self) -> int:
         return len(self.keyframes)
 
-    async def nearest(self, text_embedding: np.ndarray, k: int, since: float | None = None) -> list[Keyframe]:
+    async def nearest(
+        self, text_embedding: np.ndarray, k: int, since: float | None = None, session: str | None = None
+    ) -> list[Keyframe]:
         found = [kf for kf in self.keyframes if since is None or kf.t_wall >= since]
+        if session is not None:
+            found = [kf for kf in found if session_root(kf.session) == session]
         return sorted(found, key=lambda kf: kf.similarity, reverse=True)[:k]
+
+    async def latest_session(self, device: str) -> str | None:
+        mine = [kf for kf in self.keyframes if kf.device == device]
+        return session_root(max(mine, key=lambda kf: kf.t_wall).session) if mine else None
 
     async def cached_boxes(self, keyframe_ids: list[str], phrase: str, model: str) -> dict[str, list[dict[str, Any]]]:
         return {k: self.cache[(k, phrase, model)] for k in keyframe_ids if (k, phrase, model) in self.cache}
@@ -357,10 +365,10 @@ INTRINSICS = {"fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0, "width": 640, 
 FACING_X = [0, 0, 1, 0, -1, 0, 0, 0, 0, -1, 0, 1.4, 0, 0, 0, 1]  # z-up world, camera looks along +x at 1.4 m
 
 
-def _posed(kid: str, t_wall: float, session: str = "s1", similarity: float = 0.1) -> Keyframe:
+def _posed(kid: str, t_wall: float, session: str = "s1", similarity: float = 0.1, device: str = "sim") -> Keyframe:
     return Keyframe(
         kid,
-        "sim",
+        device,
         session,
         t_wall,
         f"{session}/{kid}.jpg",
@@ -515,3 +523,56 @@ def test_question_time_models_stay_loaded_unless_an_idle_limit_is_set() -> None:
     model.idle_unload_s = 1.0
     model.idle()
     assert model._dino is None and model._sam is None
+
+
+# --- separate sessions (docs/35) ------------------------------------------------------------
+
+
+def test_a_segment_or_relocalised_session_belongs_to_its_phone_session() -> None:
+    assert session_root("phone_a_20261208-120000") == "phone_a_20261208-120000"
+    assert session_root("phone_a_20261208-120000.s2") == "phone_a_20261208-120000"
+    assert session_root("phone_a_20261208-120000.s2.h") == "phone_a_20261208-120000"
+    assert session_root("phone_my.phone_20261208-120000") == "phone_my.phone_20261208-120000"  # a dotted device id
+
+
+def _sessions_store(tmp_path: Path, now: float) -> FakeStore:
+    keyframes = [
+        _posed("mine", now - 60, session="phone_a_1", similarity=0.2, device="a"),
+        _posed("mine-seg", now - 30, session="phone_a_1.s1", similarity=0.25, device="a"),
+        _posed("old", now - 9000, session="phone_a_0", similarity=0.4, device="a"),
+        _posed("other", now - 10, session="phone_b_1", similarity=0.5, device="b"),
+    ]
+    store = FakeStore(tmp_path, keyframes)
+    store.depths = {kf.id: 2.0 for kf in keyframes}
+    return store
+
+
+def _seen(result: Any) -> set[str]:
+    return {s.keyframe_id for s in result.sightings}
+
+
+async def test_a_phone_question_searches_only_its_own_session(tmp_path: Path) -> None:
+    now = time.time()
+    store = _sessions_store(tmp_path, now)
+    here = CurrentPose("a", "phone_a_1.s1", np.eye(4), now, (0.0, -1.0, 0.0), "phone_a_1.s1")
+    locator = MemoryLocator(store, FakePerception({0: 0.9, 1: 0.8, 2: 0.7}), poses=Poses(here), separate_sessions=True)
+    result = await locator.find("keys", phrase_en="keys", from_device="a")
+    assert result.status == "found" and _seen(result) <= {"mine", "mine-seg"}  # not phone b, not a's old session
+
+
+async def test_a_phone_not_streaming_searches_its_latest_session(tmp_path: Path) -> None:
+    store = _sessions_store(tmp_path, time.time())
+    locator = MemoryLocator(store, FakePerception({0: 0.9, 1: 0.8}), poses=Poses(None), separate_sessions=True)
+    assert await locator.scope("a") == "phone_a_1"
+    assert await locator.scope("never-streamed") == "never-streamed:none"
+    nothing = await locator.find("keys", phrase_en="keys", from_device="never-streamed")
+    assert nothing.status == "not_found" and "this session" in nothing.message
+
+
+async def test_the_console_and_shared_mode_search_every_session(tmp_path: Path) -> None:
+    store = _sessions_store(tmp_path, time.time())
+    separate = MemoryLocator(store, FakePerception({0: 0.9}), poses=Poses(None), separate_sessions=True)
+    shared = MemoryLocator(store, FakePerception({0: 0.9}), poses=Poses(None))
+    assert await separate.scope(None) is None  # the Console asks without a phone
+    assert await shared.scope("a") is None
+    assert "other" in _seen(await shared.find("keys", phrase_en="keys", from_device="a"))
