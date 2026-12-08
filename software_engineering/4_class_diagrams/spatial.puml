@@ -8,7 +8,6 @@ package "basir.spatial.locate3d" {
     spread_m
     depth_fraction
     pixels
-    +as_list()
   }
   class "mask_position(mask, depth_m, K, T_world_cam)" as mp << (F,#dddddd) function >>
   class "box_mask(shape, box)" as bm << (F,#dddddd) function >>

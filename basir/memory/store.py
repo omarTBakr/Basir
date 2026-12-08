@@ -24,7 +24,6 @@ from utilities.config import Settings, parse_env_file
 logger = logging.getLogger("basir.memory.store")
 
 SCHEMA = Path(__file__).with_name("schema.sql")
-EMBEDDING_DIM = 768
 
 
 def memory_dsn(settings: Settings, stack_env: Path = STACK_ENV) -> str:

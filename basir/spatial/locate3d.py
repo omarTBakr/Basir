@@ -28,9 +28,6 @@ class ObjectPosition:
     depth_fraction: float  # share of the (eroded) mask that had a depth reading
     pixels: int
 
-    def as_list(self) -> list[float]:
-        return [round(float(v), 3) for v in self.xyz]
-
 
 def box_mask(shape: tuple[int, int], box: Sequence[float]) -> np.ndarray:
     """The central half of a box, for when there is no SAM mask."""
