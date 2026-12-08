@@ -17,7 +17,8 @@ const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 200);
 camera.position.set(3, 3, 3);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-scene.add(new THREE.GridHelper(10, 50, 0x2e3237, 0x1d2024));
+const grid = new THREE.GridHelper(10, 50, 0x2e3237, 0x1d2024);
+scene.add(grid);
 const world = new THREE.Group();  // map data in its own frame; rotated so its up axis is three.js +Y
 scene.add(world);
 
@@ -173,10 +174,21 @@ function updateStats(s = {}) {
   if (s.fuse_ms !== undefined) $("s-fuse").textContent = `${s.fuse_ms} ms`;
 }
 
+// Put the grid on the floor: the 2nd percentile of the points' heights (sampled), so it no longer cuts the furniture.
+function placeFloor() {
+  if (count < 200) { grid.position.y = 0; return; }
+  const up = upAxis(), step = Math.max(1, Math.floor(count / 4000)), h = [];
+  for (let i = 0; i < count; i += step) h.push(positions[i * 3] * up.x + positions[i * 3 + 1] * up.y + positions[i * 3 + 2] * up.z);
+  h.sort((a, b) => a - b);
+  grid.position.y = h[Math.floor(h.length * 0.02)];
+}
+setInterval(placeFloor, 2000);
+
 // Stand the map upright: turn the world so its up axis is three.js +Y (the grid is the floor plane).
 function applyUp() {
   world.quaternion.setFromUnitVectors(upAxis(), new THREE.Vector3(0, 1, 0));
   world.updateMatrixWorld();
+  placeFloor();
   store("basir-map-up-2", $("up").value);
 }
 
