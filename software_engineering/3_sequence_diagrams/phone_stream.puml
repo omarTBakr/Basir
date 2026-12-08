@@ -46,6 +46,9 @@ loop each XR frame (adaptive: 1–5 fps AR, up to 10 colour only; lowered on lat
     console --> listener : FrameResult
     listener --> page : JSON{seq, latency_ms, queue_ms, batch_size, dropped}
     page --> user : fps, latency, dropped
+  else camera mode (colour only)
+    page -> page : devicemotion accelerationIncludingGravity, low-passed,\nturned by the screen angle → camera-frame up
+    page -> listener : binary: JSON{seq, t, gravity} | JPEG  (depth and pose estimated on the laptop, see colour_only_ingest)
   else tracking lost / no pose
     page -> listener : frame without pose (colour only)
     note right of page
@@ -67,6 +70,14 @@ end
 group page sent to the background (AR)
   xr --> page : session ended by Android
   page -> page : keep the socket and the recording; show **Resume AR stream** (a tap restarts AR)
+  page -> listener : later headers carry world = xr_<page>_<n+1> (a new AR origin)
+  listener -> listener : OriginSessions: new origin → memory session <session>.r<n>
+end
+
+opt camera mode: Settings → Calibrate distance (once per phone)
+  user -> page : stand 2 m (or the entered distance) from a wall, tap Measure
+  page -> listener : {"type": "calibrate", "distance_m"}
+  listener --> page : {"type": "calibration", ok, scale, why} (kept in depth_scales.json)
 end
 
 user -> console : Live tab: colour + depth of this phone\n3D map tab: the fused voxel map

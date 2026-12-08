@@ -93,7 +93,9 @@ def eval_dsn(settings: Any) -> str:
     return make_conninfo(memory_dsn(settings), dbname=EVAL_DB)
 
 
-async def run(out: Path, labels_only: bool, first_k_arg: int = 0, colour_only: bool = False) -> int:
+async def run(
+    out: Path, labels_only: bool, first_k_arg: int = 0, colour_only: bool = False, calibrate: bool = False
+) -> int:
     settings = get_settings()
     cfg = load_labels(LABELS)
     roots = {seq: dataset_dir(seq) for seq in cfg["sequences"]}
@@ -106,7 +108,8 @@ async def run(out: Path, labels_only: bool, first_k_arg: int = 0, colour_only: b
         print(f"Label overlays in {out}")
         return 0
 
-    prefix = "colour-only" if colour_only else "phase3"
+    prefix = ("colour-only-calibrated" if calibrate else "colour-only") if colour_only else "phase3"
+    scale: float | None = None if calibrate else 1.0  # calibrated once on the first sequence, reused (same phone)
     extra: dict[str, float] = {}
     with start_run(EXPERIMENT, run_name=f"{prefix}-{time.strftime('%Y%m%d-%H%M%S')}"):
         set_tags({"phase": "3", "world": cfg["world"], "colour_only": str(colour_only).lower()})
@@ -118,10 +121,13 @@ async def run(out: Path, labels_only: bool, first_k_arg: int = 0, colour_only: b
             for i, (seq, root) in enumerate(roots.items()):
                 if colour_only:
                     relocaliser = Relocaliser(memory.store, memory.perception, cfg["world"]) if i else None
-                    c = await feed_colour_only(memory, root, device=seq.replace("/", "-"), relocaliser=relocaliser)
+                    c = await feed_colour_only(
+                        memory, root, device=seq.replace("/", "-"), relocaliser=relocaliser, depth_scale=scale
+                    )
+                    scale = c.depth_scale
                     fed[seq] = c.fed
                     tag = seq.replace("/", "_")
-                    extra |= {f"{tag}_tracked": c.tracked, f"{tag}_ate_m": c.ate_m}
+                    extra |= {f"{tag}_tracked": c.tracked, f"{tag}_ate_m": c.ate_m, "depth_scale": c.depth_scale}
                     if c.join_error_m is not None:
                         extra |= {
                             f"{tag}_joined_after_s": float(c.joined_after_s or 0.0),
@@ -290,11 +296,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--out", type=Path, help="Folder for the overlays and results.json (default: a temp dir).")
     parser.add_argument("--colour-only", action="store_true", help="Hide depth and pose: estimate them (docs/32).")
+    parser.add_argument(
+        "--calibrate", action="store_true", help="With the colour-only option: the one-time depth-scale calibration."
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
     out = args.out or Path(tempfile.mkdtemp(prefix="basir-phase3-"))
     out.mkdir(parents=True, exist_ok=True)
-    return asyncio.run(run(out, args.labels_only, args.first_k, args.colour_only))
+    return asyncio.run(run(out, args.labels_only, args.first_k, args.colour_only, args.calibrate))
 
 
 if __name__ == "__main__":

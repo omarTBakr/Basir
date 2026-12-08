@@ -38,8 +38,8 @@ phone (colour only) ──/ws/stream──▶ ingest ──▶ live view + live 
                                               └─▶ same fan-out as an AR frame: live map, memory, current pose, guidance
 ```
 
-- The frame's header gets `pose`, `intrinsics`, `depth`, `up` = −y of the first camera, `world` and
-  `estimated = true`. Nothing downstream needed changing.
+- The frame's header gets `pose`, `intrinsics`, `depth`, `up` (from the phone's gravity, see below; −y of the first
+  camera when the phone sends none), `world` and `estimated = true`. Nothing downstream needed changing.
 - **Lost tracking:** `lost_after` failed alignments in a row start a new *segment* with its own origin. Its world is
   `<session>.s<n>` and its keyframes go to a memory session of the same name, so positions from two origins are
   never mixed. `basir_tracking_lost_total` and `basir_tracking_segments_total` count these events.
@@ -78,6 +78,69 @@ phone (colour only) ──/ws/stream──▶ ingest ──▶ live view + live 
   - a top-down mini-map: the path, the phone and the object;
   - Re-plan, I'm lost and Stop, sent on the Ask socket as `guide_replan` / `guide_stop`;
   - a vibration on each turn and on "Found it".
+
+## Gravity and distance calibration
+
+Two errors made colour-only directions a few metres off on the realme. Both are now fixed by the phone, not guessed.
+
+**Up from gravity** (`basir/estimate/gravity.py`).
+- Before, the world's up was *assumed* to be −y of the first camera: right only if the phone started perfectly level.
+  A phone started 30° tilted tilted every bearing, distance and the floor grid by 30°.
+- Now the phone page reads `devicemotion` (`accelerationIncludingGravity`, low-passed), turns it by the screen angle
+  into the camera's axes and sends it as `gravity` in every colour-only header.
+- `GravityUp` turns each reading into the tracking segment's world with the frame's pose. Their mean is the world up,
+  frozen once 20 readings agree within 5°, so later drift cannot tilt it. A reading more than 20° off is a jolt and is
+  ignored. The memory session's `world_up` follows it, and so does the live map (a `{"type": "up"}` message).
+- Measured on TUM with the Kinect's own accelerometer (axes fitted against motion capture: (−ax, −ay, az), median 4.5°
+  off), first tracking segment, DAv2 Base:
+
+  | | fr1/desk | fr1/room |
+  |---|---|---|
+  | Up error, "the phone started level" | 42.7° | 41.2° |
+  | Up error, gravity | **5.4°** | **9.5°** |
+
+  TUM's camera starts pointed down at the desk, which is the worst case for the old assumption. The end-to-end eval
+  below anchors room by its true first pose, so it does not show this gain. On a phone it is the larger fix.
+
+**One-time distance calibration** (`basir/estimate/calibration.py`).
+- Depth Anything V2's metric depth is off by a camera-dependent factor (about 15 % too far on TUM).
+- In camera mode, the phone's Settings has **Calibrate distance**. Enter a distance (default 2 m), stand that far from
+  a flat wall, aim at it and tap **Measure**.
+- The phone sends `{"type": "calibrate", "distance_m"}` on the stream socket. The estimator takes the median depth of
+  the central 20 % of the next 5 frames. scale = distance / median, which must be within 0.5–1.5, and the frames must
+  agree within 8 %. Otherwise the reply says why (e.g. "the phone moved while measuring").
+- The scale is kept per phone in `depth_scales.json` next to `devices.json` (the data folder, git-ignored) and multiplied into every later
+  estimated depth, so the tracker, map, memory and guidance all see scaled depth. The Devices tab shows it.
+
+### End-to-end with the calibration (2026-12-08)
+
+`scripts/eval_spatial.py --colour-only --calibrate` simulates the calibration on the first fr1/room frame: the
+sensor's centre depth stands in for the measured wall distance. The scale found (0.78) is reused for fr1/desk (same
+camera). MLflow `colour-only-calibrated-20261208-163353`, `reports/colour_only/eval_spatial_calibrated/`:
+
+| | no calibration (loop closure on) | calibrated |
+|---|---|---|
+| Position error, median / p90 | 49 cm / — | **43 cm** / 123 cm |
+| Within 30 cm | — | 40 % |
+| Directions within 30° (191 scored) | 77 % | **93 %**, median 7.4° |
+| fr1/room tracked / ATE | 86 % / 0.79 m | 86 % / 0.71 m |
+| fr1/desk join error | 40 cm, 10.5° | 19 cm, 5.0° |
+
+- **Bearings now meet the gate (≥ 90 %). The position median (≤ 30 cm) does not.**
+- Four objects are within 30 cm (one at 7 cm). Three are still far off (2.0, 1.1 and 0.8 m), all in the part of
+  fr1/room where the tracker drifts.
+- One frame gave 0.78; the trajectory-fitted scale is 0.83–0.88, so a single-frame calibration over-corrects a little.
+  The phone's version averages 5 frames of a flat wall, which should be steadier.
+- What is left is room-loop drift. A small pose graph that spreads each loop correction over the keyframes since the
+  last fix is the next step.
+
+### The live map (docs/09)
+
+- Depth edges are dropped (a pixel is kept only if its 4 neighbours are within 4 % of its depth).
+- Estimated depth is capped at 3.5 m.
+- Colour comes from the full-size picture.
+- A voxel is shown only once 2 keyframes saw it (`MAP_MIN_OBS`).
+- The viewer stands the map on the server's `up`.
 
 ## Settings
 
@@ -155,9 +218,8 @@ End-to-end (MLflow `colour-only-20261208-130410`, `reports/colour_only/eval_spat
   - With depth × 0.86, desk's fitted ATE drops from 0.19 to 0.05 m.
   - A factor fitted on TUM must not be shipped for the realme, so the default stays 1.0.
 - **Next:**
-  1. A one-time scale calibration on the user's phone, e.g. against a sheet of A4 paper (21 × 29.7 cm) or one
-     measured distance.
-  2. Then spread each loop correction back over the keyframes since the last fix (a small pose graph), instead of a
+  1. ~~A one-time scale calibration on the user's phone~~: done, see [Gravity and distance calibration](#gravity-and-distance-calibration).
+  2. Spread each loop correction back over the keyframes since the last fix (a small pose graph), instead of a
      snap.
 
 ## Not done yet

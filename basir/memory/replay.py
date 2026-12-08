@@ -15,6 +15,7 @@ from pathlib import Path
 import time
 
 import cv2
+import numpy as np
 
 from basir.core.geometry import TUM_UP
 from basir.core.types import Frame
@@ -160,6 +161,7 @@ class ColourOnlyFed:
     joined_after_s: float | None  # relocalised: seconds of the sequence until two keyframes agreed
     join_error_m: float | None  # relocalised: median position error of the joined trajectory vs the truth
     join_error_deg: float | None
+    depth_scale: float = 1.0  # the calibration applied to every estimated depth
 
 
 async def feed_colour_only(
@@ -171,6 +173,7 @@ async def feed_colour_only(
     hfov_deg: float = 65.0,
     depth_width: int = 256,
     relocaliser: object | None = None,
+    depth_scale: float | None = 1.0,
 ) -> ColourOnlyFed:
     """Feed `root` with its depth and pose hidden: the laptop's estimates replace them.
 
@@ -182,6 +185,7 @@ async def feed_colour_only(
     import numpy as np
 
     from basir.api.estimate import guess_intrinsics
+    from basir.estimate.depth import encode_depth
     from basir.estimate.tracker import UP_IN_FIRST_CAMERA, FeatureTracker, rotation_deg
 
     frames = [f for f in TUMDatasetSource(root, stride=stride, require_pose=False) if f.pose is not None]
@@ -202,6 +206,11 @@ async def feed_colour_only(
         jpeg = buf.tobytes()
         raw, meta = await memory.perception.estimate_depth(jpeg, depth_width)
         depth_m = np.frombuffer(raw, "<u2").reshape(int(meta["height"]), int(meta["width"])) * meta["scale"]
+        if depth_scale is None:  # calibrate as the phone's Settings would: the sensor's centre depth is "the wall"
+            depth_scale = calibration_scale(frame, depth_m)
+        if depth_scale != 1.0:
+            depth_m = depth_m * depth_scale
+            raw, meta = encode_depth(depth_m.astype(np.float32))
         track = tracker.track(frame.rgb, depth_m.astype(np.float32))
         if track.pose is None or track.segment != 0 or frame.pose is None:
             continue
@@ -271,4 +280,16 @@ async def feed_colour_only(
         frame_pose(root, last, device, store_session),
         wall_end - t_end,
     )
-    return ColourOnlyFed(fed, len(kept) / len(frames), ate, joined_after_s, join_error_m, join_error_deg)
+    return ColourOnlyFed(
+        fed, len(kept) / len(frames), ate, joined_after_s, join_error_m, join_error_deg, depth_scale or 1.0
+    )
+
+
+def calibration_scale(frame: Frame, estimated_m: np.ndarray) -> float:
+    """The one-time calibration on a TUM frame: the sensor's centre depth stands in for the measured wall distance."""
+    from basir.estimate.calibration import centre_median
+
+    if frame.depth is None:
+        return 1.0
+    true, guess = centre_median(frame.depth.astype(np.float32)), centre_median(estimated_m.astype(np.float32))
+    return true / guess if true and guess else 1.0

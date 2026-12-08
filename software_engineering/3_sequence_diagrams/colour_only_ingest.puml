@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Colour-only frame — depth, pose, relocalisation, fan-out (as built, docs/32)
+title Colour-only frame — depth, scale, pose, gravity up, relocalisation, fan-out (as built, docs/32)
 autonumber "<b>0"
 
 participant "Phone\n(colour only)" as phone
@@ -11,21 +11,30 @@ participant "FeatureTracker\n(CPU thread)" as trk
 participant "Relocaliser\n(only with SEPARATE_SESSIONS off)" as rel
 participant "_fan_out\nmap · memory · pose · guidance" as fan
 
-phone -> ingest : JPEG, no depth, no pose
+phone -> ingest : JPEG + gravity (camera-frame up from devicemotion), no depth, no pose
 ingest -> ingest : latest.publish, recorder, bus.put (live inference unchanged)
 ingest -> est : offer(frame)  (latest wins, never blocks)
 loop at most ESTIMATE_HZ
   est -> gpu : estimate_depth(jpeg, 256)
   gpu --> est : uint16 depth + header depth dict
+  est -> est : _scaled: depth × this phone's scale (depth_scales.json)\nwhile calibrating: collect the centre median first
   est -> trk : track(rgb, depth)  (intrinsics: phone's or 65° guess)
   trk --> est : Track(pose | None, segment, lost)
+  est -> est : GravityUp[segment].add(pose, gravity)\nup = mean of R_world_cam·gravity, frozen once 20 agree within 5°
   alt pose is None (lost)
     est -> est : count lost; hold the frame back
   else segment joined home
     est -> fan : header(pose = T_home_session @ pose, world = home, estimated)\nmemory session = <segment>.h
   else not joined yet
     est ->> rel : offer(device, segment, jpeg, K, pose)  (≤ every 2 s)
-    est -> fan : header(pose, world = <segment>, up = -y of first camera, estimated)
+    est -> fan : header(pose, world = <segment>, up = gravity up\n(else -y of first camera), estimated)
   end
 end
+
+== one-time calibration (phone Settings) ==
+phone -> ingest : {"type": "calibrate", "distance_m": 2.0}
+ingest -> est : calibrate(distance_m)
+est -> est : next 5 frames: median depth of the centre 20 %\nscale = distance / median (0.5–1.5, spread ≤ 8 %)
+est --> ingest : (scale, why); on_calibrated → DepthScales.set(device)
+ingest --> phone : {"type": "calibration", "ok", "scale", "why"}
 @enduml

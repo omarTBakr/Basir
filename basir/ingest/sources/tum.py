@@ -8,7 +8,7 @@ phone recording, whose frames have no depth and no pose (use `require_pose=False
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -150,3 +150,26 @@ def _read_associations(root: Path) -> list[_Entry]:
             pose = Pose.from_tum(t_gt, *values)
         entries.append(_Entry(float(parts[0]), parts[1], parts[3], pose))
     return entries
+
+
+def accelerometer_up(root: Path) -> Callable[[float], list[float] | None] | None:
+    """timestamp -> "up" in the camera frame from the sequence's Kinect accelerometer (as a phone sends it), or None
+    without `accelerometer.txt`. Axes fitted against the motion-capture up on fr1/room: (-ax, -ay, az), median
+    4.5 degrees off (the accelerometer sits in the Kinect's base, not the camera)."""
+    path = Path(root) / "accelerometer.txt"
+    if not path.exists():
+        return None
+    data = np.loadtxt(path)
+    if data.ndim != 2 or len(data) == 0:
+        return None
+    stamps = data[:, 0]
+
+    def up(timestamp: float) -> list[float] | None:
+        i = int(np.argmin(np.abs(stamps - timestamp)))
+        if abs(stamps[i] - timestamp) > 0.2:
+            return None
+        a = data[i, 1:]
+        n = float(np.linalg.norm(a))
+        return [round(float(-a[0] / n), 4), round(float(-a[1] / n), 4), round(float(a[2] / n), 4)] if n > 1 else None
+
+    return up

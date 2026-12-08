@@ -8,6 +8,7 @@ and drops. Depth is sent in millimetres at ARCore's resolution (160 x 120) by de
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 import json
 import statistics
@@ -74,10 +75,13 @@ def record(
     max_frames: int | None = None,
     depth_width: int | None = ARCORE_DEPTH_WIDTH,
     world: str | None = None,
+    colour_only: bool = False,
+    gravity: Callable[[float], list[float] | None] | None = None,
 ) -> list[RecordedFrame]:
     """Encode a source's frames as they would leave a phone: JPEG colour, depth, pose and intrinsics.
 
-    `depth_width` resizes depth like ARCore's small depth image (None keeps the source size).
+    `depth_width` resizes depth like ARCore's small depth image (None keeps the source size). `colour_only` sends
+    what a phone without AR sends: the JPEG and, with `gravity` (timestamp -> camera-frame up), its accelerometer.
     """
     frames: list[RecordedFrame] = []
     for frame in source:
@@ -99,6 +103,11 @@ def record(
             up=list(TUM_UP) if frame.pose is not None else None,
             world=world if frame.pose is not None else None,
         )
+        if colour_only:
+            header = FrameHeader(
+                seq=len(frames), timestamp=frame.timestamp, gravity=gravity(frame.timestamp) if gravity else None
+            )
+            depth = None
         frames.append(RecordedFrame(header, jpeg.tobytes(), depth.tobytes() if depth is not None else None))
         if max_frames is not None and len(frames) >= max_frames:
             break

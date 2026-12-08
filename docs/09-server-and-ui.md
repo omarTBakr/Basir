@@ -101,9 +101,18 @@ Each phone that sends **depth, pose and intrinsics** gets a live map ([`mapping.
 
 1. **Keyframe gate.** A frame is fused only when the camera moved at least `MAP_KEYFRAME_M` (5 cm) or turned at least `MAP_KEYFRAME_DEG` (5°) since the last keyframe.
 2. **Fusion off the ingest path.** One task per phone fuses in a thread; while it works, only the newest waiting frame is kept (latest wins), so the stream never waits for the map.
-3. **Points.** Depth is back-projected at its own resolution (the colour image is resized to it; intrinsics are scaled), between 0.2 and 4 m, with a pixel stride that keeps about 160 columns, then moved to the world with the pose.
-4. **Voxel map.** Points are averaged per `MAP_VOXEL_M` (2 cm) voxel, up to `MAP_MAX_POINTS` (2 M). Each insert returns only the **new** voxels.
-5. **Streaming.** **`/ws/map/{device_id}`** sends `{"type": "meta", "voxels", "keyframes", "voxel_m", "trail"}`, the whole map as binary `P` messages (`"P"` + uint32 count + float32 xyz + uint8 rgb, little-endian), then per keyframe the new voxels and `{"type": "stats", "voxels", "keyframes", "camera", "fuse_ms"}`. `{"type": "reset"}` follows a reset; `{"type": "resync"}` asks a stalled browser to reconnect.
+3. **Points.** Depth is back-projected at its own resolution (intrinsics are scaled), between 0.2 and 4 m (3.5 m for depth estimated by the laptop), with a pixel stride that keeps about 160 columns, then moved to the world with the pose. Two filters keep the cloud clean:
+   - **Depth edges:** a pixel is kept only if its 4 neighbours are within 4 % of its depth. Pixels at a step (a table edge in front of a wall) would otherwise smear into streaks between the two surfaces.
+   - **Colour:** each point takes its colour from the full-size picture, not from a copy shrunk to the depth's size.
+4. **Voxel map.** Points are averaged per `MAP_VOXEL_M` (2 cm) voxel, up to `MAP_MAX_POINTS` (2 M). A voxel is **shown only once `MAP_MIN_OBS` (2) keyframes saw it**, so a one-frame outlier never appears. Each insert returns only the voxels that just became shown, with their averaged position and colour.
+5. **Streaming.** **`/ws/map/{device_id}`** sends `{"type": "meta", "voxels", "voxels_shown", "keyframes", "voxel_m", "trail", "up"}`, the whole map as binary `P` messages (`"P"` + uint32 count + float32 xyz + uint8 rgb, little-endian), then per keyframe the new voxels and `{"type": "stats", "voxels", "keyframes", "camera", "fuse_ms"}`. `{"type": "reset"}` follows a reset; `{"type": "resync"}` asks a stalled browser to reconnect; `{"type": "up", "up"}` follows a change of the world's up axis (a colour-only phone's gravity settling).
+
+**The viewer** (`static/map.js`, three.js):
+
+- **Up: Auto** (the default) turns the map so the server's `up` is the screen's up, so the floor lies on the grid for any phone. *Z* and *Y* force an axis for saved clouds.
+- Camera colours are converted from sRGB to linear before drawing; before, they looked washed out.
+- Points are soft round discs about 1.6 voxels wide (the size slider scales them), not square sprites that alias at a distance.
+- New voxels are uploaded as a partial buffer range instead of the whole buffer.
 
 | Endpoint | Does |
 |---|---|
@@ -123,6 +132,8 @@ Each phone that sends **depth, pose and intrinsics** gets a live map ([`mapping.
 | `--duration` | 30 | Seconds to stream |
 | `--max-frames` | 300 | Frames loaded and looped |
 | `--url` | `ws://127.0.0.1:18000` | Server WebSocket base URL |
+| `--colour-only` | off | Send only the colour picture and the gravity from the sequence's `accelerometer.txt`, like a phone without AR ([docs/32](32-colour-only.md)) |
+| `--device` | | One phone with this device id instead of `phone-1`, `phone-2`, … |
 
 It prints per phone: frames sent and fps, results, dropped, errors, mean and max batch size, server latency p50 / p95 and round trip p50 / p95.
 

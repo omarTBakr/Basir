@@ -29,11 +29,24 @@ describes what the page does. This page covers how it looks.
 | 16 px body, 104 px bubble, `.6` caption backing | 18 px body, 20 px answer, every button ≥ 48 px (main ones 56–72 px), 120 px bubble, `.78` caption backing. Colours unchanged; they already pass AA (text 13.5:1, muted 6.3:1, accent 6.6:1) |
 | 24 px guide arrow; its sentence also shown as the answer | 44 px heavy arrow; a spoken guide line equal to the card's text is not repeated |
 
-**Placeholder for interactive guidance.** `#guide-view` lives inside the overlay and is hidden by default. It has a
-160 px arrow `#guide-arrow`, the instruction `#guide-text`, the distance `#guide-distance`, a mini-map canvas
-`#guide-minimap`, and the buttons `#guide-replan`, `#guide-lost` and `#guide-stop`. `ask.js` already fills its arrow,
-text and distance from `guide` events. Showing it and wiring the buttons is the upcoming guidance view's job. The
-small stream guide card's elements are now `#guide-card-arrow` / `#guide-card-text`.
+**Directions: four soft arrows (2026-12-08).** The earlier guidance view (big arrow, text, distance, mini-map,
+Re-plan, I'm lost) and the small guide card covered the camera and said too much. It is gone. While the laptop
+guides the user, and only then, `#guide-arrows` shows four rounded chevrons over the camera: `#arrow-forward` at the
+top, `#arrow-left` / `#arrow-right` at the middle edges and `#arrow-back` at the bottom.
+
+- Unlit arrows are faint (12 % white). The one to move towards is yellow with a slow glow. The phone buzzes briefly when
+  the lit arrow changes.
+- On "found", the arrows go out and the screen edge turns green; the found object's outline is drawn as before.
+- The **laptop picks the arrow**, not the phone: `basir/guidance/session.py::choose_arrow` turns the bearing (or the
+  path's heading error) into `forward` (|bearing| ≤ 30°), `left` / `right`, or `back` (> 135°), with 10° hysteresis so
+  the arrow does not flicker at a boundary. Every `guide` event carries `"arrow"`.
+- The overlay is `dir="ltr"`, so left and right stay physical in Arabic.
+- The spoken line still plays, and it also goes to a visually hidden `aria-live` region `#guide-sr` for screen readers.
+- One small **Stop** (`#guide-stop`) ends the guidance.
+- The phone's compass, the mini-map and its drawing code were removed with the view.
+
+**Calibrate distance (colour-only).** In camera mode, Settings shows `#calibration`: enter a distance (default 2 m),
+stand that far from a flat wall, aim at it and tap **Measure**. See [docs/32](32-colour-only.md#gravity-and-distance-calibration).
 
 **Kept:** the websocket protocols and every element ID that the scripts use, except the removed overlay duplicates
 (`#overlay-lang`, `#overlay-mute`, `#overlay-record`) and the renamed guide-card spans. There is still no

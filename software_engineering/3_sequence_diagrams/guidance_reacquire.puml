@@ -1,9 +1,9 @@
 @startuml
 !include ../_style.iuml
-title Guidance — live directions, "Found it", mask tracking (as built: Phase 4)
+title Guidance — four-arrow directions, "Found it", mask tracking (as built: Phase 4, arrows 2026-12-08)
 autonumber "<b>0"
 
-participant "Phone (AR)\nphone.js / ask.js" as phone
+participant "Phone (AR or camera)\nphone.js / ask.js" as phone
 participant "AskSession\n(basir/ask/session.py)" as ask
 participant "AskGuide\n(basir/guidance/ask.py)" as hook
 participant "Ingest\n_receive_frames" as ingest
@@ -23,7 +23,9 @@ loop the device's task, on each new frame
   mgr -> mgr : live_frame(): decode depth, K, pose (off the loop)
   mgr -> sess : step(frame, now)
   sess -> sess : directions(target, pose, up)
-  sess --> phone : {"type": "guide", bearing, distance, text}\n(≤ 4 Hz, on ≥ 10° / ≥ 0.3 m change)
+  sess -> sess : choose_arrow(bearing or path heading error, last)\nforward ≤ 30° · left / right · back > 135° (10° hysteresis)
+  sess --> phone : {"type": "guide", arrow, bearing, distance, text}\n(≤ 4 Hz, on an arrow change or ≥ 10° / ≥ 0.3 m)
+  phone -> phone : #guide-arrows: light only that arrow, buzz when it changes
   opt every 0.5 s
     alt guiding
       sess -> re : Reacquirer.check(frame, target)
@@ -36,7 +38,7 @@ loop the device's task, on each new frame
       re --> sess : found | missing | unknown
       alt found
         sess --> phone : {"type": "guide_found", polygon, size} + say "Found it."
-        phone -> phone : vibrate, draw the mask
+        phone -> phone : arrows off, green edge, vibrate, draw the mask
       else missing on 3 checks
         sess --> phone : guide_moved "It may have moved." → guide_next (next sighting) or guide_done
       end
@@ -49,7 +51,8 @@ loop the device's task, on each new frame
   end
   mgr -> ask : say(text) for lines with "say"\n(after the answer; counted as echo)
 end
-phone -> phone : every animation frame: project the target with the\nAR view → ring on screen or an arrow at the edge
+phone -> phone : AR only, every animation frame: project the target with the\nAR view → ring on screen or an arrow at the edge
+phone -> mgr : Stop (#guide-stop) → control "guide_stop"
 ask -> hook : stop(session) on a new question or when the socket closes
 hook -> mgr : stop_sink() → {"type": "guide_done", why}
 @enduml

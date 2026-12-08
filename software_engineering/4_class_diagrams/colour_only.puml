@@ -30,12 +30,30 @@ package basir.estimate {
     lost
   }
   class "encode_depth(depth_m)" as enc << (F,#dddddd) function >>
+  class GravityUp {
+    +settle = 20, agree_deg = 5
+    +frozen: tuple | None
+    +add(T_world_cam, gravity_cam)
+    +up: tuple | None
+  }
+  class DepthScales {
+    +path: depth_scales.json
+    +get(device): float | None
+    +set(device, scale, distance_m)
+  }
+  class "calibration" as cal << (F,#dddddd) functions >> {
+    centre_median(depth_m)
+    scale_from(medians, distance_m)
+  }
 }
 package basir.api.estimate {
   class ColourOnlyEstimator {
     +device, session
     +joined: dict[str, Joined]
+    +ups: dict[str, GravityUp]
+    +depth_scale: float
     +offer(frame)
+    +calibrate(distance_m): (scale | None, why)
     +run()
     +process(frame): QueuedFrame | None
     +stats(): dict
@@ -73,6 +91,9 @@ package basir.spatial {
   }
 }
 ColourOnlyEstimator --> FeatureTracker
+ColourOnlyEstimator --> GravityUp : one per segment
+ColourOnlyEstimator ..> cal
+ColourOnlyEstimator ..> DepthScales : on_calibrated
 ColourOnlyEstimator ..> pm : estimate_depth (GPU worker, ESTIMATE)
 ColourOnlyEstimator ..> Relocaliser : background task
 FeatureTracker --> Track
