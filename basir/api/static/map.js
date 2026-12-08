@@ -21,11 +21,23 @@ scene.add(new THREE.GridHelper(10, 50, 0x2e3237, 0x1d2024));
 const world = new THREE.Group();  // map data in its own frame; rotated so its up axis is three.js +Y
 scene.add(world);
 
-// Points: preallocated buffers, grown by doubling; `count` drawn.
+// Points: preallocated buffers, grown by doubling; `count` drawn. Each point is a soft round disc about one and a
+// half voxels wide (square sprites alias into noise at a distance).
 let capacity = 0, count = 0, positions, colours, rgb;
+let voxel = 0.02, serverUp = null;  // from the live map's meta: voxel size and the world's up axis
 const geometry = new THREE.BufferGeometry();
-const points = new THREE.Points(geometry, new THREE.PointsMaterial({ size: 0.01, vertexColors: true }));
+function discTexture() {
+  const c = document.createElement("canvas"); c.width = c.height = 64;
+  const g = c.getContext("2d"), grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, "rgba(255,255,255,1)"); grad.addColorStop(0.7, "rgba(255,255,255,1)"); grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+const points = new THREE.Points(geometry, new THREE.PointsMaterial({ size: 0.03, vertexColors: true, map: discTexture(), alphaTest: 0.35 }));
+points.frustumCulled = false;  // the bounding sphere is only computed when framing the view
 world.add(points);
+// three.js works in linear colour: the sRGB bytes from the camera are converted once through this table
+const SRGB = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
 const trailGeometry = new THREE.BufferGeometry();
 const trail = new THREE.Line(trailGeometry, new THREE.LineBasicMaterial({ color: 0xff4d4d }));
 world.add(trail);
@@ -85,34 +97,51 @@ function clearPoints() {
   trailGeometry.setFromPoints([]); cameraMarker.visible = false; updateStats();
 }
 
-function colourOf(i) {
-  if ($("cmode").value === "rgb") return [rgb[i * 3] / 255, rgb[i * 3 + 1] / 255, rgb[i * 3 + 2] / 255];
-  const up = $("up").value === "z" ? 2 : 1;
-  const t = THREE.MathUtils.clamp((positions[i * 3 + up] + 0.2) / 2.4, 0, 1);
-  const c = new THREE.Color().setHSL(0.7 - 0.7 * t, 0.9, 0.55);
-  return [c.r, c.g, c.b];
+// The map's up axis in its own coordinates: the server's (auto), or forced z / y for saved clouds.
+function upAxis() {
+  const v = $("up").value;
+  if (v === "auto" && serverUp) return new THREE.Vector3(...serverUp).normalize();
+  return v === "y" ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+}
+const hsl = new THREE.Color();
+function writeColour(i, up) {
+  const o = i * 3;
+  if ($("cmode").value === "rgb") {
+    colours[o] = SRGB[rgb[o]]; colours[o + 1] = SRGB[rgb[o + 1]]; colours[o + 2] = SRGB[rgb[o + 2]];
+    return;
+  }
+  const h = positions[o] * up.x + positions[o + 1] * up.y + positions[o + 2] * up.z;
+  hsl.setHSL(0.7 - 0.7 * THREE.MathUtils.clamp((h + 0.2) / 2.4, 0, 1), 0.9, 0.55);
+  colours[o] = hsl.r; colours[o + 1] = hsl.g; colours[o + 2] = hsl.b;
 }
 
 function append(xyz, cols) {
   const n = xyz.length / 3;
+  const grown = count + n > capacity;
   reserve(count + n);
   positions.set(xyz, count * 3);
   rgb.set(cols, count * 3);
-  for (let i = count; i < count + n; i++) colours.set(colourOf(i), i * 3);
+  const up = upAxis();
+  for (let i = count; i < count + n; i++) writeColour(i, up);
   const first = count === 0;
+  for (const name of ["position", "color"]) {  // upload only the new points (all after the buffers grew)
+    const attr = geometry.attributes[name];
+    if (!grown && attr.addUpdateRange) { attr.clearUpdateRanges(); attr.addUpdateRange(count * 3, n * 3); }
+    attr.needsUpdate = true;
+  }
   count += n;
-  geometry.attributes.position.needsUpdate = true;
-  geometry.attributes.color.needsUpdate = true;
   geometry.setDrawRange(0, count);
-  geometry.computeBoundingSphere();
   if (first) frame();
   updateStats();
 }
 
 function recolour() {
-  for (let i = 0; i < count; i++) colours.set(colourOf(i), i * 3);
-  if (geometry.attributes.color) geometry.attributes.color.needsUpdate = true;
+  const up = upAxis();
+  for (let i = 0; i < count; i++) writeColour(i, up);
+  const attr = geometry.attributes.color;
+  if (attr) { attr.clearUpdateRanges?.(); attr.needsUpdate = true; }
 }
+function setPointSize() { points.material.size = voxel * 0.4 * +$("psize").value; }  // slider 4: 1.6 voxels
 
 function unpack(buffer) {  // "P" | u32 n | float32 xyz * n | uint8 rgb * n
   const view = new DataView(buffer);
@@ -122,6 +151,7 @@ function unpack(buffer) {  // "P" | u32 n | float32 xyz * n | uint8 rgb * n
 }
 
 function frame() {
+  geometry.computeBoundingSphere();
   const sphere = geometry.boundingSphere;
   if (!sphere) return;
   const centre = sphere.center.clone().applyMatrix4(world.matrixWorld);
@@ -143,10 +173,11 @@ function updateStats(s = {}) {
   if (s.fuse_ms !== undefined) $("s-fuse").textContent = `${s.fuse_ms} ms`;
 }
 
+// Stand the map upright: turn the world so its up axis is three.js +Y (the grid is the floor plane).
 function applyUp() {
-  world.rotation.set($("up").value === "z" ? -Math.PI / 2 : 0, 0, 0);
+  world.quaternion.setFromUnitVectors(upAxis(), new THREE.Vector3(0, 1, 0));
   world.updateMatrixWorld();
-  store("basir-map-up", $("up").value);
+  store("basir-map-up-2", $("up").value);
 }
 
 // ---- sources -------------------------------------------------------------
@@ -162,7 +193,12 @@ function openLive() {
   ws.onmessage = (e) => {
     if (typeof e.data !== "string") return append(...unpack(e.data));
     const m = JSON.parse(e.data);
-    if (m.type === "meta") { setTrail(m.trail); updateStats(m); clearMarkers(); (m.markers || []).forEach(addMarker); }
+    if (m.type === "meta") {
+      if (m.voxel_m) { voxel = m.voxel_m; setPointSize(); }
+      if (m.up) { serverUp = m.up; applyUp(); recolour(); }
+      setTrail(m.trail); updateStats(m); clearMarkers(); (m.markers || []).forEach(addMarker);
+    }
+    if (m.type === "up") { serverUp = m.up; applyUp(); recolour(); }
     if (m.type === "marker") addMarker(m);
     if (m.type === "stats") {
       trailPoints.push(new THREE.Vector3(...m.camera)); setTrail(trailPoints.map((v) => [v.x, v.y, v.z]));
@@ -179,7 +215,7 @@ function openLive() {
 }
 
 async function openRun(runId) {
-  closeSocket(); clearPoints();
+  closeSocket(); clearPoints(); serverUp = null; applyUp();  // saved clouds: auto falls back to z
   if (!runId) return;
   hud.textContent = "Loading saved run…";
   const response = await fetch(`/api/map/runs/${encodeURIComponent(runId)}/cloud`);
@@ -189,7 +225,7 @@ async function openRun(runId) {
 }
 
 function openFile(file) {
-  closeSocket(); clearPoints();
+  closeSocket(); clearPoints(); serverUp = null; applyUp();
   const reader = new FileReader();
   reader.onload = () => {
     const g = new PLYLoader().parse(reader.result);
@@ -251,16 +287,16 @@ $("save").addEventListener("click", async () => {
   $("saved").textContent = r.ok ? `Saved ${body.voxels.toLocaleString()} points to ${body.ply}${body.run_id ? ` (MLflow run ${body.run_id.slice(0, 8)})` : ""}` : body.detail;
   $("save").disabled = false;
 });
-$("psize").addEventListener("input", () => { points.material.size = 0.005 * +$("psize").value; });
+$("psize").addEventListener("input", setPointSize);
 $("cmode").addEventListener("change", recolour);
 $("up").addEventListener("change", () => { applyUp(); recolour(); });
 $("trail").addEventListener("change", () => { trail.visible = cameraMarker.visible = $("trail").checked; });
 
 function resize() { const w = box.clientWidth, h = box.clientHeight; renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
 new ResizeObserver(resize).observe(box);
-$("up").value = store("basir-map-up") || "z";
+$("up").value = store("basir-map-up-2") || "auto";
 applyUp();
-points.material.size = 0.005 * +$("psize").value;
+setPointSize();
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
 refreshDevices();
 setInterval(refreshDevices, 4000);

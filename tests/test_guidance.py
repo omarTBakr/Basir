@@ -20,7 +20,7 @@ from basir.guidance.ask import AskGuide
 from basir.guidance.manager import GuidanceManager, GuidanceOptions, live_frame
 from basir.guidance.projection import depth_at, scale_intrinsics, view_of
 from basir.guidance.reacquire import LiveFrame, Reacquirer, Target, Tracker, mask_polygon
-from basir.guidance.session import GuidanceSession, bucket, line, targets_from
+from basir.guidance.session import GuidanceSession, bucket, choose_arrow, line, targets_from
 from basir.spatial.directions import CurrentPose
 
 pytestmark = pytest.mark.anyio
@@ -278,6 +278,37 @@ async def test_guide_events_are_throttled_and_hints_rate_limited() -> None:
     assert kinds(behind) == ["guide"]  # "behind", but a hint was spoken 1 s ago
     later = await s.step(frame(pose(-178)), 5.0)
     assert "guide_say" in kinds(later)
+
+
+def test_the_lit_arrow_follows_the_bearing() -> None:
+    assert [choose_arrow(b) for b in (0, 25, -29, 40, -90, 134, 150, -170)] == [
+        "forward",
+        "forward",
+        "forward",
+        "right",
+        "left",
+        "right",
+        "back",
+        "back",
+    ]
+
+
+def test_a_lit_arrow_stays_lit_near_its_edge() -> None:
+    assert choose_arrow(35, "forward") == "forward"  # 5 degrees past the edge: no flicker
+    assert choose_arrow(45, "forward") == "right"
+    assert choose_arrow(25, "right") == "right"
+    assert choose_arrow(15, "right") == "forward"
+    assert choose_arrow(140, "right") == "right" and choose_arrow(150, "right") == "back"
+    assert choose_arrow(130, "back") == "back" and choose_arrow(120, "back") == "right"
+
+
+async def test_every_guide_event_names_its_arrow_and_a_new_arrow_is_sent_at_once() -> None:
+    s = session(FakePerception([]))
+    first = await s.step(frame(pose(90)), 0.0)  # the object is 90 degrees to the left
+    assert first[0]["arrow"] == "left"
+    assert await s.step(frame(pose(85)), 0.3) == []  # 5 degrees: same arrow, nothing new to send
+    turned = await s.step(frame(pose(0)), 0.6)  # facing it now
+    assert turned[0]["type"] == "guide" and turned[0]["arrow"] == "forward"
 
 
 def test_lines_follow_the_language() -> None:

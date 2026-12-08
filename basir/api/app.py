@@ -43,6 +43,7 @@ from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
 from basir.api.worker import InferenceBackend, ProcessBackend
 from basir.ask.tools import NoMemoryYet, Sighting
+from basir.estimate.calibration import DepthScales
 from basir.guidance.ask import AskGuide
 from basir.guidance.manager import GuidanceManager, GuidanceOptions
 from basir.memory.catalogue import Catalogue, load_nouns
@@ -64,9 +65,19 @@ def _colour_only_estimator(
     hz: float,
     depth_width: int,
     hfov_deg: float,
+    scales: DepthScales,
 ) -> ColourOnlyEstimator:
     return ColourOnlyEstimator(
-        device, session, depth_fn, sink, hz=hz, depth_width=depth_width, hfov_deg=hfov_deg, relocalise=relocalise
+        device,
+        session,
+        depth_fn,
+        sink,
+        hz=hz,
+        depth_width=depth_width,
+        hfov_deg=hfov_deg,
+        relocalise=relocalise,
+        depth_scale=scales.get(device) or 1.0,
+        on_calibrated=lambda d, scale, distance: scales.set(d, scale, distance),
     )
 
 
@@ -89,6 +100,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
         devices = DeviceRegistry()
         maps = MapManager(settings)
         tokens = TokenStore(settings.devices_file, settings.token_ttl_days)  # TOKEN_TTL_DAYS
+        app.state.depth_scales = DepthScales(settings.devices_file.with_name("depth_scales.json"))
         app.state.ingest = IngestState(
             bus,
             devices,
@@ -133,6 +145,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 hz=settings.estimate_hz,
                 depth_width=settings.estimate_depth_width,
                 hfov_deg=settings.estimate_hfov_deg,
+                scales=app.state.depth_scales,
             )
         catalogue = None
         if memory is not None and settings.catalogue:

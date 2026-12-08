@@ -35,15 +35,18 @@ import numpy as np
 from basir.api.framebus import QueuedFrame
 from basir.api.metrics import KEYFRAMES_FUSED, MAP_UPDATE_SECONDS, MAP_VOXELS, VIEWERS
 from basir.api.protocol import valid_device_id
-from basir.api.rgbd import pack_points
+from basir.api.rgbd import decode_colour, pack_points
 from basir.core.geometry import depth_to_points, transform_points
-from basir.ingest.phone_frame import frame_from_message
+from basir.core.types import CameraIntrinsics
+from basir.ingest.phone_frame import depth_metres
 from basir.spatial.live_map import KeyframeGate, VoxelMap
 from utilities.config import Settings
 
 logger = logging.getLogger("basir.mapping")
 
 MIN_DEPTH_M, MAX_DEPTH_M = 0.2, 4.0
+MAX_ESTIMATED_DEPTH_M = 3.5  # estimated (colour-only) depth gets unreliable further away
+EDGE_RELATIVE = 0.04  # a pixel whose 4 neighbours differ by more than this share of its depth is on an edge
 TARGET_COLUMNS = 160  # pixel stride is chosen so about this many columns are fused per keyframe
 SNAPSHOT_CHUNK = 200_000  # points per binary message when sending the whole map
 SUBSCRIBER_QUEUE = 64
@@ -57,15 +60,37 @@ POLICY_VIOLATION, TRY_AGAIN_LATER = 1008, 1013  # WebSocket close codes
 router = APIRouter()
 
 
+def smooth_surfaces(depth_m: np.ndarray, relative: float = EDGE_RELATIVE) -> np.ndarray:
+    """True where a pixel and its 4 neighbours lie on one surface: depth edges smear into "flying pixels" between
+    the near and the far side (worse with smoothed or estimated depth), so those are left out of the map."""
+    d = np.pad(depth_m, 1, mode="edge")
+    centre = d[1:-1, 1:-1]
+    keep = centre > 0
+    for n in (d[:-2, 1:-1], d[2:, 1:-1], d[1:-1, :-2], d[1:-1, 2:]):
+        keep &= (n > 0) & (np.abs(n - centre) <= relative * centre)
+    return keep
+
+
 def frame_points(frame: QueuedFrame) -> tuple[np.ndarray, np.ndarray]:
-    """World points and colours of one posed RGB-D frame, sampled at the depth image's resolution."""
-    if frame.depth is None or frame.header.pose is None or frame.header.intrinsics is None:
+    """World points and colours of one posed RGB-D frame: depth-image resolution, edges dropped, colour read from
+    the full-resolution picture at each depth pixel."""
+    header = frame.header
+    if frame.depth is None or header.pose is None or header.intrinsics is None or header.depth is None:
         raise ValueError("frame needs depth, pose and intrinsics")
-    posed = frame_from_message(frame.header, frame.jpeg, frame.depth)
-    assert posed.depth is not None and posed.pose is not None
-    stride = max(1, round(posed.intrinsics.width / TARGET_COLUMNS))
-    points, rows, cols = depth_to_points(posed.depth, posed.intrinsics.K, stride, MIN_DEPTH_M, MAX_DEPTH_M)
-    return transform_points(posed.pose.matrix, points), posed.rgb[rows, cols]
+    w, h = int(header.depth["width"]), int(header.depth["height"])
+    depth_m = depth_metres(frame.depth, w, h, float(header.depth["scale"]))
+    depth_m = np.where(smooth_surfaces(depth_m), depth_m, 0.0)
+    k = header.intrinsics
+    colour_k = CameraIntrinsics(k["fx"], k["fy"], k["cx"], k["cy"], int(k["width"]), int(k["height"]))
+    stride = max(1, round(w / TARGET_COLUMNS))
+    far = MAX_ESTIMATED_DEPTH_M if header.estimated else MAX_DEPTH_M
+    points, rows, cols = depth_to_points(depth_m, colour_k.scaled(w, h).K, stride, MIN_DEPTH_M, far)
+    rgb = decode_colour(frame.jpeg)
+    sy, sx = rgb.shape[0] / h, rgb.shape[1] / w
+    r = np.clip(((rows + 0.5) * sy).astype(int), 0, rgb.shape[0] - 1)
+    c = np.clip(((cols + 0.5) * sx).astype(int), 0, rgb.shape[1] - 1)
+    pose = np.asarray(header.pose, dtype=np.float64).reshape(4, 4)
+    return transform_points(pose, points), rgb[r, c]
 
 
 @dataclass
@@ -91,6 +116,7 @@ class MapSession:
     markers: list[dict[str, Any]] = field(default_factory=list)
     world: str | None = None  # the world (phone session) the map is in; a new one clears it
     reset_pending: bool = False
+    up: list[float] | None = None  # the world's up axis (from the frames), so viewers can stand the map upright
 
     def live_markers(self, now: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if now is None else now
@@ -104,6 +130,8 @@ class MapSession:
             "voxels": len(self.vmap),
             "keyframes": self.keyframes,
             "voxel_m": self.vmap.voxel,
+            "voxels_shown": len(self.vmap.shown()),
+            "up": self.up,
             "trail": self.trail,
             "markers": self.live_markers(),
         }
@@ -146,7 +174,9 @@ class MapManager:
                 return None
             s = self.settings
             self.sessions[device] = MapSession(
-                device, VoxelMap(s.map_voxel_m, s.map_max_points), KeyframeGate(s.map_keyframe_m, s.map_keyframe_deg)
+                device,
+                VoxelMap(s.map_voxel_m, s.map_max_points, s.map_min_obs),
+                KeyframeGate(s.map_keyframe_m, s.map_keyframe_deg),
             )
             self._start_janitor()
         return self.sessions[device]
@@ -166,6 +196,10 @@ class MapManager:
             if session.world is not None:
                 session.reset_pending = True
             session.world = world
+        up = [float(v) for v in header.up] if header.up is not None else [0.0, 1.0, 0.0]  # absent = WebXR
+        if session.up != up:
+            session.up = up
+            session.broadcast(json.dumps({"type": "up", "up": up}))
         session.pending = frame
         session.last_active = time.monotonic()
         session.wake.set()
@@ -299,7 +333,7 @@ class MapManager:
     def _clear(self, session: MapSession) -> None:
         """Empty the map, trail and markers and tell the viewers; the caller holds `session.lock`."""
         s = self.settings
-        session.vmap = VoxelMap(s.map_voxel_m, s.map_max_points)
+        session.vmap = VoxelMap(s.map_voxel_m, s.map_max_points, s.map_min_obs)
         session.gate.reset()
         session.trail.clear()
         session.markers.clear()

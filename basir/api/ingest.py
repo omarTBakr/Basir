@@ -294,6 +294,7 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     memory_session = new_session_id(device, session.connected_at)  # keyframes of this connection
     estimator: ColourOnlyEstimator | None = None
     estimator_task: asyncio.Task[None] | None = None
+    origins = OriginSessions(memory_session)  # an AR restart (new origin) gets its own memory session
     try:
         while True:
             message = await websocket.receive()
@@ -328,7 +329,8 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                     estimator_task = asyncio.create_task(estimator.run())
                 estimator.offer(frame)
             else:
-                _fan_out(state, frame, header.world or memory_session, memory_session)
+                in_session = origins.session(header.world)
+                _fan_out(state, frame, header.world or in_session, in_session)
             dropped = state.bus.put(frame)
             session.record_received(dropped, frame.received_wall)
             FRAMES_RECEIVED.labels(device).inc()
@@ -342,6 +344,24 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 await estimator_task
         if estimator is not None and state.estimators.get(device) is estimator:
             del state.estimators[device]
+
+
+class OriginSessions:
+    """Memory sessions of one connection, one per coordinate origin.
+
+    A phone that restarts AR (the page went to the background and came back) gets a new origin and says so with a
+    new `world` label. Its keyframes then go to `<session>.r<n>`, so positions from two origins never share one
+    memory session; the first label (or none) keeps the plain session."""
+
+    def __init__(self, session: str) -> None:
+        self.base = session
+        self._by_world: dict[str | None, str] = {}
+
+    def session(self, world: str | None) -> str:
+        if world not in self._by_world:
+            n = len(self._by_world)
+            self._by_world[world] = self.base if n == 0 else f"{self.base}.r{n}"
+        return self._by_world[world]
 
 
 def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -> None:
@@ -385,6 +405,9 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
     `{"type": "record_status"}`: the current recording's numbers.
     `{"type": "status", "battery", "charging", "pressure", "fps_target", ...}`: the phone's own state,
     shown on the Live and Devices tabs.
+    `{"type": "calibrate", "distance_m": 2.0}`: a colour-only phone faces a wall that far away; answered with
+    `{"type": "calibration", "ok", "scale", "why"}` once the next frames are measured (docs/32).
+    `{"type": "calibration_status"}`: the phone's current depth scale (`scale` null = not calibrated).
     """
     try:
         body = json.loads(text)
@@ -406,6 +429,23 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         else:
             reply = state.stop_recording(device) or {"type": "recording", "on": False}
         await websocket.send_text(json.dumps(reply))
+    elif kind == "calibrate":
+        estimator = state.estimators.get(device)
+        distance = body.get("distance_m")
+        if estimator is None:
+            reply = {"type": "calibration", "ok": False, "why": "start the camera first (colour-only mode)"}
+        elif isinstance(distance, bool) or not isinstance(distance, int | float):
+            reply = {"type": "calibration", "ok": False, "why": "'distance_m' must be a number"}
+        else:
+            scale, why = await estimator.calibrate(float(distance))
+            reply = {"type": "calibration", "ok": scale is not None, "scale": scale, "why": why}
+        await websocket.send_text(json.dumps(reply))
+    elif kind == "calibration_status":
+        estimator = state.estimators.get(device)
+        scale = estimator.depth_scale if estimator is not None and estimator.depth_scale != 1.0 else None
+        await websocket.send_text(
+            json.dumps({"type": "calibration", "ok": scale is not None, "scale": scale, "why": ""})
+        )
     elif kind == "record_status":
         recorder = state.recordings.get(device)
         await websocket.send_text(json.dumps(recorder.status() if recorder else {"type": "recording", "on": False}))

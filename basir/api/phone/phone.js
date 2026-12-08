@@ -26,7 +26,10 @@
       ready: "Ready", "ready-text": "Point the phone around the room. Basir maps it and answers your questions.",
       start: "Start", "camera-only": "Camera only (no depth)", paused: "Paused", resume: "Resume", stop: "Stop",
       ask: "Ask Basir", "ask-hint": "Hold the button and ask: “Where is my water bottle?”", problem: "Problem", retry: "Try again",
-      replan: "Re-plan", lost: "I'm lost", language: "Language", auto: "Auto", technical: "Technical status",
+      "stop-guide": "Stop guiding", "guide-label": "Directions", language: "Language",
+      calibrate: "Calibrate distance", "calibrate-text": "Stand this far from a flat wall, aim the camera at its middle and tap Measure.",
+      measure: "Measure", metres: "metres", "cal-none": "Not calibrated yet", "cal-done": "Calibrated: depth ×",
+      "cal-busy": "Measuring… hold still", "cal-fail": "Could not measure", auto: "Auto", technical: "Technical status",
       voice: "Spoken answers", free: "Hands-free", on: "on", off: "off", record: "● Record this session", recording: "■ Stop recording",
       "stream-depth": "Streaming · depth from the phone", "stream-laptop": "Streaming · depth estimated by the laptop",
       reconnecting: "Reconnecting to the laptop…", "ar-paused": "AR paused while the page was in the background. Tap Resume.",
@@ -44,7 +47,10 @@
       ready: "جاهز", "ready-text": "حرّك الهاتف حول الغرفة. بصير يرسم خريطتها ويجيب عن أسئلتك.",
       start: "ابدأ", "camera-only": "الكاميرا فقط (بدون عمق)", paused: "متوقف مؤقتًا", resume: "استئناف", stop: "إيقاف",
       ask: "اسأل بصير", "ask-hint": "اضغط مطولًا على الزر واسأل: «وين زجاجة المية؟»", problem: "مشكلة", retry: "حاول مرة أخرى",
-      replan: "خطة جديدة", lost: "تُهت", language: "اللغة", auto: "تلقائي", technical: "الحالة التقنية",
+      "stop-guide": "أوقف الإرشاد", "guide-label": "الاتجاهات", language: "اللغة",
+      calibrate: "معايرة المسافة", "calibrate-text": "قف على هذه المسافة من حائط مستوٍ، ووجّه الكاميرا إلى منتصفه ثم اضغط «قياس».",
+      measure: "قياس", metres: "متر", "cal-none": "لم تتم المعايرة بعد", "cal-done": "تمت المعايرة: العمق ×",
+      "cal-busy": "جارٍ القياس… لا تتحرك", "cal-fail": "تعذّر القياس", auto: "تلقائي", technical: "الحالة التقنية",
       voice: "الإجابات المنطوقة", free: "بدون يدين", on: "تشغيل", off: "إيقاف", record: "● سجّل هذه الجلسة", recording: "■ أوقف التسجيل",
       "stream-depth": "بث مباشر · العمق من الهاتف", "stream-laptop": "بث مباشر · العمق يقدّره اللابتوب",
       reconnecting: "إعادة الاتصال باللابتوب…", "ar-paused": "توقف الواقع المعزز عندما خرجت من الصفحة. اضغط «استئناف».",
@@ -114,6 +120,9 @@
   function openSettings(e) {
     settingsOpener = e && e.currentTarget;
     $("settings").hidden = false;
+    // colour-only phones: the one-time distance calibration (docs/32)
+    $("calibration").hidden = mode !== "camera";
+    if (mode === "camera" && ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "calibration_status" }));
     $("close-settings").focus();
   }
   function closeSettings() {
@@ -191,6 +200,7 @@
         const m = JSON.parse(e.data);
         if (m.latency_ms !== undefined) { latency = m.latency_ms; $("latency").textContent = Math.round(m.latency_ms); }
         if (m.type === "recording") onRecording(m);
+        if (m.type === "calibration") onCalibration(m);
       };
       socket.onclose = (e) => {
         if (ws !== socket) return;
@@ -259,6 +269,21 @@
     window.dispatchEvent(new CustomEvent("basir-stream", { detail: { on: true, mode: kind } }));
   }
 
+  // ---- depth calibration (colour-only): stand a measured distance from a wall, tap Measure ----
+  $("cal-measure").addEventListener("click", () => {
+    const distance = parseFloat($("cal-distance").value);
+    if (!ws || ws.readyState !== 1 || !(distance > 0)) return;
+    $("cal-measure").disabled = true;
+    $("cal-status").textContent = t("cal-busy");
+    ws.send(JSON.stringify({ type: "calibrate", distance_m: distance }));
+  });
+  function onCalibration(m) {
+    $("cal-measure").disabled = false;
+    if (m.ok && m.scale) $("cal-status").textContent = `${t("cal-done")} ${Number(m.scale).toFixed(2)}`;
+    else $("cal-status").textContent = m.why ? `${t("cal-fail")}: ${m.why}` : t("cal-none");
+    try { navigator.vibrate?.(m.ok ? [40, 40, 120] : [80, 40, 80]); } catch (e) { /* not supported */ }
+  }
+
   // ---- recording on the laptop, in the TUM layout (colour only, or colour + depth + pose) ---
   function toggleRecord() {
     if (!ws || ws.readyState !== 1) return;
@@ -303,12 +328,32 @@
 
   const jpegOf = (canvas) => new Promise((ok) => canvas.toBlob((b) => b.arrayBuffer().then(ok), "image/jpeg", 0.7));
 
+  // ---- gravity (docs/32): which way is up in the camera picture, so the laptop never has to assume the phone
+  // was held level. accelerationIncludingGravity points up at rest (device axes: x right, y to the top, z out of
+  // the screen); turned by the screen rotation, then into OpenCV camera axes (x right, y down, z out of the back).
+  let gravity = null, gSmooth = null;
+  window.addEventListener("devicemotion", (ev) => {
+    const a = ev.accelerationIncludingGravity;
+    if (!a || a.x == null) return;
+    gSmooth = gSmooth ? gSmooth.map((v, i) => 0.85 * v + 0.15 * [a.x, a.y, a.z][i]) : [a.x, a.y, a.z];
+    const n = Math.hypot(...gSmooth);
+    if (n < 5 || n > 15) return;  // shaking or falling: no clean gravity now
+    const th = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+    const [x, y, z] = gSmooth.map((v) => v / n);
+    const xs = x * Math.cos(th) - y * Math.sin(th), ys = x * Math.sin(th) + y * Math.cos(th);
+    gravity = [xs, -ys, -z].map((v) => Math.round(v * 1e4) / 1e4);
+  });
+  async function askMotion() {  // iOS asks first; Android allows it
+    try { if (typeof DeviceMotionEvent !== "undefined" && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (e) { /* refused: no gravity */ }
+  }
+
   // ---- camera only (any browser) ----------------------------------------------
   let stream = null, timer = null, resumeAR = false, hasDepthMode = false;
   const modeText = () => (mode === "ar" ? `AR: colour${hasDepthMode ? ", depth" : ""} and position.` : "Camera: colour only; depth estimated by the laptop.");
   const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
   async function startCamera() {
     try {
+      askMotion();
       stream = await openCamera();
       if (!ws) ws = await openSocket();
     } catch (e) { return fail(`Could not start the camera (${e.message}).`); }
@@ -326,7 +371,7 @@
         busy = true;
         canvas.width = COLOUR_WIDTH; canvas.height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
         canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-        send({}, await jpegOf(canvas), null);
+        send(gravity ? { gravity } : {}, await jpegOf(canvas), null);
         busy = false;
       }
       timer = setTimeout(tick, 1000 / fps);
@@ -444,6 +489,10 @@
     return out;
   }
 
+  // Every AR start opens a new "local" space with a new origin: name it, so the laptop never compares positions
+  // from before a pause with positions after it (each origin gets its own memory session, docs/35).
+  const pageTag = Math.random().toString(36).slice(2, 8);
+  let arOrigin = 0, arWorld = null;
   async function startAR() {
     try {
       session = await navigator.xr.requestSession("immersive-ar", {
@@ -462,6 +511,7 @@
     await gl.makeXRCompatible();
     session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
     const space = await session.requestReferenceSpace("local");
+    arWorld = `xr_${pageTag}_${++arOrigin}`;
     const binding = typeof XRWebGLBinding === "function" ? new XRWebGLBinding(session, gl) : null;
     const glp = program(gl), target = {}, out = document.createElement("canvas");
     const hasDepth = (session.enabledFeatures || []).includes("depth-sensing");
@@ -510,7 +560,7 @@
           }
         } catch (e) { /* depth not ready yet */ }
       }
-      const header = { pose: poseCv(view.transform.matrix), intrinsics: intrinsics(view.projectionMatrix, w, h), depth: depthMeta };
+      const header = { pose: poseCv(view.transform.matrix), intrinsics: intrinsics(view.projectionMatrix, w, h), depth: depthMeta, world: arWorld };
       out.width = w; out.height = h;
       out.getContext("2d").putImageData(image, 0, 0);
       jpegOf(out).then((jpeg) => { send(header, jpeg, depth); busy = false; });

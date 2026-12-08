@@ -1,0 +1,34 @@
+"""The phone page's directions screen and calibration control (docs/32, docs/34)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+PHONE = Path(__file__).resolve().parents[1] / "basir" / "api" / "phone"
+HTML = (PHONE / "index.html").read_text()
+ASK = (PHONE / "ask.js").read_text()
+
+
+def test_the_directions_screen_is_four_soft_arrows_and_a_stop() -> None:
+    for arrow in ("forward", "left", "right", "back"):
+        assert f'id="arrow-{arrow}"' in HTML and "arrow-${a}" in ASK
+    assert 'id="guide-stop"' in HTML and 'id="guide-arrows" hidden' in HTML
+    assert re.search(r'id="guide-arrows"[^>]*aria-label', HTML)
+    assert "direction: ltr" in HTML  # left and right stay physical in Arabic
+
+
+def test_the_old_guidance_view_is_gone() -> None:
+    for old in ("guide-minimap", "guide-replan", "guide-lost", "guide-distance", "guide-card", "drawMinimap"):
+        assert old not in HTML and old not in ASK
+
+
+def test_only_the_arrow_the_laptop_picks_is_lit() -> None:
+    assert 'classList.toggle("on", a === arrow)' in ASK
+    assert "e.arrow" in ASK
+
+
+def test_colour_only_phones_can_calibrate_distance() -> None:
+    assert 'id="calibration"' in HTML and 'id="cal-distance"' in HTML and 'id="cal-measure"' in HTML
+    phone = (PHONE / "phone.js").read_text()
+    assert 'type: "calibrate"' in phone and "gravity" in phone

@@ -43,11 +43,14 @@ class KeyframeGate:
 
 
 class VoxelMap:
-    """Points averaged per voxel; `insert` returns the indices of voxels it created."""
+    """Points averaged per voxel. A voxel is *shown* once `min_obs` keyframes have seen it, so a one-frame outlier
+    (a flying pixel, a bad depth guess) never reaches the map; `insert` returns the voxels shown by that insert."""
 
-    def __init__(self, voxel: float, max_points: int) -> None:
+    def __init__(self, voxel: float, max_points: int, min_obs: int = 1) -> None:
         self.voxel = voxel
         self.max_points = max_points
+        self.min_obs = max(1, min_obs)
+        self._seen = np.zeros(1024, np.int64)  # keyframes that saw each voxel
         self._index: dict[int, int] = {}
         self._size = 0
         self._xyz = np.zeros((1024, 3), np.float64)  # running sums, grown by doubling
@@ -61,14 +64,15 @@ class VoxelMap:
         if size <= len(self._count):
             return
         capacity = max(size, 2 * len(self._count))
-        for name in ("_xyz", "_rgb", "_count"):
+        for name in ("_xyz", "_rgb", "_count", "_seen"):
             old = getattr(self, name)
             new = np.zeros((capacity, *old.shape[1:]), old.dtype)
             new[: self._size] = old[: self._size]
             setattr(self, name, new)
 
     def insert(self, points: np.ndarray, colours: np.ndarray) -> np.ndarray:
-        """Add world points (N x 3) with uint8 colours (N x 3); return the new voxels' indices.
+        """Add one keyframe's world points (N x 3) with uint8 colours (N x 3); return the indices of the voxels that
+        became shown (reached `min_obs` keyframes) with it.
 
         Non-finite points (NaN/Inf from a bad pose or depth) are dropped: cast to int64 they would
         become arbitrary voxel keys.
@@ -92,6 +96,8 @@ class VoxelMap:
         self._xyz[slots[known]] += sums[known]
         self._rgb[slots[known]] += rgb[known]
         self._count[slots[known]] += counts[known]
+        self._seen[slots[known]] += 1
+        reached = slots[known][self._seen[slots[known]] == self.min_obs]
 
         fresh = np.flatnonzero(~known)[: max(0, self.max_points - self._size)]
         start, end = self._size, self._size + len(fresh)
@@ -101,11 +107,18 @@ class VoxelMap:
         self._xyz[start:end] = sums[fresh]
         self._rgb[start:end] = rgb[fresh]
         self._count[start:end] = counts[fresh]
+        self._seen[start:end] = 1
         self._size = end
-        return np.arange(start, end)
+        if self.min_obs == 1:
+            return np.concatenate([reached, np.arange(start, end)]) if len(reached) else np.arange(start, end)
+        return reached
+
+    def shown(self) -> np.ndarray:
+        """Indices of the voxels seen by at least `min_obs` keyframes."""
+        return np.flatnonzero(self._seen[: self._size] >= self.min_obs)
 
     def points(self, indices: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """Mean position (float32) and colour (uint8) of the given voxels (all when None)."""
-        sel = slice(0, self._size) if indices is None else indices
+        """Mean position (float32) and colour (uint8) of the given voxels (every shown voxel when None)."""
+        sel = self.shown() if indices is None else indices
         n = self._count[sel][:, None]
         return (self._xyz[sel] / n).astype(np.float32), np.clip(self._rgb[sel] / n, 0, 255).astype(np.uint8)

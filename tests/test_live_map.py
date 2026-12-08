@@ -60,3 +60,15 @@ def test_voxel_map_drops_non_finite_points() -> None:
     xyz, _ = vmap.points()
     assert np.isfinite(xyz).all()
     assert len(vmap.insert(np.full((3, 3), np.nan), np.zeros((3, 3), np.uint8))) == 0
+
+
+def test_a_voxel_is_shown_only_once_two_keyframes_saw_it() -> None:
+    vmap = VoxelMap(0.1, 1000, min_obs=2)
+    once = np.array([[0.05, 0.05, 0.05], [1.05, 0.05, 0.05]])
+    assert len(vmap.insert(once, np.full((2, 3), 100, np.uint8))) == 0  # one keyframe: nothing shown yet
+    shown = vmap.insert(once[:1] + 0.01, np.full((1, 3), 200, np.uint8))
+    assert len(shown) == 1 and len(vmap.shown()) == 1
+    xyz, rgb = vmap.points()
+    assert abs(float(xyz[0][0]) - 0.055) < 1e-6
+    assert rgb[0][0] == 150  # the average of both keyframes is what gets shown
+    assert len(vmap.insert(once[:1], np.full((1, 3), 0, np.uint8))) == 0  # already shown: not sent again

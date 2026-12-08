@@ -14,6 +14,8 @@ Phone -> server, one binary WebSocket message per frame:
                                          # performance.now(), not wall time: the server keeps its own receipt time)
         "pose": [16 floats] | null,      # T_world_cam, row-major 4x4 (optional)
         "up": [x, y, z] | null,          # the pose's world up axis (optional; absent = [0, 1, 0], WebXR)
+        "gravity": [x, y, z] | null,     # up in this frame's camera axes (x right, y down, z forward) from the
+                                         # phone's accelerometer (optional; colour-only phones send it, docs/32)
         "world": "tum-freiburg1" | null, # name of the pose's world frame, when several sessions share one
                                          # (optional; absent = this connection's own world, as in WebXR)
         "intrinsics": {"fx", "fy", "cx", "cy", "width", "height"} | null,  # of the colour image (optional)
@@ -72,6 +74,7 @@ class FrameHeader:
     jpeg_bytes: int | None = None
     up: list[float] | None = None
     world: str | None = None
+    gravity: list[float] | None = None  # up in the camera frame, from the phone's accelerometer
     estimated: bool = False  # set by the server (never read from a phone): depth and pose come from basir.estimate
 
 
@@ -191,13 +194,8 @@ def _validate(raw: Any, max_side: int = MAX_IMAGE_SIDE) -> FrameHeader:
             "height": _side(depth["height"], "depth.height", max_side),
             "scale": _positive(depth["scale"], "depth.scale"),
         }
-    up = raw.get("up")
-    if up is not None:
-        if not isinstance(up, list) or len(up) != 3:
-            raise ProtocolError("'up' must be 3 numbers")
-        up = [_number(v, "up") for v in up]
-        if sum(v * v for v in up) < 1e-6:
-            raise ProtocolError("'up' must not be the zero vector")
+    up = _direction(raw.get("up"), "up")
+    gravity = _direction(raw.get("gravity"), "gravity")
     world = raw.get("world")
     if world is not None and (not isinstance(world, str) or not _WORLD.fullmatch(world)):
         raise ProtocolError("'world' must be 1-64 letters, digits, '-' or '_'")
@@ -213,4 +211,17 @@ def _validate(raw: Any, max_side: int = MAX_IMAGE_SIDE) -> FrameHeader:
         jpeg_bytes=jpeg_bytes,
         up=up,
         world=world,
+        gravity=gravity,
     )
+
+
+def _direction(value: Any, name: str) -> list[float] | None:
+    """An optional 3-vector that must not be zero (an axis)."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) != 3:
+        raise ProtocolError(f"'{name}' must be 3 numbers")
+    vector = [_number(v, name) for v in value]
+    if sum(v * v for v in vector) < 1e-6:
+        raise ProtocolError(f"'{name}' must not be the zero vector")
+    return vector

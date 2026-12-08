@@ -175,3 +175,13 @@ def test_up_and_world_round_trip_and_default_to_none() -> None:
     assert decoded.up == [0.0, 0.0, 1.0] and decoded.world == "tum-freiburg1"
     plain, _, _ = decode_frame(encode_frame(FrameHeader(seq=1, timestamp=2.0), JPEG))
     assert plain.up is None and plain.world is None  # a WebXR phone: y up, its own world
+
+
+def test_gravity_round_trips_and_must_be_an_axis() -> None:
+    header = FrameHeader(seq=1, timestamp=2.0, gravity=[0.0, -0.9, 0.3])
+    decoded, _, _ = decode_frame(encode_frame(header, JPEG))
+    assert decoded.gravity == [0.0, -0.9, 0.3]
+    with pytest.raises(ProtocolError, match="gravity"):
+        decode_frame(encode_frame(FrameHeader(seq=1, timestamp=2.0, gravity=[0.0, 0.0, 0.0]), JPEG))
+    with pytest.raises(ProtocolError, match="gravity"):
+        decode_frame(encode_frame(FrameHeader(seq=1, timestamp=2.0, gravity=[0.0, 1.0]), JPEG))

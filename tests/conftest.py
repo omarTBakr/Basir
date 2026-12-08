@@ -172,6 +172,7 @@ def server_settings(data_dir: Path, **overrides: object) -> Settings:
         "llm_url": f"http://{UNREACHABLE}",
         "speech_url": f"http://{UNREACHABLE}",
         "batch_max_wait_ms": 5.0,
+        "map_min_obs": 1,  # one keyframe shows its points (tests of the 2-keyframe rule set it themselves)
         "perception_model": "stub",
         "keyframe_dir": str(data_dir / "keyframes"),
         **overrides,

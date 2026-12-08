@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from basir.api.framebus import QueuedFrame
-from basir.api.mapping import MapManager, frame_points
+from basir.api.mapping import MapManager, frame_points, smooth_surfaces
 from basir.api.phone_simulator import RecordedFrame, record
 from basir.api.protocol import encode_frame
 from basir.api.rgbd import unpack_points
@@ -270,6 +270,37 @@ def test_a_new_session_starts_the_phones_live_map_again(tmp_path: Path, toy_fram
         while not watcher.empty():
             messages.append(watcher.get_nowait())
         assert '{"type": "reset"}' in messages
+        await maps.stop()
+
+    asyncio.run(scenario())
+
+
+def test_depth_edges_are_left_out_of_the_map() -> None:
+    depth = np.full((20, 20), 1.0)
+    depth[:, 10:] = 3.0  # a table edge in front of a wall: pixels at the step would smear between the two
+    keep = smooth_surfaces(depth)
+    assert keep[5, 2] and keep[5, 15]
+    assert not keep[5, 9] and not keep[5, 10]  # both sides of the step
+    noisy = depth.copy()
+    noisy[4, 4] = 1.03  # 3 % off its neighbours: still one surface
+    assert smooth_surfaces(noisy)[4, 4]
+    assert not smooth_surfaces(np.zeros((3, 3))).any()  # no depth, nothing kept
+
+
+def test_the_map_meta_tells_viewers_which_way_is_up(tmp_path: Path, toy_frames: list[RecordedFrame]) -> None:
+    async def scenario() -> None:
+        from dataclasses import replace
+
+        maps = manager(tmp_path)
+        frame = queued(toy_frames[0], "phone")
+        frame = replace(frame, header=replace(frame.header, up=None))
+        maps.submit(frame, "w")
+        assert maps.sessions["phone"].meta()["up"] == [0.0, 1.0, 0.0]  # no up in the header: WebXR's +y
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        maps.sessions["phone"].subscribers.add(watcher)
+        maps.submit(replace(frame, header=replace(frame.header, up=[0.0, 0.0, 1.0])), "w")
+        assert maps.sessions["phone"].meta()["up"] == [0.0, 0.0, 1.0]
+        assert json.loads(watcher.get_nowait()) == {"type": "up", "up": [0.0, 0.0, 1.0]}
         await maps.stop()
 
     asyncio.run(scenario())

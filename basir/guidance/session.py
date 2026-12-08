@@ -67,6 +67,35 @@ WHERE = {
 }
 
 
+Arrow = Literal["forward", "left", "right", "back"]
+ARROW_FORWARD_DEG = 30.0  # |bearing| up to this: walk forward
+ARROW_BACK_DEG = 135.0  # beyond this: turn back; in between: left or right
+ARROW_HYSTERESIS_DEG = 10.0  # a lit arrow stays lit until the bearing is this far past its edge
+
+
+def choose_arrow(bearing: float, last: Arrow | None = None) -> Arrow:
+    """Which of the phone's four arrows to light (+ bearing = right), sticky by `ARROW_HYSTERESIS_DEG`."""
+
+    def plain(b: float, forward: float, back: float) -> Arrow:
+        if abs(b) <= forward:
+            return "forward"
+        if abs(b) > back:
+            return "back"
+        return "right" if b > 0 else "left"
+
+    if last is not None:
+        h = ARROW_HYSTERESIS_DEG
+        widened = {
+            "forward": (ARROW_FORWARD_DEG + h, ARROW_BACK_DEG),
+            "back": (ARROW_FORWARD_DEG, ARROW_BACK_DEG - h),
+            "left": (ARROW_FORWARD_DEG - h, ARROW_BACK_DEG + h),
+            "right": (ARROW_FORWARD_DEG - h, ARROW_BACK_DEG + h),
+        }[last]
+        if plain(bearing, *widened) == last:
+            return last
+    return plain(bearing, ARROW_FORWARD_DEG, ARROW_BACK_DEG)
+
+
 def path_key(step: NextStep) -> str:
     """The spoken line for a path step."""
     if step.turn == "straight":
@@ -140,6 +169,7 @@ class GuidanceSession:
         self._last_guide: tuple[float, float, float] | None = None  # (time, bearing, distance)
         self._last_spoken = -1e9
         self._bucket: str | None = None
+        self.arrow: Arrow | None = None  # the arrow lit on the phone
         self.route = route
         self.path: list[np.ndarray] | None = None
         self._planned = -1e9
@@ -196,6 +226,7 @@ class GuidanceSession:
         self._planned = -1e9
         self._last_guide = None
         self._bucket = None
+        self.arrow = None
         self._last_spoken = -1e9
 
     def _guide(self, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
@@ -203,15 +234,22 @@ class GuidanceSession:
         step = self._step(frame, now, d.distance_m)
         events: list[dict[str, Any]] = []
         last = self._last_guide
+        arrow = choose_arrow(step.heading_error_deg if step is not None else d.bearing_deg, self.arrow)
         if last is None or (
             now - last[0] >= GUIDE_MIN_S
-            and (abs(d.bearing_deg - last[1]) >= GUIDE_BEARING_DEG or abs(d.distance_m - last[2]) >= GUIDE_DISTANCE_M)
+            and (
+                arrow != self.arrow
+                or abs(d.bearing_deg - last[1]) >= GUIDE_BEARING_DEG
+                or abs(d.distance_m - last[2]) >= GUIDE_DISTANCE_M
+            )
         ):
             self._last_guide = (now, d.bearing_deg, d.distance_m)
+            self.arrow = arrow
             event = {
                 "type": "guide",
                 "phrase": self.phrase,
                 "state": self.state,
+                "arrow": arrow,
                 "text": d.text,
                 "position": [round(float(v), 3) for v in self.target.xyz],
                 "world": self.target.world,

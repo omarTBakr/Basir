@@ -29,7 +29,9 @@ from basir.api.framebus import QueuedFrame
 from basir.api.rgbd import decode_colour
 from basir.core.priority import ESTIMATE, WORKER_CALLER
 from basir.core.types import CameraIntrinsics
-from basir.estimate.depth import small_size
+from basir.estimate.calibration import centre_median, scale_from
+from basir.estimate.depth import encode_depth, small_size
+from basir.estimate.gravity import GravityUp
 from basir.estimate.tracker import UP_IN_FIRST_CAMERA, FeatureTracker, Track
 
 logger = logging.getLogger("basir.api.estimate")
@@ -47,6 +49,9 @@ DepthFn = Callable[[bytes, int], Awaitable[tuple[bytes, dict[str, float]]]]
 Sink = Callable[[QueuedFrame, str, str], None]  # the completed frame, its world and its memory session
 # (device, segment session, jpeg, colour intrinsics, T_session_cam, up) -> a basir.memory.relocaliser.Joined or None
 Relocalise = Callable[[str, str, bytes, CameraIntrinsics, Any, tuple[float, float, float]], Awaitable[Any]]
+
+
+CALIBRATION_FRAMES = 5
 
 
 def needs_estimate(frame: QueuedFrame) -> bool:
@@ -89,8 +94,13 @@ class ColourOnlyEstimator:
         hfov_deg: float = 65.0,
         tracker_factory: Callable[[CameraIntrinsics], Any] = FeatureTracker,
         relocalise: Relocalise | None = None,
+        depth_scale: float = 1.0,
+        on_calibrated: Callable[[str, float, float], None] | None = None,
     ) -> None:
         self.device, self.session = device, session
+        self.depth_scale = depth_scale  # this phone's calibration (docs/32): every estimated depth is multiplied by it
+        self.on_calibrated = on_calibrated  # (device, scale, distance_m): keep the new scale for later sessions
+        self._calibration: tuple[float, list[float], asyncio.Future[tuple[float | None, str]]] | None = None
         self.depth_fn, self.sink = depth_fn, sink
         self.period = 1.0 / hz
         self.depth_width, self.hfov_deg = depth_width, hfov_deg
@@ -98,6 +108,7 @@ class ColourOnlyEstimator:
         self.tracker: Any = None
         self.relocalise = relocalise
         self.joined: dict[str, Any] = {}  # segment session -> Joined
+        self.ups: dict[str, GravityUp] = {}  # segment session -> its up from the phone's gravity readings
         self._relocating: asyncio.Task[None] | None = None
         self._latest: QueuedFrame | None = None
         self._ready = asyncio.Event()
@@ -122,6 +133,8 @@ class ColourOnlyEstimator:
             "failed": self.failed,
             "segment": self.segment,
             "joined": sorted(self.joined),
+            "depth_scale": self.depth_scale,
+            "up": {s: (g.up, g.frozen is not None) for s, g in self.ups.items()},
             "last_error": self.last_error,
         }
 
@@ -155,6 +168,7 @@ class ColourOnlyEstimator:
         """Estimate one frame; returns the completed frame (also given to the sink), or None while lost."""
         t0 = time.perf_counter()
         depth_raw, depth_header = await self.depth_fn(frame.jpeg, self.depth_width)
+        depth_raw, depth_header = self._scaled(depth_raw, depth_header)
         t1 = time.perf_counter()
         ESTIMATE_SECONDS.labels("depth").observe(t1 - t0)
         track, k = await asyncio.to_thread(self._track, frame, depth_raw, depth_header)
@@ -168,13 +182,17 @@ class ColourOnlyEstimator:
         if track.pose is None:
             return None
         segment = segment_world(self.session, track.segment)
-        pose, world, up, memory_session = track.pose, segment, UP_IN_FIRST_CAMERA, segment
+        gravity = self.ups.setdefault(segment, GravityUp())
+        if frame.header.gravity is not None:
+            gravity.add(track.pose, frame.header.gravity)
+        up = gravity.up or UP_IN_FIRST_CAMERA  # no accelerometer: assume the phone started level
+        pose, world, memory_session = track.pose, segment, segment
         joined = self.joined.get(segment)
         if joined is not None:
             pose = joined.T_world_session @ track.pose
             world, up, memory_session = joined.world, joined.up, f"{segment}.h"
         elif self.relocalise is not None and (self._relocating is None or self._relocating.done()):
-            self._relocating = asyncio.create_task(self._relocalise(segment, frame.jpeg, k, track.pose))
+            self._relocating = asyncio.create_task(self._relocalise(segment, frame.jpeg, k, track.pose, up))
         header = replace(
             frame.header,
             pose=[float(v) for v in pose.flatten()],
@@ -190,10 +208,52 @@ class ColourOnlyEstimator:
         self.sink(done, world, memory_session)
         return done
 
-    async def _relocalise(self, segment: str, jpeg: bytes, k: CameraIntrinsics, pose: Any) -> None:
+    def _scaled(self, raw: bytes, header: dict[str, float]) -> tuple[bytes, dict[str, float]]:
+        """The phone's calibration applied; while calibrating, the unscaled centre depth is collected first."""
+        if self.depth_scale == 1.0 and self._calibration is None:
+            return raw, header
+        import numpy as np
+
+        w, h = int(header["width"]), int(header["height"])
+        depth_m = np.frombuffer(raw, "<u2").reshape(h, w).astype(np.float32) * float(header["scale"])
+        depth_m[depth_m <= 0] = np.nan
+        if self._calibration is not None:
+            distance, medians, done = self._calibration
+            median = centre_median(depth_m)
+            if median is not None:
+                medians.append(median)
+            if len(medians) >= CALIBRATION_FRAMES and not done.done():
+                scale, why = scale_from(medians, distance)
+                if scale is not None:
+                    self.depth_scale = scale
+                    if self.on_calibrated is not None:
+                        self.on_calibrated(self.device, scale, distance)
+                self._calibration = None
+                done.set_result((scale, why))
+        if self.depth_scale == 1.0:
+            return raw, header
+        return encode_depth(np.nan_to_num(depth_m * self.depth_scale, nan=0.0))
+
+    async def calibrate(self, distance_m: float, timeout_s: float = 10.0) -> tuple[float | None, str]:
+        """Measure the scale from the next frames while the phone faces a wall `distance_m` away."""
+        if not 0.3 <= distance_m <= 8.0:
+            return None, "the distance must be between 0.3 and 8 metres"
+        done: asyncio.Future[tuple[float | None, str]] = asyncio.get_running_loop().create_future()
+        self._calibration = (distance_m, [], done)
+        try:
+            return await asyncio.wait_for(done, timeout_s)
+        except TimeoutError:
+            return None, "no camera frames arrived while measuring"
+        finally:
+            if self._calibration is not None and self._calibration[2] is done:
+                self._calibration = None
+
+    async def _relocalise(
+        self, segment: str, jpeg: bytes, k: CameraIntrinsics, pose: Any, up: tuple[float, float, float]
+    ) -> None:
         assert self.relocalise is not None
         try:
-            joined = await self.relocalise(self.device, segment, jpeg, k, pose, UP_IN_FIRST_CAMERA)
+            joined = await self.relocalise(self.device, segment, jpeg, k, pose, up)
         except Exception as e:  # the database or the worker hiccupped: the next frame tries again
             self.last_error = f"relocalise: {e!r}"
             return

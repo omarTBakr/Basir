@@ -162,3 +162,15 @@ def test_posed_frames_reach_guidance_with_the_phone_world(client: TestClient) ->
         ws.receive_text()
     state.guidance = None
     assert recorder.got == [("guide-a", 1, "tum-freiburg1")]
+
+
+def test_an_ar_restart_gets_its_own_memory_session() -> None:
+    from basir.api.ingest import OriginSessions
+    from basir.memory.store import session_root
+
+    origins = OriginSessions("phone_a_1")
+    assert origins.session("xr_abc_1") == "phone_a_1"  # the first origin keeps the plain session
+    assert origins.session("xr_abc_1") == "phone_a_1"
+    assert origins.session("xr_abc_2") == "phone_a_1.r1"  # AR restarted: a new origin, a new memory session
+    assert session_root("phone_a_1.r1") == "phone_a_1"  # still the same phone session for questions
+    assert OriginSessions("s").session(None) == "s"

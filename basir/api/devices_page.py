@@ -65,6 +65,7 @@ def _context(request: Request) -> dict[str, Any]:
         "requests": [r.public() for r in state.pairing.pending()],
         "step": current_step(state, bool(live["devices"])),
         "phone_url": phone_url(request),
+        "scales": scales.all() if (scales := getattr(request.app.state, "depth_scales", None)) else {},
     }
 
 

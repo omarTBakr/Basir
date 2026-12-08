@@ -34,10 +34,6 @@
     #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; color: var(--text); font: 16px system-ui, "Noto Sans Arabic", sans-serif; z-index: 10; }
     #overlay.camera { background: #000; }
     #guide-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 0; }
-    .guide-card { display: flex; gap: 12px; align-items: center; align-self: center; max-width: 94%; padding: 8px 18px; border-radius: 999px; background: rgba(0,0,0,.8); color: #fff; font-size: 20px; font-weight: 600; }
-    .guide-card.found { background: rgba(22,128,61,.95); }
-    .guide-card.found #guide-card-arrow { color: #fff; }
-    #guide-card-arrow { display: inline-block; font-size: 44px; line-height: 1; font-weight: 900; -webkit-text-stroke: 3px currentColor; color: #facc15; transition: transform .2s; }
     #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; }
     .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: rgba(18,20,23,.82); }
     .bar.top { padding-top: calc(10px + env(safe-area-inset-top)); font-size: 17px; }
@@ -98,17 +94,25 @@
     .stats div { background: var(--bg); border-radius: 8px; padding: 8px 10px; }
     .stats b { display: block; font-size: 20px; }
 
-    /* Interactive guidance (placeholder, wired by the upcoming guidance view): full screen, a big arrow, one
-       instruction, the distance, a mini-map and Re-plan / I'm lost / Stop. Hidden until phone/ask.js shows it. */
-    #guide-view { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center;
-                  padding: calc(20px + env(safe-area-inset-top)) 18px calc(18px + env(safe-area-inset-bottom)); background: rgba(10,12,14,.94); color: #fff; }
-    #guide-arrow { font-size: 160px; line-height: 1; margin-top: 4vh; color: #facc15; font-weight: 900; -webkit-text-stroke: 8px currentColor; transition: transform .2s; }
-    #guide-text { font-size: 28px; font-weight: 700; margin: 0; }
-    #guide-distance { font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; direction: ltr; }
-    #guide-minimap { width: min(70vw, 260px); height: min(70vw, 260px); border-radius: 16px; background: #1b1e22; border: 2px solid var(--border); }
-    #guide-view .actions { margin-top: auto; width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    #guide-view .actions button { margin: 0; }
-    #guide-view .actions .stop { grid-column: 1 / -1; background: var(--stop); border-color: var(--stop); color: #fff; }
+    /* Directions (docs/34): four soft arrows over the camera, only while Basir is guiding. Only the arrow to move
+       towards is lit; the others stay faint so the layout never jumps. Left/right are physical, also in Arabic. */
+    #guide-arrows { position: fixed; inset: 0; z-index: 25; pointer-events: none; direction: ltr; border-radius: 0; transition: box-shadow .3s; }
+    #guide-arrows .garrow { position: absolute; width: min(30vw, 150px); height: min(30vw, 150px); color: #fff; opacity: .12; transition: opacity .25s, color .25s; filter: drop-shadow(0 0 10px rgba(0,0,0,.55)); }
+    #guide-arrows .garrow svg { width: 100%; height: 100%; display: block; }
+    #guide-arrows .garrow.on { opacity: 1; color: #facc15; animation: garrow-glow 1.6s ease-in-out infinite; }
+    @keyframes garrow-glow { 50% { opacity: .7; } }
+    #arrow-forward { top: calc(64px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); }
+    #arrow-back { bottom: calc(96px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%) rotate(180deg); }
+    #arrow-left { left: 6px; top: 50%; transform: translateY(-50%) rotate(-90deg); }
+    #arrow-right { right: 6px; top: 50%; transform: translateY(-50%) rotate(90deg); }
+    #guide-arrows.found { box-shadow: inset 0 0 0 12px rgba(34,197,94,.9); }
+    #guide-arrows.found .garrow { opacity: 0; }
+    #guide-stop { position: absolute; right: 12px; top: calc(64px + env(safe-area-inset-top)); pointer-events: auto; margin: 0; min-height: 48px; min-width: 48px;
+                  padding: 0 16px; border-radius: 999px; background: rgba(0,0,0,.7); color: #fff; border: 2px solid rgba(255,255,255,.5); font-size: 16px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    #calibration { margin-top: 18px; }
+    #calibration .row { display: flex; gap: 10px; align-items: center; }
+    #cal-distance { width: 6em; min-height: 48px; font-size: 20px; padding: 0 10px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg); color: inherit; direction: ltr; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -169,7 +173,6 @@
     <div class="bad banner" id="overlay-warn" hidden></div>
     <canvas id="guide-canvas"></canvas>
     <div class="stage">
-      <div class="guide-card" id="guide-card" hidden><span id="guide-card-arrow" aria-hidden="true">↑</span><span id="guide-card-text" dir="auto"></span></div>
       <div class="sighting" id="overlay-sighting" hidden><img id="overlay-sighting-img" alt="Where it was seen"><div id="overlay-sighting-text" dir="auto"></div></div>
       <div class="caption" id="overlay-heard" dir="auto"></div>
       <div class="caption" id="overlay-answer" dir="auto" aria-live="polite"></div>
@@ -181,16 +184,14 @@
       <button class="stop" id="overlay-stop" data-i18n="stop">Stop</button>
     </div>
 
-    <section id="guide-view" hidden aria-live="assertive" aria-label="Guidance">
-      <div id="guide-arrow" aria-hidden="true">↑</div>
-      <p id="guide-text" dir="auto"></p>
-      <div id="guide-distance"></div>
-      <canvas id="guide-minimap" aria-hidden="true"></canvas>
-      <div class="actions">
-        <button id="guide-replan" data-i18n="replan">Re-plan</button>
-        <button id="guide-lost" data-i18n="lost">I'm lost</button>
-        <button class="stop" id="guide-stop" data-i18n="stop">Stop</button>
-      </div>
+    <section id="guide-arrows" hidden aria-label="Directions">
+      <svg width="0" height="0" aria-hidden="true"><defs><path id="chevron" d="M50 14 C54 14 57 16 60 20 L88 58 C93 65 88 74 80 74 C77 74 74 73 72 70 L50 41 L28 70 C26 73 23 74 20 74 C12 74 7 65 12 58 L40 20 C43 16 46 14 50 14 Z"/></defs></svg>
+      <div class="garrow" id="arrow-forward" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#chevron" fill="currentColor"/></svg></div>
+      <div class="garrow" id="arrow-left" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#chevron" fill="currentColor"/></svg></div>
+      <div class="garrow" id="arrow-right" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#chevron" fill="currentColor"/></svg></div>
+      <div class="garrow" id="arrow-back" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#chevron" fill="currentColor"/></svg></div>
+      <p class="sr-only" id="guide-sr" aria-live="assertive"></p>
+      <button id="guide-stop" data-i18n="stop-guide">Stop guiding</button>
     </section>
   </div>
 
@@ -206,6 +207,16 @@
     <button class="toggle" id="mute" aria-pressed="false">Spoken answers: on</button>
     <button class="toggle" id="free" aria-pressed="false">Hands-free: off</button>
     <button class="rec" id="record" hidden>● Record</button>
+    <section id="calibration" hidden>
+      <h3 data-i18n="calibrate">Calibrate distance</h3>
+      <p class="muted" data-i18n="calibrate-text">Stand this far from a flat wall, aim the camera at its middle and tap Measure.</p>
+      <div class="row">
+        <input id="cal-distance" type="number" inputmode="decimal" min="0.5" max="6" step="0.1" value="2" aria-labelledby="cal-unit">
+        <span id="cal-unit" data-i18n="metres">metres</span>
+        <button id="cal-measure" data-i18n="measure">Measure</button>
+      </div>
+      <p class="muted" id="cal-status" aria-live="polite"></p>
+    </section>
     <p class="muted" id="rec-text" hidden></p>
     <details>
       <summary data-i18n="technical">Technical status</summary>

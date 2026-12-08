@@ -75,6 +75,9 @@ class Settings(BaseModel):
     map_keyframe_m: float = Field(default=0.05, ge=0, description="Move this far to fuse a new keyframe")
     map_keyframe_deg: float = Field(default=5.0, ge=0, description="Or turn this many degrees")
     map_max_points: int = Field(default=2_000_000, ge=1, description="Voxels kept per live map")
+    map_min_obs: int = Field(
+        default=2, ge=1, le=10, description="Keyframes that must see a voxel before the live map shows it"
+    )
     map_idle_ttl_s: float = Field(default=600.0, gt=0, description="Free a live map after this long without frames")
     map_max_sessions: int = Field(default=8, ge=1, description="Most live maps kept at once")
     ingest_max_image_side: int = Field(default=4096, ge=1, description="Largest image width/height a phone may send")

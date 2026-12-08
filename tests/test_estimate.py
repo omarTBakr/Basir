@@ -355,3 +355,79 @@ def test_the_first_session_claims_home_and_others_wait_for_a_match() -> None:
     assert asyncio.run(reloc.offer("cam", "s2", jpeg_bytes, k, np.eye(4), (0, -1, 0), now=10.0)) is None
     assert busy.joins == []  # no stored views to match yet: stays its own world
     assert reloc.sessions["s2"].last_try == 10.0
+
+
+# --- gravity and calibration (docs/32) --------------------------------------------------------
+
+
+def _tilted(deg: float) -> np.ndarray:
+    """A camera pitched down by `deg` about its x axis (world = the first camera)."""
+    a = np.radians(deg)
+    t = np.eye(4)
+    t[:3, :3] = [[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]]
+    return t
+
+
+def test_world_up_comes_from_gravity_not_from_a_level_start() -> None:
+    from basir.estimate.gravity import GravityUp
+
+    # the phone started pitched 30 degrees down: true up, in that first camera's axes, is not -y
+    true_up = _tilted(30)[:3, :3].T @ np.array([0.0, -1.0, 0.0])
+    g = GravityUp(settle=5)
+    for deg in (0, 5, -5, 10, 0, 2):
+        pose = _tilted(deg)
+        g.add(pose, list(pose[:3, :3].T @ true_up))  # what the accelerometer reports in each camera
+    assert g.frozen is not None and np.degrees(np.arccos(np.dot(g.frozen, true_up))) < 0.5
+    before = g.frozen
+    g.add(np.eye(4), [1.0, 0.0, 0.0])  # once settled, later readings (drift, a jolt) cannot tilt it
+    assert g.frozen == before
+
+
+def test_a_jolt_far_from_gravity_is_ignored() -> None:
+    from basir.estimate.gravity import GravityUp
+
+    g = GravityUp(settle=50)
+    for _ in range(6):
+        g.add(np.eye(4), [0.0, -1.0, 0.0])
+    g.add(np.eye(4), [1.0, 0.0, 0.0])
+    assert g.up is not None and g.up[1] == pytest.approx(-1.0)
+
+
+def test_the_estimator_sends_the_gravity_up() -> None:
+    got: list[tuple[QueuedFrame, str]] = []
+    est = make_estimator([Track(np.eye(4), 0, True, False)], got)
+    done = asyncio.run(est.process(frame(0, texture(6, 160, 120), gravity=[0.0, -0.8, 0.6])))
+    assert done is not None and done.header.up == pytest.approx([0.0, -0.8, 0.6])
+
+
+def test_calibration_finds_the_scale_and_applies_it_to_later_depth() -> None:
+    from basir.estimate.calibration import scale_from
+
+    got: list[tuple[QueuedFrame, str]] = []
+    saved: list[tuple[str, float, float]] = []
+    est = make_estimator([Track(np.eye(4), 0, True, False)] * 8, got)
+    est.on_calibrated = lambda d, s, m: saved.append((d, s, m))
+    image = texture(7, 160, 120)
+
+    async def scenario() -> tuple[float | None, str]:
+        measuring = asyncio.create_task(est.calibrate(1.2))  # the wall is 1.2 m away; the estimate says 1.5 m
+        await asyncio.sleep(0)
+        for i in range(5):
+            await est.process(frame(i, image))
+        return await measuring
+
+    scale, why = asyncio.run(scenario())
+    assert why == "" and scale == pytest.approx(0.8) and saved == [("cam-a", pytest.approx(0.8), 1.2)]
+    done = asyncio.run(est.process(frame(9, image)))
+    assert done is not None and decode_depth(done.depth, done.header)[10, 10] == pytest.approx(1.2, abs=0.002)  # type: ignore[arg-type]
+    assert scale_from([1.5, 1.5], 4.0)[0] is None  # 2.7x: not a wall at that distance
+    assert scale_from([1.0, 1.3], 1.0)[1] == "the phone moved while measuring"
+
+
+def test_depth_scales_are_kept_per_phone(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from basir.estimate.calibration import DepthScales
+
+    scales = DepthScales(tmp_path / "depth_scales.json")
+    assert scales.get("realme") is None
+    scales.set("realme", 0.86, 2.0)
+    assert DepthScales(tmp_path / "depth_scales.json").get("realme") == pytest.approx(0.86)

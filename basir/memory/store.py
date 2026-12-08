@@ -38,11 +38,21 @@ def memory_dsn(settings: Settings, stack_env: Path = STACK_ENV) -> str:
     return f"postgresql://{user}:{password}@127.0.0.1:{port}/basir"
 
 
-_DERIVED = re.compile(r"(\.s\d+)?(\.h)?$")
+UP_UPDATE_DEG = 1.0
+
+
+def _angle_deg(a: Sequence[float], b: Sequence[float]) -> float:
+    u, v = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    cos = float(np.dot(u, v) / max(np.linalg.norm(u) * np.linalg.norm(v), 1e-12))
+    return float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
+
+
+_DERIVED = re.compile(r"(\.r\d+)?(\.s\d+)?(\.h)?$")
 
 
 def session_root(session: str) -> str:
-    """The phone session a memory session belongs to: `x.s2` (tracking segment) and `x.s2.h` (relocalised) -> `x`."""
+    """The phone session a memory session belongs to: `x.r1` (AR restart), `x.s2` (tracking segment) and `x.s2.h`
+    (relocalised) -> `x`."""
     return _DERIVED.sub("", session, count=1)
 
 
@@ -138,7 +148,7 @@ class MemoryStore:
         self.dsn = dsn
         self.keyframe_dir = Path(keyframe_dir)
         self._pool: Any = None
-        self._sessions_known: set[str] = set()
+        self._sessions_known: dict[str, tuple[float, ...]] = {}  # session -> the world up recorded for it
 
     async def open(self) -> None:
         """Create the `basir` database if needed, apply the schema, and open the pool."""
@@ -172,13 +182,21 @@ class MemoryStore:
             depth_rel = f"{frame.session}/{stamp}.png"
             (self.keyframe_dir / depth_rel).write_bytes(frame.depth_png)
         async with self._pool.connection() as conn:
-            if frame.pose is not None and frame.session not in self._sessions_known:
+            up = tuple(float(v) for v in (frame.up or WEBXR_UP))
+            known = self._sessions_known.get(frame.session)
+            if frame.pose is not None and known is None:
                 await conn.execute(
                     "INSERT INTO memory_sessions (session, device, world, world_up) VALUES (%s, %s, %s, %s)"
                     " ON CONFLICT (session) DO NOTHING",
-                    (frame.session, frame.device, frame.world or frame.session, list(frame.up or WEBXR_UP)),
+                    (frame.session, frame.device, frame.world or frame.session, list(up)),
                 )
-                self._sessions_known.add(frame.session)
+                self._sessions_known[frame.session] = up
+            elif frame.pose is not None and known is not None and _angle_deg(known, up) > UP_UPDATE_DEG:
+                # a colour-only phone's up settles as gravity readings come in (docs/32): keep the latest
+                await conn.execute(
+                    "UPDATE memory_sessions SET world_up = %s WHERE session = %s", (list(up), frame.session)
+                )
+                self._sessions_known[frame.session] = up
             await conn.execute(
                 "INSERT INTO keyframes (id, device, session, t_wall, t_sensor, jpeg_path, depth_path, pose,"
                 " intrinsics, width, height, embedding) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -230,7 +248,7 @@ class MemoryStore:
             cur = await conn.execute("DELETE FROM keyframes WHERE session = %s", (session,))
             removed = cur.rowcount
             await conn.execute("DELETE FROM memory_sessions WHERE session = %s", (session,))
-        self._sessions_known.discard(session)
+        self._sessions_known.pop(session, None)
         folder = self.keyframe_dir / session
         if folder.is_dir() and folder.resolve().parent == self.keyframe_dir.resolve():
             for path in folder.iterdir():
@@ -479,7 +497,7 @@ class MemoryStore:
                 " world_up = EXCLUDED.world_up, t_world_session = EXCLUDED.t_world_session",
                 (session, device, world, list(up), transform),
             )
-        self._sessions_known.add(session)
+        self._sessions_known[session] = tuple(float(v) for v in up)
 
     async def world_up(self, world: str) -> tuple[float, float, float] | None:
         """The up axis of a world (from its first session), or None when no session is in it yet."""
