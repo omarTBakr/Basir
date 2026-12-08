@@ -12,7 +12,16 @@ package basir.estimate {
     +intrinsics: CameraIntrinsics
     +segment: int
     +last_inliers: int
+    +closures / rejoins / merges: int
     +track(rgb, depth_m): Track
+    -_align(keyframe, features): pose
+    -_close_loop(): older keyframe nearby
+    -_rejoin(): while lost
+    -_try_merge(): new segment → earlier one
+  }
+  class _Keyframe << (D,#dddddd) dataclass >> {
+    points, descriptors
+    pose, index
   }
   class Track << (D,#dddddd) dataclass >> {
     pose | None
@@ -67,6 +76,7 @@ ColourOnlyEstimator --> FeatureTracker
 ColourOnlyEstimator ..> pm : estimate_depth (GPU worker, ESTIMATE)
 ColourOnlyEstimator ..> Relocaliser : background task
 FeatureTracker --> Track
+FeatureTracker *-- "map" _Keyframe
 pm --> MetricDepth
 pm ..> enc
 Relocaliser --> SessionAligner

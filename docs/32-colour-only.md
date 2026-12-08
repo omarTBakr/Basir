@@ -114,10 +114,48 @@ evaluation on the sensor's depth and motion-capture pose ([27](27-spatial-memory
   - Frame-to-keyframe PnP drifts to 0.89 m by the end.
   - After a loss, a new segment is not tied back to the first one.
   - Relocalisation itself works: desk joined by itself, 30 cm / 8° off.
-- **Next, to close the gap:**
-  1. Match each new keyframe against the session's earlier keyframes too, not only the last one (loop closure via
-     the same `locate_in_view`), and pull drifted poses back.
-  2. Let later segments of a session relocalise into the first one, as desk does into room.
+
+### Loop closure, re-joining and merging segments (tried next, kept on)
+
+`FeatureTracker` keeps the segment's keyframes (up to 400) and uses them three ways:
+- **Loop closure:** each new keyframe is matched against up to 8 older keyframes within 3 m, skipping the 5 newest.
+  At ≥ 45 inliers, with a jump of at most 1.5 m, the pose snaps to the older one.
+- **Re-joining:** while lost, each frame is tried against the stored keyframes near the last pose.
+- **Merging:** after a new segment starts, its keyframes are matched against the earlier segment's (nearest where
+  tracking was lost). Once two agree within 20 cm and 5°, the new segment moves into the earlier one's frame.
+
+Tracker alone (`DAv2 Base`, 65° guess, whole sequences at stride 4; anchored = first frame on the true pose, as the
+evaluation does):
+
+| | fr1/desk anchored ATE | fr1/room anchored ATE | fr1/room frames in one segment |
+|---|---|---|---|
+| Last keyframe only (before) | 0.42 m | 0.71 m | 62 % |
+| + loop closure, re-joining, merging | **0.40 m** | **0.65 m** | **83 %** (1 merge) |
+| (diagnostic) the same with depth × 0.86 | 0.16 m | 0.58 m | 86 % |
+
+End-to-end (MLflow `colour-only-20261208-130410`, `reports/colour_only/eval_spatial_loop/`):
+
+| | before | with loop closure |
+|---|---|---|
+| Position error, median | 38 cm | 49 cm |
+| Directions within 30° | 81 % | 77 % |
+| fr1/room tracked / ATE | 62 % / 0.89 m | 86 % / 0.79 m |
+| fr1/desk join error | 30 cm, 8° | 40 cm, 10.5° |
+
+- **End-to-end got worse even though the tracker got better.**
+  - Room keeps more frames now, including drifted ones, and desk relocalises against those keyframes: its join error
+    grows, and the desk objects (book, telephone, game controller) move with it.
+  - It stays on because, on a phone, losing tracking now continues the same map instead of forgetting it.
+  - `FeatureTracker(loop_closure=False)` turns it off.
+- **The main remaining error is depth scale.** Depth Anything V2's metric depth is about 15 % too far on TUM's Kinect
+  views: the fitted trajectory scale is 0.83 on desk and 0.88 on room.
+  - With depth × 0.86, desk's fitted ATE drops from 0.19 to 0.05 m.
+  - A factor fitted on TUM must not be shipped for the realme, so the default stays 1.0.
+- **Next:**
+  1. A one-time scale calibration on the user's phone, e.g. against a sheet of A4 paper (21 × 29.7 cm) or one
+     measured distance.
+  2. Then spread each loop correction back over the keyframes since the last fix (a small pose graph), instead of a
+     snap.
 
 ## Not done yet
 

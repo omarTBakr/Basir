@@ -108,6 +108,64 @@ def test_the_feature_tracker_follows_a_sideways_move_with_small_depth() -> None:
     assert blank.pose is None and blank.lost and blank.segment == 0
 
 
+def wide_wall(w: int = 320, h: int = 240, span: int = 1000) -> tuple[CameraIntrinsics, object, np.ndarray]:
+    """A long textured wall 0.5 m away; view(dx) is the camera moved dx px (dx * 0.002 m) to the right."""
+    k = CameraIntrinsics(fx=250.0, fy=250.0, cx=w / 2, cy=h / 2, width=w, height=h)
+    rng = np.random.default_rng(11)
+    base = cv2.resize(
+        rng.integers(0, 255, (h // 4 + 10, (w + span) // 4, 3), np.uint8),
+        (w + span, h + 40),
+        interpolation=cv2.INTER_NEAREST,
+    )
+
+    def view(dx: float) -> np.ndarray:
+        m = np.float32([[1, 0, -dx], [0, 1, -20]])
+        return cv2.warpAffine(base, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+
+    return k, view, np.full((h // 4, w // 4), 0.5, np.float32)
+
+
+def test_walking_back_after_losing_track_rejoins_the_same_segment() -> None:
+    k, view, depth = wide_wall()
+    tracker = FeatureTracker(k)
+    for dx in range(0, 501, 20):
+        assert tracker.track(view(dx), depth).pose is not None
+    assert tracker.track(np.zeros((k.height, k.width, 3), np.uint8), depth).lost
+    back = tracker.track(view(0), depth)  # no overlap with the current keyframe: only the stored map knows it
+    assert back.pose is not None and back.segment == 0 and not back.lost and tracker.rejoins == 1
+    assert back.pose[0, 3] == pytest.approx(0.0, abs=0.03)
+
+
+def test_a_new_segment_merges_back_once_two_keyframes_agree() -> None:
+    k, view, depth = wide_wall()
+    tracker = FeatureTracker(k)
+    for dx in range(0, 301, 20):
+        tracker.track(view(dx), depth)
+    blank = np.zeros((k.height, k.width, 3), np.uint8)
+    for _ in range(3):
+        tracker.track(blank, depth)
+    restart = tracker.track(view(700), depth)  # far from anything seen: a new origin
+    assert restart.segment == 1 and restart.pose is not None and np.allclose(restart.pose, np.eye(4))
+    last = restart
+    for dx in range(680, 199, -20):  # walk back over the first segment's wall
+        last = tracker.track(view(dx), depth)
+    assert tracker.merges == 1 and last.segment == 0 and last.pose is not None
+    assert last.pose[0, 3] == pytest.approx(200 * 0.002, abs=0.03)
+
+
+def test_without_loop_closure_a_loss_starts_a_segment_for_good() -> None:
+    k, view, depth = wide_wall()
+    tracker = FeatureTracker(k, loop_closure=False)
+    for dx in range(0, 301, 20):
+        tracker.track(view(dx), depth)
+    for _ in range(3):
+        tracker.track(np.zeros((k.height, k.width, 3), np.uint8), depth)
+    last = tracker.track(view(700), depth)
+    for dx in range(680, 199, -20):
+        last = tracker.track(view(dx), depth)
+    assert last.segment == 1 and tracker.merges == 0
+
+
 # --- estimator -------------------------------------------------------------------------
 
 
