@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
   <meta charset="utf-8">
   <link rel="icon" href="data:,">
@@ -7,110 +7,210 @@
   <meta name="theme-color" content="#121417">
   <title>Basir phone</title>
   <style>
-    :root { --bg: #121417; --surface: #1b1e22; --text: #e6e7e8; --muted: #9aa0a6; --border: #2e3237; --accent: #60a5fa; --ok: #4ade80; --bad: #fb923c; }
+    /* Low-vision first: 18 px body, targets of 48 px or more, one primary action per screen.
+       Colours pass WCAG AA on --surface (text 13.5:1, muted 6.3:1, accent 6.6:1). */
+    :root { --bg: #121417; --surface: #1b1e22; --text: #e6e7e8; --muted: #9aa0a6; --border: #3a3f45; --accent: #60a5fa; --ok: #4ade80; --bad: #fb923c; --stop: #dc2626; }
     * { box-sizing: border-box; }
-    html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-    main { max-width: 480px; margin: 0 auto; padding: 24px 18px 40px; }
-    h1 { font-size: 22px; margin: 0 0 4px; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); font: 18px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans Arabic", sans-serif; }
+    main { max-width: 480px; margin: 0 auto; padding: 16px 18px 40px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    h1 { font-size: 26px; margin: 0; }
     .muted { color: var(--muted); }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-top: 16px; }
-    .step { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); font-weight: 700; }
-    .code { font: 700 52px ui-monospace, monospace; letter-spacing: .2em; text-align: center; margin: 12px 0; color: var(--accent); }
-    button { width: 100%; padding: 14px; margin-top: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: 600 16px system-ui; }
-    button.primary { background: var(--accent); border-color: var(--accent); color: #0b1220; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-top: 16px; }
+    .step { font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); font-weight: 700; }
+    :lang(ar) .step { text-transform: none; letter-spacing: 0; font-size: 16px; }
+    .code { font: 700 56px ui-monospace, monospace; letter-spacing: .2em; text-align: center; margin: 12px 0; color: var(--accent); direction: ltr; }
+    button { width: 100%; min-height: 56px; padding: 12px 14px; margin-top: 12px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--text); font: 600 18px system-ui, "Noto Sans Arabic", sans-serif; }
+    button.primary { min-height: 64px; background: var(--accent); border-color: var(--accent); color: #0b1220; font-size: 20px; }
+    button.link { min-height: 48px; border: 0; background: none; color: var(--accent); text-decoration: underline; font-weight: 600; }
     button:disabled { opacity: .45; }
-    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; font-variant-numeric: tabular-nums; }
-    .stats div { background: var(--bg); border-radius: 8px; padding: 8px 10px; }
-    .stats b { display: block; font-size: 20px; }
+    button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+    button.icon { width: auto; min-width: 56px; margin: 0; padding: 8px 14px; font-size: 16px; }
     .bad { color: var(--bad); }
     .ok { color: var(--ok); }
-    /* The stream view: the camera fills the screen (AR draws it behind this overlay), Basir's
-       mic bubble centred at the bottom so the view stays clear, captions above it, controls under it. */
-    #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; color: var(--text); font: 14px system-ui; z-index: 10; }
+
+    /* The stream view: the camera fills the screen (AR draws it behind this overlay). Top: one plain status line.
+       Stage: guide card, sighting, captions, state, voice bubble. Bottom: Settings and Stop only. */
+    #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; color: var(--text); font: 16px system-ui, "Noto Sans Arabic", sans-serif; z-index: 10; }
     #overlay.camera { background: #000; }
-    /* Phase 4 guidance: a ring on the object (or an arrow at the edge), its mask, and a directions card. */
     #guide-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 0; }
-    .guide-card { display: flex; gap: 10px; align-items: center; align-self: center; padding: 6px 14px; border-radius: 999px; background: rgba(0,0,0,.65); color: #fff; font-size: 17px; }
-    .guide-card.found { background: rgba(22,128,61,.9); }
-    #guide-arrow { display: inline-block; font-size: 24px; transition: transform .2s; }
+    .guide-card { display: flex; gap: 12px; align-items: center; align-self: center; max-width: 94%; padding: 8px 18px; border-radius: 999px; background: rgba(0,0,0,.8); color: #fff; font-size: 20px; font-weight: 600; }
+    .guide-card.found { background: rgba(22,128,61,.95); }
+    .guide-card.found #guide-card-arrow { color: #fff; }
+    #guide-card-arrow { display: inline-block; font-size: 44px; line-height: 1; font-weight: 900; -webkit-text-stroke: 3px currentColor; color: #facc15; transition: transform .2s; }
     #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; }
-    .bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: rgba(18,20,23,.6); }
-    .bar.top { padding-top: calc(10px + env(safe-area-inset-top)); font-variant-numeric: tabular-nums; }
+    .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: rgba(18,20,23,.82); }
+    .bar.top { padding-top: calc(10px + env(safe-area-inset-top)); font-size: 17px; }
     .bar.top #overlay-text { flex: 1; }
-    .bar.bottom { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
-    .bar.bottom button { flex: 1; margin: 0; padding: 10px 6px; font-size: 14px; background: rgba(27,30,34,.85); }
-    .rec-dot { color: #fff; background: #dc2626; border-radius: 6px; padding: 1px 8px; font-weight: 700; }
-    .banner { margin: 8px 14px 0; padding: 6px 10px; border-radius: 8px; background: rgba(18,20,23,.75); }
-    .stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 10px; padding: 0 18px 16px; text-align: center; pointer-events: none; }
+    .bar.bottom { padding-bottom: calc(10px + env(safe-area-inset-bottom)); justify-content: space-between; }
+    .bar.bottom button { width: auto; flex: 0 1 40%; margin: 0; min-height: 56px; background: rgba(27,30,34,.92); }
+    .bar.bottom button.stop { background: var(--stop); border-color: var(--stop); color: #fff; }
+    .rec-dot { color: #fff; background: var(--stop); border-radius: 6px; padding: 2px 10px; font-weight: 700; }
+    .banner { margin: 8px 14px 0; padding: 8px 12px; border-radius: 10px; background: rgba(18,20,23,.88); font-size: 17px; }
+    .stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 10px; padding: 0 16px 16px; text-align: center; pointer-events: none; }
     /* The voice orb (phone/orb.js draws the liquid); the halo grows with the sound. */
-    #bubble { pointer-events: auto; position: relative; width: 104px; height: 104px; margin: 0; padding: 0; border: 0; border-radius: 50%;
+    #bubble { pointer-events: auto; position: relative; width: 120px; height: 120px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 50%;
               background: transparent; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
               transform: scale(calc(1 + var(--energy, 0) * 0.08)); transition: transform .06s linear;
               box-shadow: 0 0 calc(18px + var(--energy, 0) * 40px) calc(var(--energy, 0) * 10px) var(--halo, rgba(56,152,255,.55)), 0 6px 22px rgba(0,0,0,.35); }
     #bubble canvas { width: 100%; height: 100%; display: block; border-radius: 50%; }
     #bubble.muted { --halo: rgba(156,163,175,.4); }
     #bubble.offline, #bubble.error { --halo: rgba(249,115,22,.55); }
-    #orb-icon { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 34px; pointer-events: none; }
+    #orb-icon { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 38px; pointer-events: none; }
     #orb-icon:empty { display: none; }
-    .caption { max-width: 92%; padding: 6px 12px; border-radius: 10px; background: rgba(0,0,0,.6); }
+    .caption { max-width: 94%; padding: 8px 14px; border-radius: 12px; background: rgba(0,0,0,.78); color: #fff; }
     .caption:empty { display: none; }
-    #overlay-heard { color: #d1d5db; font-size: 15px; }
-    #overlay-answer { font-size: 18px; max-height: 30vh; overflow-y: auto; pointer-events: auto; }
+    #overlay-heard { color: #e5e7eb; font-size: 17px; }
+    #overlay-answer { font-size: 20px; max-height: 30vh; overflow-y: auto; pointer-events: auto; }
     /* Where the object was seen: the keyframe with its mask and box; tap to enlarge. */
-    .sighting { pointer-events: auto; max-width: 92%; padding: 6px; border-radius: 12px; background: rgba(0,0,0,.65); text-align: center; }
-    .sighting img { display: block; width: 100%; max-height: 26vh; object-fit: contain; border-radius: 8px; background: #000; }
+    .sighting { pointer-events: auto; max-width: 94%; padding: 6px; border-radius: 12px; background: rgba(0,0,0,.78); text-align: center; }
+    .sighting img { display: block; width: 100%; max-height: 24vh; object-fit: contain; border-radius: 8px; background: #000; }
     .sighting.big { position: fixed; inset: 8vh 3vw auto; max-width: none; z-index: 20; }
     .sighting.big img { max-height: 70vh; }
-    .sighting div { margin-top: 4px; font-size: 14px; color: #d1d5db; }
-    #overlay .ask-state { margin: 0; padding: 3px 12px; border-radius: 999px; font-size: 15px; color: #fff; background: rgba(0,0,0,.6); }
-    button.talk { background: #1e3a5f; border-color: var(--accent); touch-action: none; user-select: none; -webkit-user-select: none; }
-    button.talk.on { background: #dc2626; border-color: #dc2626; color: #fff; }
-    #ask-answer, #overlay-answer { font-size: 17px; }
-    .row { display: flex; gap: 8px; }
-    .row button { flex: 1; }
-    .seg { display: flex; margin-top: 8px; }
-    .seg button { flex: 1; margin-top: 0; border-radius: 0; }
-    .seg button:first-child { border-radius: 10px 0 0 10px; }
-    .seg button:last-child { border-radius: 0 10px 10px 0; }
-    .seg button.on, button.small.on { background: #1e3a5f; border-color: var(--accent); }
-    button.small { padding: 9px; font-size: 14px; }
-    button.rec.on { background: #dc2626; border-color: #dc2626; color: #fff; }
+    .sighting div { margin-top: 4px; font-size: 16px; color: #e5e7eb; }
+    #overlay .ask-state { margin: 0; padding: 6px 16px; border-radius: 999px; font-size: 19px; font-weight: 700; color: #fff; background: rgba(0,0,0,.78); }
+    button.talk { min-height: 72px; font-size: 20px; background: #1e3a5f; border-color: var(--accent); touch-action: none; user-select: none; -webkit-user-select: none; }
+    button.talk.on { background: var(--stop); border-color: var(--stop); color: #fff; }
     button.talk.free { background: #14532d; border-color: var(--ok); }
-    .ask-state { margin-top: 8px; font-weight: 600; color: var(--accent); }
+    #ask-answer { font-size: 20px; }
+    .ask-state { margin-top: 8px; font-weight: 700; font-size: 19px; color: var(--accent); }
     .ask-state.listening, .ask-state.hearing { color: var(--ok); }
     .ask-state.offline, .ask-state.error { color: var(--bad); }
+
+    /* Settings: language, spoken answers, hands-free, record, technical status. It lives in the page and moves
+       into #overlay while streaming (WebXR's DOM overlay only shows that subtree). */
+    #settings { position: fixed; inset: auto 0 0 0; max-height: 88vh; overflow-y: auto; z-index: 40; background: var(--surface); color: var(--text);
+                border-top: 2px solid var(--border); border-radius: 18px 18px 0 0; padding: 16px 18px calc(18px + env(safe-area-inset-bottom)); font-size: 18px;
+                box-shadow: 0 -10px 40px rgba(0,0,0,.6); }
+    #settings h2 { font-size: 22px; margin: 0; flex: 1; }
+    #settings .head { display: flex; align-items: center; gap: 12px; }
+    #settings h3 { font-size: 15px; color: var(--muted); margin: 18px 0 0; font-weight: 600; }
+    .seg { display: flex; margin-top: 8px; }
+    .seg button { flex: 1; margin-top: 0; border-radius: 0; min-height: 52px; }
+    .seg button:first-child { border-start-start-radius: 12px; border-end-start-radius: 12px; }
+    .seg button:last-child { border-start-end-radius: 12px; border-end-end-radius: 12px; }
+    .seg button.on, button.toggle.on, button.rec.on { background: #1e3a5f; border-color: var(--accent); }
+    button.toggle { display: flex; justify-content: space-between; align-items: center; text-align: start; }
+    button.rec.on { background: var(--stop); border-color: var(--stop); color: #fff; }
+    details { margin-top: 18px; }
+    summary { min-height: 48px; display: flex; align-items: center; font-weight: 600; color: var(--muted); cursor: pointer; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; font-variant-numeric: tabular-nums; font-size: 15px; }
+    .stats div { background: var(--bg); border-radius: 8px; padding: 8px 10px; }
+    .stats b { display: block; font-size: 20px; }
+
+    /* Interactive guidance (placeholder, wired by the upcoming guidance view): full screen, a big arrow, one
+       instruction, the distance, a mini-map and Re-plan / I'm lost / Stop. Hidden until phone/ask.js shows it. */
+    #guide-view { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center;
+                  padding: calc(20px + env(safe-area-inset-top)) 18px calc(18px + env(safe-area-inset-bottom)); background: rgba(10,12,14,.94); color: #fff; }
+    #guide-arrow { font-size: 160px; line-height: 1; margin-top: 4vh; color: #facc15; font-weight: 900; -webkit-text-stroke: 8px currentColor; transition: transform .2s; }
+    #guide-text { font-size: 28px; font-weight: 700; margin: 0; }
+    #guide-distance { font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; direction: ltr; }
+    #guide-minimap { width: min(70vw, 260px); height: min(70vw, 260px); border-radius: 16px; background: #1b1e22; border: 2px solid var(--border); }
+    #guide-view .actions { margin-top: auto; width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    #guide-view .actions button { margin: 0; }
+    #guide-view .actions .stop { grid-column: 1 / -1; background: var(--stop); border-color: var(--stop); color: #fff; }
     [hidden] { display: none !important; }
   </style>
 </head>
 <body>
   <main>
-    <h1>Basir</h1>
-    <div class="muted" id="who"></div>
+    <header>
+      <h1 data-i18n="title">Basir</h1>
+      <button class="icon" id="open-settings" aria-haspopup="dialog" aria-controls="settings" data-i18n="settings">Settings</button>
+    </header>
 
     <section class="card" id="s-connecting">
-      <div class="step">Connecting</div>
-      <p>Talking to the laptop…</p>
+      <div class="step" data-i18n="connecting">Connecting</div>
+      <p data-i18n="connecting-text">Talking to the laptop…</p>
     </section>
 
     <section class="card" id="s-pairing" hidden>
-      <div class="step">Step 1 of 2 · approve this phone</div>
-      <p>On the laptop, open <b>Devices</b> and press <b>Approve</b> next to this code:</p>
-      <div class="code" id="code">····</div>
-      <p class="muted">This screen moves on by itself once you approve.</p>
+      <div class="step" data-i18n="pairing">Approve this phone</div>
+      <p data-i18n="pairing-text">On the laptop, open Devices and press Approve next to this code:</p>
+      <div class="code" id="code" aria-live="polite">····</div>
+      <p class="muted" data-i18n="pairing-wait">This screen moves on by itself once you approve.</p>
     </section>
 
     <section class="card" id="s-ready" hidden>
-      <div class="step">Step 2 of 2 · start streaming</div>
-      <p id="ready-text">This phone is paired.</p>
-      <button class="primary" id="start-ar" hidden>Start AR stream (colour + depth + position)</button>
-      <button id="start-camera">Start camera stream (colour only)</button>
-      <p class="muted" id="ar-note"></p>
+      <div class="step" data-i18n="ready">Ready</div>
+      <p id="ready-text" data-i18n="ready-text">Point the phone around the room. Basir maps it and answers your questions.</p>
+      <button class="primary" id="start-ar" hidden data-i18n="start">Start</button>
+      <button class="primary" id="start-camera" data-i18n="start">Start</button>
     </section>
 
     <section class="card" id="s-streaming" hidden>
-      <div class="step ok">Streaming</div>
-      <p id="mode-text"></p>
-      <div class="stats">
+      <div class="step ok" id="stream-step" data-i18n="paused">Paused</div>
+      <p id="mode-text" dir="auto"></p>
+      <p class="bad" id="warn" hidden></p>
+      <button class="primary" id="resume" hidden data-i18n="resume">Resume</button>
+      <button id="stop" data-i18n="stop">Stop</button>
+    </section>
+
+    <section class="card" id="s-ask" hidden>
+      <div class="step" data-i18n="ask">Ask Basir</div>
+      <p class="muted" data-i18n="ask-hint">Hold the button and ask: “Where is my water bottle?”</p>
+      <div class="ask-state" id="ask-state" aria-live="polite">Ready</div>
+      <button class="talk" id="talk">Hold to ask</button>
+      <p id="ask-heard" class="muted" dir="auto"></p>
+      <p id="ask-answer" dir="auto" aria-live="polite"></p>
+      <div class="sighting" id="ask-sighting" hidden><img id="ask-sighting-img" alt="Where it was seen"><div id="ask-sighting-text" dir="auto"></div></div>
+    </section>
+
+    <section class="card" id="s-error" hidden>
+      <div class="step bad" data-i18n="problem">Problem</div>
+      <p id="error-text"></p>
+      <button class="primary" id="retry" data-i18n="retry">Try again</button>
+    </section>
+  </main>
+
+  <div id="overlay" hidden>
+    <video id="video" playsinline muted hidden></video>
+    <div class="bar top"><span id="overlay-text" aria-live="polite">Streaming…</span><span class="rec-dot" id="rec-dot" hidden>● REC</span></div>
+    <div class="bad banner" id="overlay-warn" hidden></div>
+    <canvas id="guide-canvas"></canvas>
+    <div class="stage">
+      <div class="guide-card" id="guide-card" hidden><span id="guide-card-arrow" aria-hidden="true">↑</span><span id="guide-card-text" dir="auto"></span></div>
+      <div class="sighting" id="overlay-sighting" hidden><img id="overlay-sighting-img" alt="Where it was seen"><div id="overlay-sighting-text" dir="auto"></div></div>
+      <div class="caption" id="overlay-heard" dir="auto"></div>
+      <div class="caption" id="overlay-answer" dir="auto" aria-live="polite"></div>
+      <div class="ask-state" id="overlay-state" aria-live="polite"></div>
+      <button id="bubble" class="idle" aria-label="Basir: always listening. Tap to stop an answer, or to mute the microphone."><canvas id="orb"></canvas><span id="orb-icon"></span></button>
+    </div>
+    <div class="bar bottom">
+      <button id="overlay-settings" aria-haspopup="dialog" aria-controls="settings" data-i18n="settings">Settings</button>
+      <button class="stop" id="overlay-stop" data-i18n="stop">Stop</button>
+    </div>
+
+    <section id="guide-view" hidden aria-live="assertive" aria-label="Guidance">
+      <div id="guide-arrow" aria-hidden="true">↑</div>
+      <p id="guide-text" dir="auto"></p>
+      <div id="guide-distance"></div>
+      <canvas id="guide-minimap" aria-hidden="true"></canvas>
+      <div class="actions">
+        <button id="guide-replan" data-i18n="replan">Re-plan</button>
+        <button id="guide-lost" data-i18n="lost">I'm lost</button>
+        <button class="stop" id="guide-stop" data-i18n="stop">Stop</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+    <div class="head">
+      <h2 id="settings-title" data-i18n="settings">Settings</h2>
+      <button class="icon" id="close-settings" data-i18n="close">Close</button>
+    </div>
+    <h3 data-i18n="language">Language</h3>
+    <div class="seg" id="ask-lang" role="group" aria-label="Language">
+      <button data-lang="auto" data-i18n="auto">Auto</button><button data-lang="en" lang="en">English</button><button data-lang="ar" lang="ar">العربية</button>
+    </div>
+    <button class="toggle" id="mute" aria-pressed="false">Spoken answers: on</button>
+    <button class="toggle" id="free" aria-pressed="false">Hands-free: off</button>
+    <button class="rec" id="record" hidden>● Record</button>
+    <p class="muted" id="rec-text" hidden></p>
+    <details>
+      <summary data-i18n="technical">Technical status</summary>
+      <div class="muted" id="who" dir="ltr"></div>
+      <div class="stats" dir="ltr">
         <div><span class="muted">Sent</span><b id="fps">0</b>frames/s</div>
         <div><span class="muted">Laptop latency</span><b id="latency">–</b>ms</div>
         <div><span class="muted">Frames sent</span><b id="sent">0</b></div>
@@ -118,56 +218,9 @@
         <div><span class="muted">Target</span><b id="fps-target">–</b>frames/s</div>
         <div><span class="muted">Battery</span><b id="battery">–</b></div>
       </div>
-      <p class="bad" id="warn" hidden></p>
-      <button class="primary" id="resume" hidden>Resume AR stream</button>
-      <button class="rec" id="record" hidden>● Record</button>
-      <p class="muted" id="rec-text" hidden></p>
-      <button id="stop">Stop</button>
+      <p class="muted" id="ar-note"></p>
       <p class="muted">Watch it on the laptop: <b>Live</b> shows colour and depth, <b>3D map</b> grows as you walk.</p>
-    </section>
-
-    <section class="card" id="s-ask" hidden>
-      <div class="step">Ask Basir</div>
-      <p class="muted">Ask in Arabic or English: “Where is my water bottle?” · «وين زجاجة المية؟»</p>
-      <div class="ask-state" id="ask-state">Ready</div>
-      <button class="talk" id="talk">Hold to ask</button>
-      <div class="row">
-        <button class="small" id="free" aria-pressed="false">Hands-free: off</button>
-        <button class="small" id="mute" aria-pressed="false">Voice: on</button>
-      </div>
-      <div class="seg" id="ask-lang" role="group" aria-label="Language">
-        <button class="small" data-lang="auto">Auto</button><button class="small" data-lang="en">English</button><button class="small" data-lang="ar">العربية</button>
-      </div>
-      <p id="ask-heard" class="muted" dir="auto"></p>
-      <p id="ask-answer" dir="auto"></p>
-      <div class="sighting" id="ask-sighting" hidden><img id="ask-sighting-img" alt="Where it was seen"><div id="ask-sighting-text" dir="auto"></div></div>
-    </section>
-
-    <section class="card" id="s-error" hidden>
-      <div class="step bad">Problem</div>
-      <p id="error-text"></p>
-      <button id="retry">Try again</button>
-    </section>
-  </main>
-  <div id="overlay" hidden>
-    <video id="video" playsinline muted hidden></video>
-    <div class="bar top"><span id="overlay-text">Streaming…</span><span class="rec-dot" id="rec-dot" hidden>● REC</span></div>
-    <div class="bad banner" id="overlay-warn" hidden></div>
-    <canvas id="guide-canvas"></canvas>
-    <div class="stage">
-      <div class="guide-card" id="guide-card" hidden><span id="guide-arrow">↑</span><span id="guide-text" dir="auto"></span></div>
-      <div class="sighting" id="overlay-sighting" hidden><img id="overlay-sighting-img" alt="Where it was seen"><div id="overlay-sighting-text" dir="auto"></div></div>
-      <div class="caption" id="overlay-heard" dir="auto"></div>
-      <div class="caption" id="overlay-answer" dir="auto"></div>
-      <div class="ask-state" id="overlay-state"></div>
-      <button id="bubble" class="idle" aria-label="Basir: always listening. Tap to stop an answer, or to mute the microphone."><canvas id="orb"></canvas><span id="orb-icon"></span></button>
-    </div>
-    <div class="bar bottom">
-      <button id="overlay-lang" aria-label="Answer language">Auto</button>
-      <button id="overlay-mute" aria-label="Spoken answers">🔊 Voice</button>
-      <button class="rec" id="overlay-record" hidden>● Record</button>
-      <button id="overlay-stop">Stop</button>
-    </div>
+    </details>
   </div>
   <script src="/phone/phone.js"></script>
   <script type="module" src="/phone/ask.js"></script>
