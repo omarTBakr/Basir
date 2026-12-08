@@ -25,13 +25,14 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from basir import __version__
-from basir.api import ask, devices_page, ingest, mapping, metrics, ui, viewer
+from basir.api import ask, devices_page, guide, ingest, mapping, metrics, objects, ui, viewer
 from basir.api import memory as memory_api
 from basir.api.airflow_view import AirflowView
 from basir.api.batcher import Batcher
 from basir.api.devices import DeviceRegistry
 from basir.api.estimate import ColourOnlyEstimator
 from basir.api.framebus import InProcessFrameBus
+from basir.api.guide import LiveMapRoutes
 from basir.api.ingest import IngestState
 from basir.api.mapping import MapManager
 from basir.api.memory import SightingLinks, render_sighting
@@ -44,6 +45,7 @@ from basir.api.worker import InferenceBackend, ProcessBackend
 from basir.ask.tools import NoMemoryYet, Sighting
 from basir.guidance.ask import AskGuide
 from basir.guidance.manager import GuidanceManager, GuidanceOptions
+from basir.memory.catalogue import Catalogue, load_nouns
 from basir.memory.locator import MemoryLocator
 from basir.memory.service import WorkerPerception, open_memory, perception_options
 from basir.pipelines.airflow_client import credentials
@@ -113,8 +115,25 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 depth_width=settings.estimate_depth_width,
                 hfov_deg=settings.estimate_hfov_deg,
             )
+        catalogue = None
+        if memory is not None and settings.catalogue:
+            catalogue = Catalogue(
+                memory.store,
+                memory.perception,
+                load_nouns(),
+                chunk=settings.catalogue_chunk,
+                min_score=settings.catalogue_min_score,
+                merge_m=settings.catalogue_merge_m,
+                idle_s=settings.catalogue_idle_s,
+                idle_for=getattr(engine, "idle_for", None),
+            )
+            catalogue.start()
+        app.state.catalogue = catalogue
         if memory is not None and settings.guidance:
-            guidance = GuidanceManager(memory.perception, GuidanceOptions.from_settings(settings))
+            routes = LiveMapRoutes(maps)
+            guidance = GuidanceManager(
+                memory.perception, GuidanceOptions.from_settings(settings), route_for=routes.route_for
+            )
             app.state.ingest.guidance = guidance
             app.state.ask.guide = AskGuide(guidance, app.state.ingest)
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
@@ -129,6 +148,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 await task
             if app.state.ingest.guidance is not None:
                 await app.state.ingest.guidance.close()
+            if catalogue is not None:
+                await catalogue.stop()
             await maps.stop()
             if memory is not None:
                 await memory.stop()
@@ -150,6 +171,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
     app.include_router(devices_page.router)
     app.include_router(memory_api.router)
     app.include_router(memory_api.phone_router)
+    app.include_router(objects.router)
+    app.include_router(guide.router)
     app.include_router(ask.router)  # before ui.router, whose /{key} catches the rest
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")

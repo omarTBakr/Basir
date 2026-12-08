@@ -1,0 +1,27 @@
+{% if not on %}
+<p class="muted">The object catalogue needs the keyframe memory, which is off: {{ reason or "not started" }}.</p>
+{% else %}
+<p class="muted">
+  {{ objects | length }} objects{% if worlds %} in {{ worlds | length }} world{{ "s" if worlds | length != 1 }}{% endif %}.
+  {% if pending %}{{ pending }} keyframes still to scan (only while the GPU is idle).{% else %}Every keyframe is scanned.{% endif %}
+  {% if catalogue and catalogue.last_error %}<span class="bad">Last error: {{ catalogue.last_error }}</span>{% endif %}
+  {% if not catalogue %}The background scan is off (CATALOGUE=false).{% endif %}
+</p>
+{% if objects %}
+<div class="object-cards">
+  {% for o in objects %}
+  <div class="card object-card">
+    {% if o.has_thumb %}<img src="/objects/{{ o.id }}/thumb.jpg" alt="{{ o.label }}" loading="lazy">{% else %}<div class="no-thumb">▣</div>{% endif %}
+    <div class="object-body">
+      <strong>{{ o.label }}</strong>
+      <span class="muted">{{ o.world }}{% if o.xyz is none %} · no position{% endif %}</span>
+      <span>seen {{ ((now - o.last_seen) / 60) | round | int }} min ago · {{ o.sightings }} sighting{{ "s" if o.sightings != 1 }}</span>
+      {% if o.xyz is not none %}<a class="btn primary" href="/guide?object={{ o.id }}">Guide me</a>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<p class="muted">Nothing catalogued yet: stream from a phone, and the catalogue fills in while the GPU is idle.</p>
+{% endif %}
+{% endif %}

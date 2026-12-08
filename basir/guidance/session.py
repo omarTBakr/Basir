@@ -13,6 +13,7 @@ so they are instant and need no LLM.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import time
 from typing import Any, Literal
@@ -21,6 +22,10 @@ import numpy as np
 
 from basir.guidance.reacquire import Check, LiveFrame, Reacquirer, Target, Tracker, mask_polygon
 from basir.spatial.directions import AHEAD_DEG, BEHIND_DEG, directions
+from basir.spatial.navigation import NextStep, next_step
+
+# (T_world_cam, target, up) -> floor waypoints from the phone to beside the target, or None (no map / no path)
+Route = Callable[[np.ndarray, Target, tuple[float, float, float]], list[np.ndarray] | None]
 
 State = Literal["guiding", "tracking", "done"]
 NEAR_M = 0.6
@@ -28,6 +33,8 @@ GUIDE_MIN_S = 0.25  # at most 4 guide events a second
 GUIDE_BEARING_DEG = 10.0  # ... and only when the bearing or the distance moved this much
 GUIDE_DISTANCE_M = 0.3
 CONFIRM_M = 0.25  # two found checks this close together confirm "Found it"
+REPLAN_S = 2.0  # the floor path is planned again at most this often
+DIRECT_M = 1.5  # this close to the object, or with a straight path, plain directions replace the path
 
 LINES = {
     "found": {"en": "Found it.", "ar": "وجدته."},
@@ -44,7 +51,27 @@ WHERE = {
     "left": {"en": "Turn left, about {d} metres.", "ar": "استدر إلى يسارك، على بعد {d} متر تقريبًا."},
     "right": {"en": "Turn right, about {d} metres.", "ar": "استدر إلى يمينك، على بعد {d} متر تقريبًا."},
     "behind": {"en": "It's behind you, about {d} metres.", "ar": "إنه خلفك، على بعد {d} متر تقريبًا."},
+    # following a floor path around furniture (docs/32)
+    "path_ahead": {"en": "Go forward about {d} metres.", "ar": "تقدّم حوالي {d} متر."},
+    "path_ahead_left": {
+        "en": "Go forward about {d} metres, then turn left.",
+        "ar": "تقدّم حوالي {d} متر، ثم استدر يسارًا.",
+    },
+    "path_ahead_right": {
+        "en": "Go forward about {d} metres, then turn right.",
+        "ar": "تقدّم حوالي {d} متر، ثم استدر يمينًا.",
+    },
+    "path_left": {"en": "Turn left.", "ar": "استدر يسارًا."},
+    "path_right": {"en": "Turn right.", "ar": "استدر يمينًا."},
+    "path_back": {"en": "Turn around.", "ar": "استدر للخلف."},
 }
+
+
+def path_key(step: NextStep) -> str:
+    """The spoken line for a path step."""
+    if step.turn == "straight":
+        return f"path_ahead_{step.next_turn}" if step.next_turn else "path_ahead"
+    return f"path_{step.turn}"
 
 
 def bucket(bearing: float, distance: float) -> str:
@@ -87,6 +114,7 @@ class GuidanceSession:
         timeout_s: float = 120.0,
         now: float | None = None,
         confirm_checks: int = 2,
+        route: Route | None = None,
     ) -> None:
         if not targets:
             raise ValueError("guidance needs at least one target")
@@ -112,6 +140,10 @@ class GuidanceSession:
         self._last_guide: tuple[float, float, float] | None = None  # (time, bearing, distance)
         self._last_spoken = -1e9
         self._bucket: str | None = None
+        self.route = route
+        self.path: list[np.ndarray] | None = None
+        self._planned = -1e9
+        self._planned_for = -1  # target index the path leads to
 
     @property
     def target(self) -> Target:
@@ -145,8 +177,30 @@ class GuidanceSession:
 
     # --- directions ---------------------------------------------------------------------------
 
+    def _step(self, frame: LiveFrame, now: float, distance: float) -> NextStep | None:
+        """The floor-path step to walk now, or None for plain directions (no route, no path, close or in line)."""
+        if self.route is None or self.state != "guiding":
+            return None
+        if now - self._planned >= REPLAN_S or self._planned_for != self.index:
+            self._planned, self._planned_for = now, self.index
+            try:
+                self.path = self.route(frame.pose, self.target, frame.up)
+            except Exception:  # no floor map yet, or a degenerate one: plain directions
+                self.path = None
+        if self.path is None or len(self.path) <= 2 or distance < DIRECT_M:
+            return None
+        return next_step(self.path, frame.pose, frame.up)
+
+    def replan(self) -> None:
+        """Plan the path again on the next frame (the phone's "Re-plan" / "I'm lost")."""
+        self._planned = -1e9
+        self._last_guide = None
+        self._bucket = None
+        self._last_spoken = -1e9
+
     def _guide(self, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
         d = directions(self.target.xyz, frame.pose, frame.up)
+        step = self._step(frame, now, d.distance_m)
         events: list[dict[str, Any]] = []
         last = self._last_guide
         if last is None or (
@@ -154,17 +208,29 @@ class GuidanceSession:
             and (abs(d.bearing_deg - last[1]) >= GUIDE_BEARING_DEG or abs(d.distance_m - last[2]) >= GUIDE_DISTANCE_M)
         ):
             self._last_guide = (now, d.bearing_deg, d.distance_m)
-            events.append(
-                {
-                    "type": "guide",
-                    "phrase": self.phrase,
-                    "state": self.state,
-                    "text": d.text,
-                    "position": [round(float(v), 3) for v in self.target.xyz],
-                    "world": self.target.world,
-                    **d.as_dict(),
-                }
-            )
+            event = {
+                "type": "guide",
+                "phrase": self.phrase,
+                "state": self.state,
+                "text": d.text,
+                "position": [round(float(v), 3) for v in self.target.xyz],
+                "world": self.target.world,
+                "camera": [round(float(v), 3) for v in frame.pose[:3, 3]],
+                "up": [float(v) for v in frame.up],
+                **d.as_dict(),
+            }
+            if step is not None and self.path is not None:
+                event["text"] = step.text
+                event["step"] = step.as_dict()
+                event["path"] = [[round(float(v), 3) for v in p] for p in self.path]
+            events.append(event)
+        if step is not None:
+            where = path_key(step)
+            if self.state == "guiding" and where != self._bucket and now - self._last_spoken >= self.speak_every_s:
+                self._bucket = where
+                event = {"type": "guide_say", "phrase": self.phrase}
+                events.append(self._said(event, where, now, d=_metres(step.distance_m)))
+            return events
         where = bucket(d.bearing_deg, d.distance_m)
         if self.state == "guiding" and where != self._bucket and now - self._last_spoken >= self.speak_every_s:
             self._bucket = where

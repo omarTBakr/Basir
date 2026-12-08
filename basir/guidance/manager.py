@@ -26,7 +26,7 @@ from basir.api.rgbd import decode_depth
 from basir.core.geometry import WEBXR_UP
 from basir.core.priority import GUIDANCE, WORKER_CALLER
 from basir.guidance.reacquire import LiveFrame, Perception, Reacquirer, Target, Tracker
-from basir.guidance.session import GuidanceSession
+from basir.guidance.session import GuidanceSession, Route
 
 logger = logging.getLogger(__name__)
 
@@ -98,10 +98,16 @@ def live_frame(frame: QueuedFrame, world: str) -> LiveFrame | None:
 
 
 class GuidanceManager:
-    def __init__(self, perception: Perception, options: GuidanceOptions | None = None) -> None:
+    def __init__(
+        self,
+        perception: Perception,
+        options: GuidanceOptions | None = None,
+        route_for: Callable[[str], Route | None] | None = None,
+    ) -> None:
         self.perception = perception
         self.options = options or GuidanceOptions()
         self.active: dict[str, _Active] = {}
+        self.route_for = route_for  # device -> floor-path planner on its map (docs/32), or plain directions
 
     def start(
         self, device: str, phrase: str, targets: list[Target], sink: Sink, say: Say | None = None, lang: str = "en"
@@ -120,6 +126,7 @@ class GuidanceManager:
             track_s=o.track_s,
             timeout_s=o.timeout_s,
             confirm_checks=o.confirm_checks,
+            route=self.route_for(device) if self.route_for is not None else None,
         )
         active = _Active(session, sink, say)
         active.task = asyncio.create_task(self._run(device, active))
@@ -154,6 +161,15 @@ class GuidanceManager:
         if not active.session.done:
             event = active.session.stop(why)
             asyncio.get_running_loop().create_task(self._send(active, event))
+
+    def replan(self, device: str) -> bool:
+        """The phone's "Re-plan" / "I'm lost": plan the path again and say the next step now."""
+        active = self.active.get(device)
+        if active is None:
+            return False
+        active.session.replan()
+        active.wake.set()
+        return True
 
     def stop_sink(self, sink: Sink, why: str) -> None:
         """Stop whatever guidance reports to `sink` (its asking socket closed or asked something else)."""

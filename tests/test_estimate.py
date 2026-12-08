@@ -1,4 +1,4 @@
-"""Colour-only phones (docs/32): depth encoding, the odometry tracker, the per-phone estimator and its ingest hook."""
+"""Colour-only phones (docs/32): depth encoding, the feature tracker, the per-phone estimator and its ingest hook."""
 
 from __future__ import annotations
 
@@ -23,13 +23,13 @@ from basir.api.protocol import FrameHeader, encode_frame
 from basir.api.rgbd import decode_depth
 from basir.core.types import CameraIntrinsics
 from basir.estimate.depth import encode_depth, small_size
-from basir.estimate.tracker import FeatureTracker, OdometryTracker, Track
+from basir.estimate.tracker import FeatureTracker, Track
 
 W, H = 128, 96
 
 
 def texture(seed: int = 0, w: int = W + 40, h: int = H + 40) -> np.ndarray:
-    """A smooth random texture with enough gradients for photometric odometry."""
+    """A smooth random texture (the estimator tests decode it from a JPEG)."""
     rng = np.random.default_rng(seed)
     noise = rng.integers(0, 255, (h // 4, w // 4, 3), np.uint8)
     return cv2.GaussianBlur(cv2.resize(noise, (w, h), interpolation=cv2.INTER_CUBIC), (5, 5), 0)
@@ -87,31 +87,6 @@ def shifted_view(base: np.ndarray, dx_px: float) -> np.ndarray:
     return cv2.warpAffine(base, m, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
 
-def test_the_tracker_follows_a_sideways_move() -> None:
-    k = CameraIntrinsics(fx=100.0, fy=100.0, cx=W / 2, cy=H / 2, width=W, height=H)
-    tracker = OdometryTracker(k)
-    base, depth = texture(1), np.full((H, W), 2.0, np.float32)
-    first = tracker.track(shifted_view(base, 0), depth)
-    assert first.pose is not None and np.allclose(first.pose, np.eye(4)) and not first.lost
-    second = tracker.track(shifted_view(base, 2.5), depth)  # 2.5 px at fx 100 and 2 m = 5 cm to the right
-    assert second.pose is not None and not second.lost
-    assert second.pose[0, 3] == pytest.approx(0.05, abs=0.015)
-    assert abs(second.pose[1, 3]) < 0.015 and abs(second.pose[2, 3]) < 0.03
-
-
-def test_the_tracker_starts_a_new_segment_after_losing_track() -> None:
-    k = CameraIntrinsics(fx=100.0, fy=100.0, cx=W / 2, cy=H / 2, width=W, height=H)
-    tracker = OdometryTracker(k, lost_after=2)
-    base, depth = texture(2), np.full((H, W), 2.0, np.float32)
-    tracker.track(shifted_view(base, 0), depth)
-    no_depth = np.zeros((H, W), np.float32)  # nothing to align with
-    assert tracker.track(shifted_view(base, 1), no_depth) == Track(None, 0, keyframe=False, lost=True)
-    restarted = tracker.track(shifted_view(base, 1), no_depth)
-    assert restarted.segment == 1 and restarted.lost and restarted.pose is not None
-    with pytest.raises(ValueError):
-        tracker.track(np.zeros((10, 10, 3), np.uint8), np.zeros((10, 10), np.float32))
-
-
 def test_the_feature_tracker_follows_a_sideways_move_with_small_depth() -> None:
     w, h = 320, 240
     k = CameraIntrinsics(fx=250.0, fy=250.0, cx=w / 2, cy=h / 2, width=w, height=h)
@@ -138,10 +113,11 @@ def test_the_feature_tracker_follows_a_sideways_move_with_small_depth() -> None:
 class FakeTracker:
     def __init__(self, k: CameraIntrinsics, answers: list[Track]) -> None:
         self.k, self.answers, self.segment = k, answers, 0
+        self.intrinsics = k
         self.seen: list[tuple[int, int]] = []
 
     def track(self, rgb: np.ndarray, depth_m: np.ndarray) -> Track:
-        assert rgb.shape[:2] == depth_m.shape == (self.k.height, self.k.width)
+        assert rgb.shape[:2] == (self.k.height, self.k.width)  # full colour; depth at its own (smaller) size
         self.seen.append(depth_m.shape)
         answer = self.answers.pop(0)
         self.segment = answer.segment

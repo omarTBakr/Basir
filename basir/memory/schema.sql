@@ -39,3 +39,26 @@ CREATE TABLE IF NOT EXISTS memory_sessions (
     world_up    real[] NOT NULL,               -- gravity "up" in that world: [0,1,0] WebXR, [0,0,1] TUM
     created     timestamptz NOT NULL DEFAULT now()
 );
+
+-- docs/32: a session relocalised into another world keeps its own poses; this maps them into that world.
+ALTER TABLE memory_sessions ADD COLUMN IF NOT EXISTS t_world_session real[];   -- row-major 4x4, NULL = identity
+
+-- docs/33: the background object catalogue. A keyframe is scanned once (catalogued_at), its boxes merged by
+-- label and 3D position (same world, within CATALOGUE_MERGE_M) into objects.
+ALTER TABLE keyframes ADD COLUMN IF NOT EXISTS catalogued_at timestamptz;
+CREATE INDEX IF NOT EXISTS keyframes_uncatalogued ON keyframes (t_wall) WHERE catalogued_at IS NULL;
+CREATE TABLE IF NOT EXISTS objects (
+    id          uuid PRIMARY KEY,
+    world       text NOT NULL,                 -- the keyframe session's world
+    label       text NOT NULL,
+    xyz         real[],                        -- world point (NULL without a position)
+    first_seen  timestamptz NOT NULL,
+    last_seen   timestamptz NOT NULL,
+    sightings   integer NOT NULL DEFAULT 1,
+    keyframe_id uuid REFERENCES keyframes ON DELETE SET NULL,  -- the best view so far
+    box         real[] NOT NULL,               -- [x0, y0, x1, y1] in that keyframe, pixels
+    score       real NOT NULL,                 -- that view's detection score
+    thumb_path  text                           -- mask thumbnail, relative to KEYFRAME_DIR
+);
+CREATE INDEX IF NOT EXISTS objects_world_label ON objects (world, label);
+CREATE INDEX IF NOT EXISTS objects_last_seen ON objects (last_seen DESC);

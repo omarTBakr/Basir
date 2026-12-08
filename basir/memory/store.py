@@ -7,6 +7,7 @@ The JPEG (and the AR depth PNG) of each keyframe live on disk under `keyframe_di
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
@@ -79,6 +80,38 @@ class NewKeyframe:
     depth_png: bytes | None = None
     up: list[float] | None = None  # the pose's world up; stored per session
     world: str | None = None  # the pose's world frame; None = the session's own
+
+
+@dataclass(frozen=True)
+class CatalogueObject:
+    """One thing in the object catalogue: a label at a place in a world, with its best view (docs/33)."""
+
+    id: str
+    world: str
+    label: str
+    xyz: tuple[float, ...] | None  # None: seen in a keyframe without depth or pose
+    first_seen: float
+    last_seen: float
+    sightings: int
+    keyframe_id: str | None
+    box: tuple[float, ...]
+    score: float
+    thumb_path: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "world": self.world,
+            "label": self.label,
+            "xyz": [round(v, 3) for v in self.xyz] if self.xyz is not None else None,
+            "first_seen": self.first_seen,
+            "last_seen": self.last_seen,
+            "sightings": self.sightings,
+            "keyframe_id": self.keyframe_id,
+            "box": list(self.box),
+            "score": round(self.score, 3),
+            "has_thumb": self.thumb_path is not None,
+        }
 
 
 @dataclass(frozen=True)
@@ -305,6 +338,128 @@ class MemoryStore:
 
     def path(self, keyframe: Keyframe) -> Path:
         return self.keyframe_dir / keyframe.jpeg_path
+
+    # --- the object catalogue (docs/33) ---------------------------------------------------
+
+    async def uncatalogued(self, limit: int) -> list[Keyframe]:
+        """Keyframes the catalogue has not scanned yet, oldest first."""
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT id, device, session, extract(epoch from t_wall), jpeg_path, width, height, pose,"
+                    " depth_path, intrinsics FROM keyframes WHERE catalogued_at IS NULL ORDER BY t_wall LIMIT %s",
+                    (limit,),
+                )
+            ).fetchall()
+        return [_keyframe(r[:9], intrinsics=r[9]) for r in rows]
+
+    async def uncatalogued_count(self) -> int:
+        async with self._pool.connection() as conn:
+            row = await (await conn.execute("SELECT count(*) FROM keyframes WHERE catalogued_at IS NULL")).fetchone()
+        return int(row[0]) if row else 0
+
+    async def mark_catalogued(self, keyframe_id: str) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute("UPDATE keyframes SET catalogued_at = now() WHERE id = %s", (keyframe_id,))
+
+    async def objects(
+        self, world: str | None = None, label: str | None = None, limit: int = 200
+    ) -> list[CatalogueObject]:
+        """Catalogued objects, most recently seen first, optionally of one world and/or label."""
+        query = (
+            "SELECT id, world, label, xyz, extract(epoch from first_seen), extract(epoch from last_seen), sightings,"
+            " keyframe_id, box, score, thumb_path FROM objects"
+        )
+        where, params = [], []
+        if world is not None:
+            where.append("world = %s")
+            params.append(world)
+        if label is not None:
+            where.append("label = %s")
+            params.append(label)
+        if where:
+            query += " WHERE " + " AND ".join(where)
+        query += " ORDER BY last_seen DESC LIMIT %s"
+        params.append(limit)
+        async with self._pool.connection() as conn:
+            rows = await (await conn.execute(query, params)).fetchall()
+        return [_object(r) for r in rows]
+
+    async def get_object(self, object_id: str) -> CatalogueObject | None:
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT id, world, label, xyz, extract(epoch from first_seen), extract(epoch from last_seen),"
+                    " sightings, keyframe_id, box, score, thumb_path FROM objects WHERE id = %s",
+                    (object_id,),
+                )
+            ).fetchone()
+        return _object(row) if row else None
+
+    async def save_object(self, obj: CatalogueObject) -> None:
+        """Insert or update one object (by id)."""
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO objects (id, world, label, xyz, first_seen, last_seen, sightings, keyframe_id, box,"
+                " score, thumb_path) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET"
+                " xyz = EXCLUDED.xyz, last_seen = EXCLUDED.last_seen, sightings = EXCLUDED.sightings,"
+                " keyframe_id = EXCLUDED.keyframe_id, box = EXCLUDED.box, score = EXCLUDED.score,"
+                " thumb_path = EXCLUDED.thumb_path",
+                (
+                    obj.id,
+                    obj.world,
+                    obj.label,
+                    list(obj.xyz) if obj.xyz is not None else None,
+                    datetime.fromtimestamp(obj.first_seen, UTC),
+                    datetime.fromtimestamp(obj.last_seen, UTC),
+                    obj.sightings,
+                    obj.keyframe_id,
+                    list(obj.box),
+                    obj.score,
+                    obj.thumb_path,
+                ),
+            )
+
+    async def clear_objects(self) -> int:
+        """Forget the catalogue (objects and the scanned marks), e.g. after changing the noun list."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute("DELETE FROM objects")
+            await conn.execute("UPDATE keyframes SET catalogued_at = NULL")
+        return int(cur.rowcount or 0)
+
+    async def session_transform(self, session: str) -> np.ndarray | None:
+        """T_world_session of a relocalised session (docs/32), None = identity / not relocalised."""
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute("SELECT t_world_session FROM memory_sessions WHERE session = %s", (session,))
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return np.asarray(row[0], dtype=np.float64).reshape(4, 4)
+
+    async def join_world(self, session: str, world: str, up: Sequence[float], T_world_session: np.ndarray) -> None:
+        """Relocalisation: the session's poses are now in `world` through `T_world_session`."""
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "UPDATE memory_sessions SET world = %s, world_up = %s, t_world_session = %s WHERE session = %s",
+                (world, list(up), [float(v) for v in np.asarray(T_world_session).flatten()], session),
+            )
+
+
+def _object(r: Any) -> CatalogueObject:
+    return CatalogueObject(
+        id=str(r[0]),
+        world=r[1],
+        label=r[2],
+        xyz=tuple(float(v) for v in r[3]) if r[3] else None,
+        first_seen=float(r[4]),
+        last_seen=float(r[5]),
+        sightings=int(r[6]),
+        keyframe_id=str(r[7]) if r[7] else None,
+        box=tuple(float(v) for v in r[8]),
+        score=float(r[9]),
+        thumb_path=r[10],
+    )
 
 
 def _keyframe(r: Any, similarity: float = 0.0, intrinsics: Any = None) -> Keyframe:

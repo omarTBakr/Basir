@@ -1,10 +1,14 @@
-"""Camera pose from colour + estimated depth: RGB-D odometry against the last keyframe (docs/32).
+"""Camera pose from colour + estimated depth: ORB features against the last keyframe, PnP on its depth (docs/32).
 
-Each frame is aligned to the current keyframe with Open3D's hybrid (photometric + geometric) RGB-D odometry on the
-CPU; the keyframe moves on after 15 cm or 10 degrees. A failed alignment, or a jump no hand-held phone makes between
-two frames, counts as lost: after `lost_after` of those in a row the tracker starts a new *segment* with its own
-origin (positions from two segments cannot be compared until relocalisation joins them). Poses are world-from-camera,
-OpenCV camera axes (x right, y down, z forward), the world being the segment's first camera.
+Each frame's ORB features are matched to the current keyframe's, whose estimated depth lifts them to 3D; PnP + RANSAC
+gives the pose (~7 ms on the CPU). The keyframe moves on after 15 cm or 10 degrees, or when few matches remain.
+On TUM this kept 0.18-0.24 m ATE with Depth Anything V2 Base depth, where Open3D's photometric RGB-D odometry drifted
+to 0.5-0.7 m even on the sensor's own depth, so that one was dropped.
+
+A failed alignment, or a jump no hand-held phone makes between two frames, counts as lost: after `lost_after` of
+those in a row the tracker starts a new *segment* with its own origin (positions from two segments cannot be compared
+until relocalisation joins them). Poses are world-from-camera, OpenCV camera axes (x right, y down, z forward), the
+world being the segment's first camera.
 """
 
 from __future__ import annotations
@@ -31,86 +35,6 @@ class Track:
 
 def rotation_deg(t: np.ndarray) -> float:
     return math.degrees(math.acos(float(np.clip((np.trace(t[:3, :3]) - 1) / 2, -1.0, 1.0))))
-
-
-class OdometryTracker:
-    """Frame-to-keyframe RGB-D odometry for one phone."""
-
-    def __init__(
-        self,
-        intrinsics: CameraIntrinsics,
-        kf_move_m: float = 0.15,
-        kf_turn_deg: float = 10.0,
-        max_step_m: float = 0.5,
-        max_step_deg: float = 45.0,
-        lost_after: int = 3,
-        depth_max_m: float = 6.0,
-    ) -> None:
-        import open3d as o3d
-
-        self._o3d = o3d
-        self.intrinsics = intrinsics
-        self.kf_move_m, self.kf_turn_deg = kf_move_m, kf_turn_deg
-        self.max_step_m, self.max_step_deg = max_step_m, max_step_deg
-        self.lost_after = lost_after
-        self.depth_max_m = depth_max_m
-        self._k = o3d.camera.PinholeCameraIntrinsic(
-            intrinsics.width, intrinsics.height, intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy
-        )
-        self._option = o3d.pipelines.odometry.OdometryOption(depth_max=depth_max_m, depth_diff_max=0.07)
-        self._jacobian = o3d.pipelines.odometry.RGBDOdometryJacobianFromHybridTerm()
-        self.segment = 0
-        self.frames = 0
-        self.failures = 0  # in a row
-        self._kf_image: object | None = None
-        self._kf_pose = np.eye(4)
-        self._last_rel = np.eye(4)  # keyframe-from-previous-frame: the initial guess for the next one
-        self._last_pose: np.ndarray | None = None
-
-    def _rgbd(self, rgb: np.ndarray, depth_m: np.ndarray) -> object:
-        o3d = self._o3d
-        return o3d.geometry.RGBDImage.create_from_color_and_depth(
-            o3d.geometry.Image(np.ascontiguousarray(rgb)),
-            o3d.geometry.Image(np.ascontiguousarray(depth_m.astype(np.float32))),
-            depth_scale=1.0,
-            depth_trunc=self.depth_max_m,
-            convert_rgb_to_intensity=True,
-        )
-
-    def _start(self, image: object) -> Track:
-        self._kf_image, self._kf_pose, self._last_rel = image, np.eye(4), np.eye(4)
-        self._last_pose = np.eye(4)
-        self.failures = 0
-        return Track(np.eye(4), self.segment, keyframe=True, lost=self.frames > 1)
-
-    def track(self, rgb: np.ndarray, depth_m: np.ndarray) -> Track:
-        """Pose of this frame. `rgb` and `depth_m` must have the tracker's intrinsics size."""
-        if rgb.shape[:2] != depth_m.shape or depth_m.shape != (self.intrinsics.height, self.intrinsics.width):
-            raise ValueError("colour and depth must match the tracker's intrinsics size")
-        self.frames += 1
-        image = self._rgbd(rgb, depth_m)
-        if self._kf_image is None:
-            return self._start(image)
-        ok, t_kf_cur, _ = self._o3d.pipelines.odometry.compute_rgbd_odometry(
-            image, self._kf_image, self._k, self._last_rel, self._jacobian, self._option
-        )
-        if ok:
-            step = np.linalg.inv(self._last_rel) @ t_kf_cur  # previous-from-current
-            ok = np.linalg.norm(step[:3, 3]) <= self.max_step_m and rotation_deg(step) <= self.max_step_deg
-        if not ok:
-            self.failures += 1
-            if self.failures >= self.lost_after:
-                self.segment += 1
-                return self._start(image)
-            return Track(None, self.segment, keyframe=False, lost=True)
-        self.failures = 0
-        pose = self._kf_pose @ t_kf_cur
-        self._last_pose = pose
-        if np.linalg.norm(t_kf_cur[:3, 3]) > self.kf_move_m or rotation_deg(t_kf_cur) > self.kf_turn_deg:
-            self._kf_image, self._kf_pose, self._last_rel = image, pose, np.eye(4)
-            return Track(pose, self.segment, keyframe=True, lost=False)
-        self._last_rel = t_kf_cur
-        return Track(pose, self.segment, keyframe=False, lost=False)
 
 
 class FeatureTracker:

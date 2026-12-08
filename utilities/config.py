@@ -132,6 +132,17 @@ class Settings(BaseModel):
     estimate_hfov_deg: float = Field(
         default=65.0, gt=20, lt=150, description="Horizontal field of view assumed when a phone sends no intrinsics"
     )
+    catalogue: bool = Field(
+        default=True, description="Scan keyframes for household objects while the GPU is idle (Objects tab, docs/33)"
+    )
+    catalogue_chunk: int = Field(default=16, ge=1, le=24, description="Nouns per Grounding DINO prompt")
+    catalogue_min_score: float = Field(default=0.35, gt=0, lt=1, description="Catalogue boxes below this are dropped")
+    catalogue_merge_m: float = Field(
+        default=0.5, gt=0, description="Same label, same world, this close: one object in the catalogue"
+    )
+    catalogue_idle_s: float = Field(
+        default=0.5, ge=0, description="The catalogue scans only after the GPU worker has been quiet this long"
+    )
     guidance: bool = Field(default=True, description="After a where-answer, guide the asking phone to the object")
     guidance_check_hz: float = Field(default=2.0, gt=0, le=10, description="Re-acquire / track checks per second")
     guidance_total_check_hz: float = Field(

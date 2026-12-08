@@ -32,6 +32,15 @@ DETECTOR_NAME = "grounding-dino-tiny"
 DETECT_SIZE = {"shortest_edge": 480, "longest_edge": 800}
 
 
+def match_noun(label: str, nouns: list[str]) -> str | None:
+    """The noun a Grounding DINO text span stands for: exact, else the longest noun inside it or containing it."""
+    label = label.strip().lower()
+    if label in nouns:
+        return label
+    hits = [n for n in nouns if n in label or (label and label in n)]
+    return max(hits, key=len) if hits else None
+
+
 def decode_rgb(jpeg: bytes) -> np.ndarray:
     bgr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     if bgr is None:
@@ -125,6 +134,35 @@ class PerceptionModel:
                 )
                 out.append([{"box": box, "score": score} for score, box in pairs[:5]])
         return out
+
+    def detect_nouns(self, jpeg: bytes, nouns: list[str], box_threshold: float = 0.3) -> list[dict[str, Any]]:
+        """Boxes for any of `nouns` in one image (the catalogue, docs/33): [{"box", "score", "label"}, ...].
+
+        One prompt "keys. mug. ..." (Grounding DINO reads ~20 short nouns at once); a box's label is the noun its
+        text span matched, or dropped when it matches none of them."""
+        processor, model = self._load_dino()
+        text = ". ".join(n.strip().lower() for n in nouns) + "."
+        image = decode_rgb(jpeg)
+        with self.torch.inference_mode():
+            inputs = processor(images=[image], text=[text], size=DETECT_SIZE, return_tensors="pt").to(self.device)
+            inputs["pixel_values"] = inputs["pixel_values"].to(self.detector_dtype)
+            outputs = model(**inputs)
+            result = processor.post_process_grounded_object_detection(
+                outputs,
+                inputs["input_ids"],
+                threshold=box_threshold,
+                text_threshold=box_threshold,
+                target_sizes=[image.shape[:2]],
+            )[0]
+        labels = result.get("text_labels", result.get("labels", []))
+        out = []
+        for box, score, label in zip(result["boxes"], result["scores"], labels, strict=True):
+            noun = match_noun(str(label), nouns)
+            if noun is not None:
+                out.append(
+                    {"box": [round(float(v), 1) for v in box.tolist()], "score": round(float(score), 4), "label": noun}
+                )
+        return sorted(out, key=lambda d: -d["score"])
 
     def segment(self, jpeg: bytes, box: list[float], points: list[list[float]] | None = None) -> bytes:
         """The instance mask inside `box` as a PNG (0/255, the image's size); `points` are extra positive clicks."""

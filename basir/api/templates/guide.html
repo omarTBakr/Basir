@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="guide-grid">
+  <div>
+    <form class="card" id="guide-form">
+      <div class="card-head"><strong>Guide a phone to an object</strong></div>
+      <p><label>Phone
+        <select class="btn" name="device" id="guide-device" required>
+          {% for p in phones %}<option value="{{ p.device }}">{{ p.device }}{% if p.world %} · {{ p.world }}{% else %} · no pose{% endif %}</option>{% endfor %}
+        </select></label>
+        {% if not phones %}<span class="muted">No phone is streaming.</span>{% endif %}
+      </p>
+      <p><label>Object
+        <select class="btn" name="object_id" id="guide-object">
+          <option value="">(type a label instead)</option>
+          {% for o in objects %}<option value="{{ o.id }}" {% if o.id == chosen %}selected{% endif %}>{{ o.label }} · {{ o.world }}</option>{% endfor %}
+        </select></label>
+        <input name="phrase" id="guide-phrase" placeholder="or a label: keys, mug…" aria-label="Object label">
+      </p>
+      <p>
+        <button class="btn primary" type="submit">Start</button>
+        <button class="btn" type="button" id="guide-replan">Re-plan</button>
+        <button class="btn" type="button" id="guide-stop">Stop</button>
+        <span class="muted" id="guide-msg" role="status"></span>
+      </p>
+    </form>
+    <div id="guide-phones" hx-get="/partials/guide" hx-trigger="load, every 1s" hx-swap="innerHTML"></div>
+  </div>
+  <div>
+    <canvas class="guide-map" id="guide-map" width="480" height="480" aria-label="Top-down view: the phone, the path and the object"></canvas>
+    <p class="muted">Top-down: the phone (blue, with the way it points), the floor path (orange) and the object (green). 1 grid square = 1 m.</p>
+  </div>
+</div>
+<script src="{{ url_for('static', path='guide.js') }}?v={{ asset_version }}"></script>
+{% endblock %}

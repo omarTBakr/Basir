@@ -110,22 +110,83 @@ function showSighting(e) {
 }
 for (const prefix of ["overlay", "ask"]) $(`${prefix}-sighting`).addEventListener("click", (ev) => ev.currentTarget.classList.toggle("big"));
 
-// The guide card on the stream, plus the full-screen guidance view's fields (#guide-view stays hidden until
-// the interactive guidance view ships; filling it now keeps it current when it is shown).
+// Guidance (docs/32): the small guide card on the stream, and the full-screen guidance view while being led:
+// a big arrow toward the next waypoint, the instruction, the distance, a top-down mini-map of the path, and
+// Re-plan / I'm lost / Stop. Between server updates (2-4 a second) the arrow turns with the phone's compass.
+let heading = { bearing: 0, compassAt: null };  // the last server bearing, and the compass reading then
+let compass = null;
+let lastTurn = null;
+window.addEventListener("deviceorientationabsolute", onCompass);
+window.addEventListener("deviceorientation", onCompass);
+function onCompass(ev) {
+  if (ev.alpha == null) return;
+  compass = ev.alpha;  // degrees, counter-clockwise from north as the phone turns left
+  turnArrow();
+}
+function turnArrow() {
+  // turning the phone right lowers alpha: the target moves left on screen by the same angle
+  const turned = compass != null && heading.compassAt != null ? ((heading.compassAt - compass + 540) % 360) - 180 : 0;
+  const angle = heading.bearing - turned;
+  for (const id of ["guide-card-arrow", "guide-arrow"]) $(id).style.transform = `rotate(${angle}deg)`;
+}
 function guideLine(text, bearing, distance) {
   $("guide-card-text").textContent = text;
   $("guide-text").textContent = text;
-  if (bearing !== undefined) for (const id of ["guide-card-arrow", "guide-arrow"]) $(id).style.transform = `rotate(${bearing}deg)`;
+  if (bearing !== undefined) { heading = { bearing, compassAt: compass }; turnArrow(); }
   if (distance !== undefined) $("guide-distance").textContent = `${Number(distance).toFixed(1)} m`;
 }
 function guide(e) {
   window.BasirGuide = { ...(window.BasirGuide || {}), target: e.position, phrase: e.phrase };
+  const tracking = e.state === "tracking";
   $("guide-card").hidden = false;
-  $("guide-card").classList.toggle("found", e.state === "tracking");
-  guideLine(e.state === "tracking" ? `${e.phrase}: ${t("found")}` : e.text, e.bearing_deg, e.distance_m);
+  $("guide-card").classList.toggle("found", tracking);
+  // on a path the arrow points at the next waypoint, not straight at the object
+  const step = e.step;
+  guideLine(tracking ? `${e.phrase}: ${t("found")}` : e.text, step ? step.heading_error_deg : e.bearing_deg,
+    step ? step.remaining_m : e.distance_m);
+  if (step && step.turn !== lastTurn && (step.turn === "left" || step.turn === "right")) vibrate([60, 40, 60]);
+  lastTurn = step ? step.turn : null;
+  $("guide-view").hidden = tracking || !streaming;
+  drawMinimap(e);
 }
+// Top-down: floor axes from "up" (as basir/spatial/navigation.py), the phone centred, the path and the object.
+function drawMinimap(e) {
+  const canvas = $("guide-minimap");
+  if (!canvas || canvas.hidden || !e.camera || !e.up) return;
+  const size = canvas.clientWidth || 240;
+  if (canvas.width !== size) { canvas.width = size; canvas.height = size; }
+  const ctx = canvas.getContext("2d");
+  const n = Math.hypot(...e.up), u = e.up.map((v) => v / n);
+  const h = Math.abs(u[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  let e1 = cross(h, u); const m = Math.hypot(...e1); e1 = e1.map((v) => v / m);
+  const e2 = cross(u, e1), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const pts = [e.position, ...(e.path || [])];
+  const reach = Math.max(1.5, ...pts.map((p) => Math.hypot(dot(p, e1) - dot(e.camera, e1), dot(p, e2) - dot(e.camera, e2))));
+  const s = (size / 2 - 14) / reach;
+  const px = (p) => [size / 2 + (dot(p, e1) - dot(e.camera, e1)) * s, size / 2 - (dot(p, e2) - dot(e.camera, e2)) * s];
+  ctx.clearRect(0, 0, size, size);
+  if (e.path && e.path.length > 1) {
+    ctx.strokeStyle = "#ffb300"; ctx.lineWidth = 6; ctx.lineJoin = "round"; ctx.beginPath();
+    e.path.forEach((p, i) => { const [x, y] = px(p); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+    ctx.stroke();
+  }
+  const [tx, ty] = px(e.position);
+  ctx.fillStyle = "#4caf50"; ctx.beginPath(); ctx.arc(tx, ty, 10, 0, 2 * Math.PI); ctx.fill();
+  ctx.fillStyle = "#42a5f5"; ctx.beginPath(); ctx.arc(size / 2, size / 2, 9, 0, 2 * Math.PI); ctx.fill();
+}
+for (const [id, type] of [["guide-replan", "guide_replan"], ["guide-lost", "guide_replan"], ["guide-stop", "guide_stop"]]) {
+  $(id).addEventListener("click", async () => {
+    vibrate(30);
+    if (type === "guide_stop") endGuide();
+    try { (await connect()).control(type); } catch (err) { /* the next answer reconnects */ }
+  });
+}
+// tap the instruction: plan again, which also says the next step at once
+$("guide-text").addEventListener("click", async () => { try { (await connect()).control("guide_replan"); } catch (err) { /* offline */ } });
 function guideMask(e) {
   window.BasirGuide = { ...(window.BasirGuide || {}), mask: { polygon: e.polygon || [], size: e.size, at: performance.now() } };
+  $("guide-view").hidden = true;  // found: the camera view with the mask is what matters now
   $("guide-card").hidden = false;
   $("guide-card").classList.add("found");
   guideLine(`${e.phrase}: ${t("found")}`);

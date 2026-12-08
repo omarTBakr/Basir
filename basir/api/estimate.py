@@ -26,7 +26,7 @@ from basir.api.rgbd import decode_colour
 from basir.core.priority import ESTIMATE, WORKER_CALLER
 from basir.core.types import CameraIntrinsics
 from basir.estimate.depth import small_size
-from basir.estimate.tracker import UP_IN_FIRST_CAMERA, OdometryTracker, Track
+from basir.estimate.tracker import UP_IN_FIRST_CAMERA, FeatureTracker, Track
 
 logger = logging.getLogger("basir.api.estimate")
 
@@ -81,7 +81,7 @@ class ColourOnlyEstimator:
         hz: float = 4.0,
         depth_width: int = 256,
         hfov_deg: float = 65.0,
-        tracker_factory: Callable[[CameraIntrinsics], Any] = OdometryTracker,
+        tracker_factory: Callable[[CameraIntrinsics], Any] = FeatureTracker,
     ) -> None:
         self.device, self.session = device, session
         self.depth_fn, self.sink = depth_fn, sink
@@ -165,7 +165,6 @@ class ColourOnlyEstimator:
         return done
 
     def _track(self, frame: QueuedFrame, depth_raw: bytes, depth_header: dict[str, float]) -> tuple[Track, Any]:
-        import cv2
         import numpy as np
 
         rgb = decode_colour(frame.jpeg)
@@ -173,8 +172,10 @@ class ColourOnlyEstimator:
         w, h = int(depth_header["width"]), int(depth_header["height"])
         if (w, h) != small_size(rgb.shape[1], rgb.shape[0], self.depth_width):
             raise ValueError("depth size does not match the colour image")
-        if self.tracker is None:
-            self.tracker = self.tracker_factory(k.scaled(w, h))
-        small = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
+        if self.tracker is None or (self.tracker.intrinsics.width, self.tracker.intrinsics.height) != (
+            k.width,
+            k.height,
+        ):
+            self.tracker = self.tracker_factory(k)  # features on the full colour image, depth read at its own size
         depth_m = np.frombuffer(depth_raw, "<u2").reshape(h, w).astype(np.float32) * float(depth_header["scale"])
-        return self.tracker.track(small, depth_m), k
+        return self.tracker.track(rgb, depth_m), k

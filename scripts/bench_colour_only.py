@@ -8,7 +8,7 @@ Metric-Indoor ``dav2s`` / ``dav2b`` / ``dav2l`` (Small 25 M, Base 97 M, Large 33
 github.com/ByteDance-Seed/Depth-Anything-3's src/ folder, plus ``--with addict --with einops --with omegaconf``).
 
 Pose, with basir.estimate's own trackers on depth downscaled to 256 columns like the server: ``pnp`` (ORB matched to
-the last keyframe, PnP + RANSAC on its depth) and ``odom`` (Open3D hybrid RGB-D odometry).
+the last keyframe, PnP + RANSAC on its depth). (Open3D RGB-D odometry was measured too and dropped: docs/32.)
 
 Intrinsics: the true ones, or a 65 degree horizontal field of view guess.
 
@@ -40,7 +40,7 @@ import torch
 
 from basir.core.types import CameraIntrinsics, Frame
 from basir.estimate.depth import small_size
-from basir.estimate.tracker import FeatureTracker, OdometryTracker
+from basir.estimate.tracker import FeatureTracker
 from basir.ingest.datasets.prepare import dataset_dir
 from basir.ingest.sources.tum import TUMDatasetSource
 from utilities.experiment import log_artifact, log_metrics, log_params, set_tags, start_run
@@ -167,17 +167,13 @@ def run_tracker(name: str, frames: list[Frame], depths: list[np.ndarray], intr: 
     """Run one of basir.estimate's trackers over a sequence (depth downscaled like the server does)."""
     h, w = frames[0].rgb.shape[:2]
     dw, dh = small_size(w, h, DEPTH_WIDTH)
-    if name == "odom":
-        tracker: Any = OdometryTracker(intr.scaled(dw, dh))
-    else:
-        tracker = FeatureTracker(intr)
+    tracker = FeatureTracker(intr)
     poses = np.full((len(frames), 4, 4), np.nan)
     segments = np.full(len(frames), -1)
     t0 = time.perf_counter()
     for i, (f, d) in enumerate(zip(frames, depths, strict=True)):
         small_d = cv2.resize(d, (dw, dh), interpolation=cv2.INTER_NEAREST)
-        rgb = cv2.resize(f.rgb, (dw, dh), interpolation=cv2.INTER_AREA) if name == "odom" else f.rgb
-        tr = tracker.track(rgb, small_d)
+        tr = tracker.track(f.rgb, small_d)
         if tr.pose is not None:
             poses[i], segments[i] = tr.pose, tr.segment
     ms = 1000 * (time.perf_counter() - t0) / len(frames)
@@ -239,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stride", type=int, default=4, help="every Nth frame (TUM is 30 fps; phones send ~8)")
     parser.add_argument("--max-frames", type=int, default=200)
     parser.add_argument("--models", default="gt,dav2s,dav2b,dav2l", help="depth: gt, dav2s, dav2b, dav2l, da3m")
-    parser.add_argument("--trackers", default="pnp,odom", help="pose from basir.estimate: pnp, odom")
+    parser.add_argument("--trackers", default="pnp", help="pose from basir.estimate: pnp")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING)
     wanted = args.models.split(",")

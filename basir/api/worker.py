@@ -25,6 +25,7 @@ import functools
 import logging
 import multiprocessing
 from multiprocessing.connection import Connection
+import threading
 import time
 from typing import Any, Protocol
 
@@ -32,7 +33,7 @@ import cv2
 import numpy as np
 from prometheus_client import Gauge, Histogram
 
-from basir.core.priority import LIVE, NAMES, QUESTION, WORKER_CALLER, PriorityLock
+from basir.core.priority import IDLE, LIVE, NAMES, QUESTION, WORKER_CALLER, PriorityLock
 
 logger = logging.getLogger("basir.worker")
 
@@ -116,6 +117,15 @@ class ProcessBackend:
         # one request on the pipe at a time, questions first (basir.core.priority); stop() takes it too
         self._lock = PriorityLock()
         self.alive = False
+        self._others_busy = 0  # perception requests in flight from callers other than IDLE / LIVE
+        self._others_done = time.monotonic()
+        self._others_lock = threading.Lock()
+
+    def idle_for(self) -> float:
+        """Seconds since the last question / guidance / estimate / keyframe request ended (0 while one runs).
+
+        The catalogue (IDLE) waits for this before each scan; live batches are short and do not count."""
+        return 0.0 if self._others_busy else time.monotonic() - self._others_done
 
     def start(self) -> None:
         """Spawn the worker and block until its model is loaded; RuntimeError (cleaned up) if it is not."""
@@ -191,6 +201,19 @@ class ProcessBackend:
         caller = NAMES[priority]
         kind = message[1] if isinstance(message, tuple) else "infer"
         asked = time.perf_counter()
+        counted = priority not in (IDLE, LIVE)
+        if counted:
+            with self._others_lock:
+                self._others_busy += 1
+        try:
+            return self._send(message, priority, caller, kind, asked)
+        finally:
+            if counted:
+                with self._others_lock:
+                    self._others_busy -= 1
+                    self._others_done = time.monotonic()
+
+    def _send(self, message: Any, priority: int, caller: str, kind: str, asked: float) -> Any:
         with self._lock.hold(priority):
             started = time.perf_counter()
             WORKER_WAIT_SECONDS.labels(caller, kind).observe(started - asked)
@@ -299,6 +322,9 @@ def _perceive(memory: Any, kind: str, payload: Any) -> Any:
     if kind == "segment":
         jpeg, box, *points = payload  # (jpeg, box) or (jpeg, box, points)
         return memory.segment(jpeg, box, points[0]) if points else memory.segment(jpeg, box)
+    if kind == "detect_nouns":
+        jpeg, nouns = payload
+        return memory.detect_nouns(jpeg, nouns)
     if kind == "estimate_depth":
         jpeg, width = payload
         return memory.estimate_depth(jpeg, width)

@@ -1,0 +1,93 @@
+"""The Objects tab: the background object catalogue (docs/33).
+
+GET  /objects                     the tab (cards refresh every 5 s)
+GET  /partials/objects            the cards: thumbnail, label, world, last seen, sightings, Guide me
+GET  /api/objects?world=&label=   the same as JSON
+GET  /objects/{id}/thumb.jpg      an object's mask thumbnail
+POST /api/objects/clear           forget the catalogue and scan every keyframe again
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+import uuid
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+
+router = APIRouter()
+
+
+def _store(request: Request) -> Any:
+    memory = getattr(request.app.state, "memory", None)
+    if memory is None:
+        raise HTTPException(503, "the keyframe memory is off")
+    return memory.store
+
+
+def _filter(value: str | None) -> str | None:
+    value = (value or "").strip()
+    return value or None
+
+
+@router.get("/objects", include_in_schema=False)
+def objects_page(request: Request, label: str | None = None) -> HTMLResponse:
+    from basir.api.ui import templates
+
+    return templates.TemplateResponse(
+        request, "objects.html", {"page": "objects", "title": "Objects", "label": _filter(label) or ""}
+    )
+
+
+async def _listing(request: Request, world: str | None, label: str | None) -> dict[str, Any]:
+    memory = getattr(request.app.state, "memory", None)
+    catalogue = getattr(request.app.state, "catalogue", None)
+    if memory is None:
+        return {"on": False, "reason": getattr(request.app.state, "memory_off_reason", ""), "objects": []}
+    store = memory.store
+    try:
+        objects = await store.objects(world=_filter(world), label=_filter(label))
+        pending = await store.uncatalogued_count()
+    except Exception as err:
+        return {"on": False, "reason": f"its database is unreachable ({type(err).__name__})", "objects": []}
+    return {
+        "on": True,
+        "catalogue": catalogue.status() if catalogue is not None else None,
+        "pending": pending,
+        "objects": [o.as_dict() for o in objects],
+        "worlds": sorted({o.world for o in objects}),
+    }
+
+
+@router.get("/api/objects")
+async def objects_api(request: Request, world: str | None = None, label: str | None = None) -> JSONResponse:
+    return JSONResponse(await _listing(request, world, label))
+
+
+@router.get("/partials/objects", include_in_schema=False)
+async def objects_partial(request: Request, world: str | None = None, label: str | None = None) -> HTMLResponse:
+    from basir.api.ui import templates
+
+    context = await _listing(request, world, label)
+    context["now"] = time.time()
+    return templates.TemplateResponse(request, "partials/objects.html", context)
+
+
+@router.get("/objects/{object_id}/thumb.jpg", include_in_schema=False)
+async def object_thumb(request: Request, object_id: str) -> Response:
+    store = _store(request)
+    try:
+        uuid.UUID(object_id)
+    except ValueError as err:
+        raise HTTPException(404, "no such object") from err
+    obj = await store.get_object(object_id)
+    if obj is None or obj.thumb_path is None:
+        raise HTTPException(404, "no thumbnail")
+    return Response((store.keyframe_dir / obj.thumb_path).read_bytes(), media_type="image/jpeg")
+
+
+@router.post("/api/objects/clear")
+async def objects_clear(request: Request) -> JSONResponse:
+    removed = await _store(request).clear_objects()
+    return JSONResponse({"removed": removed})

@@ -153,6 +153,7 @@ export function createAsk({ url, auth = null, onEvent = () => {}, workletUrl }) 
     question(text) { ensureAudio(); send(JSON.stringify({ type: "ask", text })); },
     configure(settings) { send(JSON.stringify({ type: "config", ...settings })); },
     interrupt() { stopPlayback(); send(JSON.stringify({ type: "interrupt" })); },
+    control(type) { send(JSON.stringify({ type })); },  // e.g. "guide_replan", "guide_stop" (docs/32)
     async startMic() {
       const ctx = ensureAudio();
       if (!mic) {

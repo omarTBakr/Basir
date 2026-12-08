@@ -53,6 +53,9 @@ class WorkerPerception:
     async def embed_text(self, texts: list[str]) -> np.ndarray:
         return np.asarray(await self.backend.request("embed_text", texts), dtype=np.float32)
 
+    async def detect_nouns(self, jpeg: bytes, nouns: list[str]) -> list[dict[str, Any]]:
+        return list(await self.backend.request("detect_nouns", (jpeg, nouns)))
+
     async def estimate_depth(self, jpeg: bytes, width: int) -> tuple[bytes, dict[str, float]]:
         raw, header = await self.backend.request("estimate_depth", (jpeg, width))
         return bytes(raw), dict(header)

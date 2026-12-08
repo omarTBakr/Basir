@@ -67,6 +67,7 @@ class AskServices:
     sighting_url: Any = None  # (Sighting, phrase) -> signed image URL (basir.api.memory.SightingLinks.url)
     on_sighting: Any = None  # (Sighting, phrase) -> None: the Console puts a marker in the 3D maps
     guide: Any = None  # basir.guidance.ask.AskGuide: live guidance after a found answer
+    phones: dict[str, AskSession] = field(default_factory=dict)  # open phone Ask sockets, by device (Guide tab)
 
     def __post_init__(self) -> None:
         attach_log_handler(self.monitor)  # the newest Console's monitor gets the Ask log lines
@@ -195,10 +196,14 @@ async def _converse(websocket: WebSocket, mode: str, client: str) -> None:
                 await websocket.send_text(json.dumps(event, ensure_ascii=False))
 
     session = services.session(send, mode=mode, conversation=conversation, device=client if mode == "phone" else None)
+    if mode == "phone":
+        services.phones[client] = session
     try:
         await _run_conversation(websocket, services, session, conversation, send)
     finally:
         conversation.close()
+        if services.phones.get(client) is session:
+            del services.phones[client]
 
 
 async def _run_conversation(
@@ -254,6 +259,13 @@ async def _receive(
             await transcript.end()
         elif kind == "interrupt":
             await session.interrupt()
+        elif kind in ("guide_replan", "guide_stop"):  # the phone's guidance view buttons (docs/32)
+            guide, device = getattr(session, "guide", None), getattr(session, "device", None)
+            if guide is not None and device is not None:
+                if kind == "guide_replan":
+                    guide.manager.replan(device)
+                else:
+                    guide.manager.stop(device, "stopped on the phone")
         elif kind == "config":
             session.configure(body)
             if transcript is not None and "lang" in body:

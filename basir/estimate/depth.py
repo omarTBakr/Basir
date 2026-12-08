@@ -1,9 +1,9 @@
 """Metric depth from one colour image, for phones that send no depth (docs/32).
 
-Depth Anything V2 Metric-Indoor-Small (Apache-2.0, ~25 M parameters, ~0.1 GB in fp16) runs inside the GPU worker
-process; the server only sees the encoded result. The depth comes back at a small size (`width` columns), which is
-all the live map, the memory's 3D placement and the tracker need, and goes over the wire like phone depth (uint16
-millimetres) so `decode_depth` and every consumer stay unchanged.
+Depth Anything V2 Metric-Indoor-Base (Apache-2.0, 97 M parameters, 0.19 GB in fp16, ~36 ms a frame) runs inside the
+GPU worker process; on TUM it had half Small's depth error and matched Large at a third of the time. The server only
+sees the encoded result: depth at a small size (`width` columns), which is all the live map, the memory's 3D placement
+and the tracker need, sent like phone depth (uint16 millimetres) so `decode_depth` and every consumer stay unchanged.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-REPO = "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf"
+REPO = "depth-anything/Depth-Anything-V2-Metric-Indoor-Base-hf"
 WIRE_SCALE = 0.001  # metres per uint16 step, like ARCore depth on the phone page
 MAX_DEPTH_M = 20.0  # the indoor head's range; anything past it is dropped
 

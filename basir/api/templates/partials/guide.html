@@ -1,0 +1,14 @@
+{% for p in phones %}
+<div class="card guide-now">
+  <div class="card-head"><strong>{{ p.device }}</strong>
+    <span class="muted">{{ p.world or "no pose yet" }}{% if p.estimated %} · depth and pose estimated by the laptop{% endif %}</span></div>
+  {% if p.guide %}
+  <div class="big">{{ p.guide.text }}</div>
+  <div class="muted">{{ p.guide.phrase }} · {{ p.guide.distance_m | round(1) }} m · {{ p.guide.state }}{% if p.guide.step %} · {{ p.guide.step.remaining_m | round(1) }} m along the path{% endif %}</div>
+  {% else %}
+  <div class="muted">Not guiding.</div>
+  {% endif %}
+</div>
+{% else %}
+<p class="muted">Connect a phone on the Devices tab and start streaming.</p>
+{% endfor %}

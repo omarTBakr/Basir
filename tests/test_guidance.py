@@ -462,3 +462,31 @@ async def test_tracking_keeps_looking_just_past_the_edge() -> None:
     check = await tracker.step(frame(turned), target())
     assert check.kind != "lost" or perception.detect_calls == 1  # it looked instead of giving up
     assert perception.detect_calls == 1
+
+
+@pytest.mark.anyio
+async def test_a_floor_path_replaces_straight_directions_and_replans() -> None:
+    far = np.array([0.0, 0.0, 4.0])  # 4 m ahead, behind a wall: the path goes right, then forward, then left
+    path = [np.array([0.0, 1.4, 0.0]), np.array([1.0, 1.4, 1.0]), np.array([1.0, 1.4, 3.0]), np.array([0.0, 1.4, 4.0])]
+    calls: list[float] = []
+
+    def route(T: np.ndarray, tgt: Target, up: tuple[float, float, float]) -> list[np.ndarray]:
+        calls.append(float(T[0, 3]))
+        return path
+
+    s = session(FakePerception([]), [target(far)], route=route)
+    first = await s.step(frame(pose(0), depth=None), 0.0)
+    guide_event = next(e for e in first if e["type"] == "guide")
+    assert guide_event["step"]["turn"] == "right" and len(guide_event["path"]) == 4
+    assert guide_event["text"].startswith("turn right") and guide_event["camera"] == [0.0, 0.0, 0.0]
+    said = next(e for e in first if e["type"] == "guide_say")
+    assert said["say"] == "Turn right."
+    await s.step(frame(pose(0), depth=None), 1.0)
+    assert len(calls) == 1  # re-planned at most every 2 s
+    s.replan()
+    await s.step(frame(pose(0), depth=None), 1.1)
+    assert len(calls) == 2
+    s.route = lambda T, tgt, up: None  # no map: plain directions again
+    s.replan()
+    plain = await s.step(frame(pose(0), depth=None), 1.2)
+    assert "step" not in next(e for e in plain if e["type"] == "guide")

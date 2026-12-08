@@ -1,0 +1,89 @@
+# Household nouns the Objects tab's background catalogue looks for in every keyframe (docs/33).
+# Grounding DINO reads about 20 short nouns per prompt, so they are sent in chunks of CATALOGUE_CHUNK.
+# Keep each a short English noun phrase; Arabic questions are translated before they reach the catalogue.
+nouns:
+  # carried every day
+  - keys
+  - wallet
+  - phone
+  - glasses
+  - sunglasses
+  - watch
+  - bag
+  - backpack
+  - umbrella
+  - hat
+  - headphones
+  - earbuds case
+  - charger
+  - power bank
+  - remote control
+  - pen
+  - notebook
+  - book
+  - tablet
+  - laptop
+  # kitchen and table
+  - mug
+  - cup
+  - glass
+  - water bottle
+  - bottle
+  - plate
+  - bowl
+  - spoon
+  - fork
+  - knife
+  - kettle
+  - pot
+  - pan
+  - cereal box
+  - jar
+  - fruit
+  - bread
+  - tissue box
+  - napkin
+  - medicine box
+  - pill bottle
+  # furniture and fixed things
+  - chair
+  - table
+  - desk
+  - sofa
+  - bed
+  - pillow
+  - blanket
+  - shelf
+  - cabinet
+  - drawer
+  - door
+  - window
+  - lamp
+  - television
+  - monitor
+  - keyboard
+  - mouse
+  - printer
+  - fan
+  - air conditioner
+  - clock
+  - mirror
+  - plant
+  - trash can
+  - box
+  - basket
+  # clothes and personal
+  - shoes
+  - slippers
+  - jacket
+  - towel
+  - toothbrush
+  - comb
+  - perfume
+  # others seen in TUM and at home
+  - teddy bear
+  - toy
+  - game controller
+  - telephone
+  - letter tray
+  - cable

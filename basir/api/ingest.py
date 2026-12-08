@@ -348,10 +348,12 @@ def _fan_out(state: IngestState, memory_session: str, frame: QueuedFrame, world:
     """A frame with whatever geometry it has (the phone's, or estimated): live map, memory, pose, guidance."""
     header = frame.header
     state.maps.submit(frame)
+    # an estimated frame's tracking segment is its own memory session (its world is stored per session)
+    session = header.world if header.estimated and header.world else memory_session
     if state.memory is not None:
         state.memory.offer(
             frame.device,
-            memory_session,
+            session,
             frame.jpeg,
             frame.received_wall,
             header.timestamp,
@@ -365,7 +367,7 @@ def _fan_out(state: IngestState, memory_session: str, frame: QueuedFrame, world:
     if header.pose is not None:
         state.poses[frame.device] = CurrentPose(
             frame.device,
-            memory_session,
+            session,
             np.asarray(header.pose, dtype=np.float64).reshape(4, 4),
             frame.received_wall,
             tuple(header.up or WEBXR_UP),
