@@ -1,0 +1,50 @@
+@startuml
+!include ../_style.iuml
+title Epic 7 — Colour-only phones, the object catalogue and Guide me (as built, docs/32-33)
+
+rectangle "Colour-only phones" {
+  card US7_1 [
+    **US-7.1  A phone without depth still builds the memory**
+    As a //user with an ordinary phone//, I want Basir to work from the colour camera alone,
+    so that I do not need an ARCore phone.
+    ----
+    * The laptop estimates metric depth (Depth Anything V2 Base) and pose (ORB + PnP) at 4 Hz.
+    * Estimated frames reach the live map, the memory and guidance like AR frames.
+    * TUM: tracker ATE 0.18-0.24 m with estimated depth.
+  ]
+  card US7_2 [
+    **US-7.2  Old positions stay valid next time**
+    As a //user//, I want a new session to join my saved home,
+    so that objects remembered yesterday can still be found today.
+    ----
+    * The first colour-only session claims the home world.
+    * Later sessions relocalise (ORB + PnP on stored depth); two keyframes must agree (20 cm, 5°).
+  ]
+  card US7_3 [
+    **US-7.3  A path around the furniture**
+    As a //user with low vision//, I want "go forward 2 m, then turn left",
+    so that I do not walk into the table between me and the object.
+    ----
+    * Floor grid from the live map, obstacles grown 0.3 m, A*, re-planned every 2 s.
+    * The phone shows a big arrow, the instruction, the distance and a mini-map; Re-plan / I'm lost / Stop.
+  ]
+}
+rectangle "Console" {
+  card US7_4 [
+    **US-7.4  See everything Basir has noticed**
+    As a //carer//, I want a list of the objects seen, with a picture, place and time,
+    so that I can check what Basir knows.
+    ----
+    * Background scan of every keyframe for 80 nouns, only while the GPU is idle.
+    * Merged by label and 3D position (0.5 m); mask thumbnail; Objects tab with filters.
+  ]
+  card US7_5 [
+    **US-7.5  Send a phone to an object**
+    As a //carer//, I want to start guidance from the Console,
+    so that I can help without the user asking.
+    ----
+    * Guide me tab: phone + object, Start / Re-plan / Stop, live text and a top-down drawing.
+    * The phone speaks and shows the guidance when its Ask socket is open.
+  ]
+}
+@enduml

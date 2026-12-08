@@ -1,0 +1,33 @@
+@startuml
+!include ../_style.iuml
+title Guide me tab — the Console sends a phone to an object (as built, docs/33)
+autonumber "<b>0"
+
+actor Carer
+participant "Console\n/guide · guide.js" as ui
+participant "basir/api/guide.py" as api
+database "MemoryStore\n(objects)" as db
+participant "GuidanceManager" as mgr
+participant "GuidanceSession\n+ LiveMapRoutes" as sess
+participant "Phone\nask.js guidance view" as phone
+
+Carer -> ui : pick phone + object, Start
+ui -> api : POST /api/guide {device, object_id}
+api -> api : current_pose(device): world?
+api -> db : get_object(id)  (same world, has a position)
+api -> mgr : start(device, label, [Target], sink = phone Ask socket | quiet)
+loop each posed frame of the phone
+  mgr -> sess : step(frame)
+  sess -> sess : route(): floor grid from the live map, A* (≤ every 2 s)
+  sess --> phone : guide {text, step, path, camera, up}
+  sess --> phone : guide_say "Go forward about 2 metres, then turn left."
+end
+phone -> mgr : guide_replan / guide_stop (Ask socket buttons)
+loop every 1 s
+  ui -> api : GET /api/guide/{device}
+  api --> ui : view → top-down drawing (path, phone, object)
+end
+Carer -> ui : Stop
+ui -> api : POST /api/guide/stop
+api -> mgr : stop(device)
+@enduml

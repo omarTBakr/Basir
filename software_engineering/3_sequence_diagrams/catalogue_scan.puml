@@ -1,0 +1,34 @@
+@startuml
+!include ../_style.iuml
+title Object catalogue — background scan while the GPU is idle (as built, docs/33)
+autonumber "<b>0"
+
+participant "Catalogue._run\n(caller IDLE)" as cat
+participant "ProcessBackend\nidle_for() · PriorityLock" as gpu
+database "MemoryStore" as db
+participant "locate3d\nbox_mask · mask_position" as l3d
+
+loop forever
+  cat -> gpu : idle_for() ≥ CATALOGUE_IDLE_S ?
+  alt busy
+    cat -> cat : sleep
+  else idle
+    cat -> db : uncatalogued(1)  (oldest first)
+    loop noun chunks of 16
+      cat -> gpu : detect_nouns(jpeg, nouns)  (IDLE: behind every other caller)
+    end
+    cat -> cat : drop < min score; one box per label and spot
+    loop each box
+      cat -> db : depth, session_frame, session_transform
+      cat -> l3d : 3D point (central half of the box)
+      cat -> db : objects(world, label)
+      cat -> cat : merge(): same label + world within 0.5 m → update; else new
+      opt new best view
+        cat -> gpu : segment(jpeg, box) → mask thumbnail
+      end
+      cat -> db : save_object
+    end
+    cat -> db : mark_catalogued(keyframe)
+  end
+end
+@enduml

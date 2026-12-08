@@ -122,6 +122,7 @@ class FakeStore:
         self.cache: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         self.depths: dict[str, float] = {}  # keyframe id → constant depth (m)
         self.worlds: dict[str, str] = {}  # session → world
+        self.transforms: dict[str, np.ndarray] = {}  # session → T_world_session (relocalised sessions)
         for kf in keyframes:
             (root / kf.jpeg_path).parent.mkdir(parents=True, exist_ok=True)
             (root / kf.jpeg_path).write_bytes(_jpeg())
@@ -144,6 +145,9 @@ class FakeStore:
 
     async def session_frame(self, session: str) -> SessionFrame:
         return SessionFrame(self.worlds.get(session, session), (0.0, 0.0, 1.0))
+
+    async def session_transform(self, session: str) -> np.ndarray | None:
+        return self.transforms.get(session)
 
     async def depth(self, keyframe: Keyframe) -> np.ndarray | None:
         d = self.depths.get(keyframe.id)
@@ -388,6 +392,19 @@ async def test_sightings_in_the_same_place_are_one_object_and_another_place_is_k
     assert [s.keyframe_id for s in result.sightings] == ["a", "c"]
     assert result.sightings[0].position is not None and result.sightings[0].position[0] == pytest.approx(2.0, abs=0.05)
     assert result.sightings[0].directions is None  # nobody's current pose: where, but no way there
+
+
+async def test_a_relocalised_session_is_placed_through_its_transform(tmp_path: Path) -> None:
+    store = FakeStore(tmp_path, [_posed("a", time.time() - 60, session="late")])
+    store.depths = {"a": 2.0}
+    shift = np.eye(4)
+    shift[1, 3] = 5.0
+    own = (await MemoryLocator(store, FakePerception({0: 0.9})).find("keys", phrase_en="keys")).sightings[0].position
+    store.worlds, store.transforms = {"late": "home"}, {"late": shift}
+    result = await MemoryLocator(store, FakePerception({0: 0.9})).find("keys", phrase_en="keys")
+    position = result.sightings[0].position
+    assert own is not None and position is not None and result.sightings[0].world == "home"
+    assert np.allclose(np.subtract(position, own), [0.0, 5.0, 0.0], atol=0.01)
 
 
 async def test_directions_come_from_the_asking_phone_in_the_same_world(tmp_path: Path) -> None:

@@ -25,6 +25,8 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 | [29 Guidance (Phase 4, on TUM)](29-guidance.md) | After a found answer: live directions, "Found it" with the mask (Grounding DINO + SAM 2 + depth, 3D check), tracking, "it may have moved"; the budget (SAM 2 video does not fit) and the evaluation (IoU 0.86, found ≤ 3 s 80 %, moved 100 %) |
 | [30 Smart querying (Phase 5)](30-smart-querying.md) | "The white book", "the chair with the teddy bear": attributes, near and place in the tool call, every box a candidate, SigLIP 2 attribute / near / place scores, the local Gemma picture check on close calls; TUM smoke set 93 % (baseline 57 %); the realme recording guide for the gate |
 | [31 The live pipeline under load (Phase 6)](31-live-load.md) | `load_live.py` (N phones + questions + guidance), the GPU worker's priority lock (question > guidance > live > keyframe), the shared guidance budget, no WebSocket compression; answers 1.3–1.6 s p50 at 1–4 phones, 2 keyframes/s at 4; py-spy profile; the native-app decision (not now) |
+| [32 Colour-only phones](32-colour-only.md) | Phones that send only colour: the depth / tracker benchmark (Depth Anything V2 Base + ORB/PnP chosen, RGB-D odometry dropped), the per-phone estimator, tracking segments, relocalising a session into the home world, the floor map + A* path, path guidance and the phone's guidance view |
+| [33 Objects and Guide me tabs](33-objects-guide.md) | The background object catalogue (80 nouns, idle GPU only, merged by label and 3D position, mask thumbnails), the Objects tab, the Guide me tab and its API |
 | [34 The phone page, decluttered](34-phone-ui.md) | The UI review (low vision, voice first): one primary action per screen, a Settings panel for language / voice / hands-free / record / technical status, Settings + Stop in the stream view, Arabic right-to-left, 48 px+ targets, "depth estimated by the laptop", the hidden full-screen guidance placeholder |
 | [24 Ask: voice and text, Arabic and English](24-ask-voice.md) | Speech to text (Whisper), Gemma 4 on llama.cpp with the `find_object` tool, text to speech, barge-in, the phone's hold-to-ask button, GPU memory |
 
@@ -42,11 +44,11 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 |---|---|
 | 0 Setup: environment, TUM data, geometry, frame source, replay, point-cloud check, MLflow + Langfuse wiring, DVC, Airflow pipeline, local stack | **Built**, final visual check pending |
 | 1 L1 temporal memory: keyframes, SigLIP embeddings in pgvector, query-time detection + SAM 2 mask, "seen 42 s ago" answers, Console Ask tab | **Built** ([26](26-memory.md)); the 30-query evaluation is pending |
-| 2 Small objects and speed: more frames searched, tile embeddings, ingest detection only if needed | Planned |
+| 2 Small objects and speed: more frames searched, tile embeddings, ingest detection only if needed | The object catalogue and Objects tab are **built** ([33](33-objects-guide.md)); small-object tiling is planned |
 | 3 L2 spatial memory: 3D positions from mask + depth + pose, grouped sightings, bearing + distance directions | **Built on TUM** ([27](27-spatial-memory.md)): median 11 cm, bearings 100 % within 30°; the phone AprilTag home frame is next |
-| 4 Re-acquisition and segmentation: live guidance, "Found it!" mask, tracking, moved-object handling | Planned |
-| 5 Smart querying: LLM query parsing, hybrid retrieval, VLM reranking | Planned |
-| 6 Real-time live pipeline: ARCore phone app streaming to the laptop, async workers, latency budget | Server side built: multi-phone ingest, GPU worker, metrics and UI ([09](09-server-and-ui.md)); phone app planned |
+| 4 Re-acquisition and segmentation: live guidance, "Found it!" mask, tracking, moved-object handling | **Built on TUM** ([29](29-guidance.md)), plus floor-path guidance and the Guide me tab ([32](32-colour-only.md), [33](33-objects-guide.md)) |
+| 5 Smart querying: LLM query parsing, hybrid retrieval, VLM reranking | **Built** ([30](30-smart-querying.md)); the realme gate waits on the recording |
+| 6 Real-time live pipeline: phone streaming to the laptop, async workers, latency budget | **Built** ([31](31-live-load.md)); colour-only phones estimated on the laptop ([32](32-colour-only.md)) |
 | 7 Robot integration: ROS 2, Nav2 paths (L3) | Planned |
 | 8 Evaluation and hardening (ongoing) | Planned |
 

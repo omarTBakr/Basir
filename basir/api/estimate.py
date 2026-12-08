@@ -7,6 +7,10 @@ for metric depth (caller `ESTIMATE`, between guidance and live frames), aligns i
 hands the completed frame (`header.estimated = True`) to `sink`, which runs the same fan-out as an AR phone's frame:
 live map, keyframe memory, current pose, guidance. Intrinsics come from the header when the phone knows them,
 otherwise from a field-of-view guess.
+
+With a `relocalise` callback (basir.memory.relocaliser), each tracking segment tries in the background to join the
+home world; once it has, its poses go out in home coordinates, in world `home`, under the memory session
+`<segment>.h` (the keyframes stored before the join keep their own poses and get the transform in the database).
 """
 
 from __future__ import annotations
@@ -40,7 +44,9 @@ TRACKING_LOST = Counter("basir_tracking_lost_total", "Colour-only frames the tra
 SEGMENTS = Counter("basir_tracking_segments_total", "Tracking restarts (new segment) of colour-only phones", ["device"])
 
 DepthFn = Callable[[bytes, int], Awaitable[tuple[bytes, dict[str, float]]]]
-Sink = Callable[[QueuedFrame, str], None]  # the completed frame and its world
+Sink = Callable[[QueuedFrame, str, str], None]  # the completed frame, its world and its memory session
+# (device, segment session, jpeg, colour intrinsics, T_session_cam, up) -> a basir.memory.relocaliser.Joined or None
+Relocalise = Callable[[str, str, bytes, CameraIntrinsics, Any, tuple[float, float, float]], Awaitable[Any]]
 
 
 def needs_estimate(frame: QueuedFrame) -> bool:
@@ -82,6 +88,7 @@ class ColourOnlyEstimator:
         depth_width: int = 256,
         hfov_deg: float = 65.0,
         tracker_factory: Callable[[CameraIntrinsics], Any] = FeatureTracker,
+        relocalise: Relocalise | None = None,
     ) -> None:
         self.device, self.session = device, session
         self.depth_fn, self.sink = depth_fn, sink
@@ -89,6 +96,9 @@ class ColourOnlyEstimator:
         self.depth_width, self.hfov_deg = depth_width, hfov_deg
         self.tracker_factory = tracker_factory
         self.tracker: Any = None
+        self.relocalise = relocalise
+        self.joined: dict[str, Any] = {}  # segment session -> Joined
+        self._relocating: asyncio.Task[None] | None = None
         self._latest: QueuedFrame | None = None
         self._ready = asyncio.Event()
         self.estimated = self.lost = self.skipped = self.failed = 0
@@ -111,11 +121,19 @@ class ColourOnlyEstimator:
             "skipped": self.skipped,
             "failed": self.failed,
             "segment": self.segment,
+            "joined": sorted(self.joined),
             "last_error": self.last_error,
         }
 
     async def run(self) -> None:
         WORKER_CALLER.set(ESTIMATE)
+        try:
+            await self._loop()
+        finally:
+            if self._relocating is not None:
+                self._relocating.cancel()
+
+    async def _loop(self) -> None:
         while True:
             await self._ready.wait()
             self._ready.clear()
@@ -149,20 +167,38 @@ class ColourOnlyEstimator:
                 logger.info("Colour-only tracking of %s restarted as segment %d", self.device, track.segment)
         if track.pose is None:
             return None
+        segment = segment_world(self.session, track.segment)
+        pose, world, up, memory_session = track.pose, segment, UP_IN_FIRST_CAMERA, segment
+        joined = self.joined.get(segment)
+        if joined is not None:
+            pose = joined.T_world_session @ track.pose
+            world, up, memory_session = joined.world, joined.up, f"{segment}.h"
+        elif self.relocalise is not None and (self._relocating is None or self._relocating.done()):
+            self._relocating = asyncio.create_task(self._relocalise(segment, frame.jpeg, k, track.pose))
         header = replace(
             frame.header,
-            pose=[float(v) for v in track.pose.flatten()],
+            pose=[float(v) for v in pose.flatten()],
             intrinsics={"fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "width": k.width, "height": k.height},
             depth=depth_header,
             jpeg_bytes=len(frame.jpeg),
-            up=list(UP_IN_FIRST_CAMERA),
-            world=segment_world(self.session, track.segment),
+            up=list(up),
+            world=world,
             estimated=True,
         )
         done = replace(frame, header=header, depth=depth_raw)
         self.estimated += 1
-        self.sink(done, header.world or self.session)
+        self.sink(done, world, memory_session)
         return done
+
+    async def _relocalise(self, segment: str, jpeg: bytes, k: CameraIntrinsics, pose: Any) -> None:
+        assert self.relocalise is not None
+        try:
+            joined = await self.relocalise(self.device, segment, jpeg, k, pose, UP_IN_FIRST_CAMERA)
+        except Exception as e:  # the database or the worker hiccupped: the next frame tries again
+            self.last_error = f"relocalise: {e!r}"
+            return
+        if joined is not None:
+            self.joined[segment] = joined
 
     def _track(self, frame: QueuedFrame, depth_raw: bytes, depth_header: dict[str, float]) -> tuple[Track, Any]:
         import numpy as np

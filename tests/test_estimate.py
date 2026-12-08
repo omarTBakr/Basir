@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 import json
+from typing import Any
 
 import cv2
 from fastapi.testclient import TestClient
@@ -138,7 +139,7 @@ def make_estimator(answers: list[Track], sink: list[tuple[QueuedFrame, str]]) ->
         return trackers[-1]
 
     return ColourOnlyEstimator(
-        "cam-a", "sess", fake_depth, lambda f, w: sink.append((f, w)), depth_width=64, tracker_factory=factory
+        "cam-a", "sess", fake_depth, lambda f, w, _s: sink.append((f, w)), depth_width=64, tracker_factory=factory
     )
 
 
@@ -201,7 +202,7 @@ def test_colour_only_frames_go_through_the_estimator(client: TestClient) -> None
     class Immediate(ColourOnlyEstimator):
         def offer(self, f: QueuedFrame) -> None:  # complete at once with a fixed pose
             done = replace(f, header=replace(f.header, pose=np.eye(4).flatten().tolist(), estimated=True))
-            self.sink(done, "sess-est")
+            self.sink(done, "sess-est", "sess-est")
 
     def factory(device: str, session: str, sink):  # type: ignore[no-untyped-def]
         made.append(Immediate(device, session, fake_depth, sink))
@@ -218,3 +219,81 @@ def test_colour_only_frames_go_through_the_estimator(client: TestClient) -> None
         assert len(made) == 1
     finally:
         state.estimate = None
+
+
+def test_after_joining_home_poses_go_out_in_home_coordinates() -> None:
+    from basir.memory.relocaliser import Joined
+
+    got: list[tuple[QueuedFrame, str, str]] = []
+    shift = np.eye(4)
+    shift[0, 3] = 3.0
+    asked: list[str] = []
+
+    async def relocalise(device, session, jpeg_bytes, k, pose, up):  # type: ignore[no-untyped-def]
+        asked.append(session)
+        return Joined("home", shift, (0.0, 0.0, 1.0))
+
+    trackers: list[FakeTracker] = []
+
+    def factory(k: CameraIntrinsics) -> FakeTracker:
+        trackers.append(FakeTracker(k, [Track(np.eye(4), 0, True, False)] * 3))
+        return trackers[-1]
+
+    est = ColourOnlyEstimator(
+        "cam-a",
+        "sess",
+        fake_depth,
+        lambda f, w, s: got.append((f, w, s)),
+        depth_width=64,
+        tracker_factory=factory,
+        relocalise=relocalise,
+    )
+    image = texture(8, 160, 120)
+
+    async def scenario() -> None:
+        await est.process(frame(0, image))  # own world; relocalisation starts in the background
+        await asyncio.sleep(0.01)
+        await est.process(frame(1, image))
+
+    asyncio.run(scenario())
+    assert asked == ["sess"] and est.stats()["joined"] == ["sess"]
+    assert [(w, s) for _, w, s in got] == [("sess", "sess"), ("home", "sess.h")]
+    second = got[1][0].header
+    assert second.pose is not None and second.pose[3] == pytest.approx(3.0) and second.up == [0.0, 0.0, 1.0]
+
+
+class RelocStore:
+    def __init__(self, home_up: tuple[float, float, float] | None) -> None:
+        self.home_up = home_up
+        self.joins: list[tuple[str, str, Any]] = []
+
+    async def world_up(self, world: str) -> tuple[float, float, float] | None:
+        return self.home_up
+
+    async def join_world(self, session: str, device: str, world: str, up: Any, transform: np.ndarray) -> None:
+        self.joins.append((session, world, transform))
+
+    async def nearest_views(self, embedding: np.ndarray, world: str, k: int) -> list[Any]:
+        return []
+
+
+class RelocPerception:
+    async def embed_images(self, jpegs: list[bytes]) -> np.ndarray:
+        return np.ones((len(jpegs), 4), np.float32)
+
+
+def test_the_first_session_claims_home_and_others_wait_for_a_match() -> None:
+    from basir.memory.relocaliser import Relocaliser
+
+    k = CameraIntrinsics(fx=100.0, fy=100.0, cx=80, cy=60, width=160, height=120)
+    jpeg_bytes = jpeg(texture(9, 160, 120))
+    empty = RelocStore(None)
+    joined = asyncio.run(
+        Relocaliser(empty, RelocPerception(), "home").offer("cam", "s1", jpeg_bytes, k, np.eye(4), (0, -1, 0))
+    )
+    assert joined is not None and joined.world == "home" and empty.joins[0][:2] == ("s1", "home")
+    busy = RelocStore((0.0, -1.0, 0.0))
+    reloc = Relocaliser(busy, RelocPerception(), "home", every_s=2.0)
+    assert asyncio.run(reloc.offer("cam", "s2", jpeg_bytes, k, np.eye(4), (0, -1, 0), now=10.0)) is None
+    assert busy.joins == []  # no stored views to match yet: stays its own world
+    assert reloc.sessions["s2"].last_try == 10.0

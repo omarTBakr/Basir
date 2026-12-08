@@ -9,7 +9,7 @@ design plan, plus the deployment decision taken since: a realme phone running AR
 
 ## Implementation status (living section, updated as work lands)
 
-_Last updated: 2026-12-07._ ✅ built on [`phase_0`](https://github.com/omarTBakr/Basir/tree/phase_0) · 🔄 being built on a work branch · ⏳ designed, not built.
+_Last updated: 2026-12-08._ ✅ built on [`phase_0`](https://github.com/omarTBakr/Basir/tree/phase_0) · 🔄 being built on a work branch · ⏳ designed, not built.
 
 | Area | Diagrams | Status |
 |---|---|---|
@@ -29,6 +29,9 @@ _Last updated: 2026-12-07._ ✅ built on [`phase_0`](https://github.com/omarTBak
 | Guidance (Phase 4, on TUM) | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png), [guidance (classes)](4_class_diagrams/guidance.png), [guidance (use cases)](2_use_case_diagrams/guidance.png) | 🔄 on `phase4_guidance` (2026-12-07): after a found answer, live directions on the asking phone (ring / edge arrow drawn by the phone in AR, card, spoken hints in English and Arabic), re-acquisition (Grounding DINO + SAM 2 + depth, found within 0.5 m, two agreeing checks), tracking by re-detecting near the live anchor, "it may have moved" → next sighting; Live tab overlay; no new GPU model (SAM 2 video does not fit). `scripts/eval_guidance.py`: mask IoU 0.86, found ≤ 3 s 80 %, moved 100 %, 3 false finds (cereal box, a Phase 3 placement error); [docs/29](../docs/29-guidance.md) |
 | Smart querying (Phase 5) | [query_where_is](3_sequence_diagrams/query_where_is.png), [query (classes)](4_class_diagrams/query.png) | 🔄 on `phase5_querying` (2026-12-07): `find_object` attributes / near / place (+ a parse fallback for descriptions left in the name), every distinct box a candidate, SigLIP 2 attribute / near / place scores, the local Gemma picture check on close calls (vision projector on the CPU, no extra VRAM); TUM smoke set 93 % end to end (baseline 57 %); the 30-query realme gate waits for a staged recording; [docs/30](../docs/30-smart-querying.md) |
 | Live pipeline under load (Phase 6) | [async_ingest](3_sequence_diagrams/async_ingest.png), [api_console](4_class_diagrams/api_console.png) | 🔄 on `phase6_live` (2026-12-07): `scripts/load_live.py`; GPU worker `PriorityLock` (question > guidance > live > keyframe, 1 s aging) with `basir_worker_wait/run_seconds{caller,kind}`; guidance check budget shared across phones (4/s); no WebSocket compression; plain answers 1.3–1.6 s p50 (≤ 2.2 s p95) at 1–4 simulated phones with guidance, 2 keyframes/s at 4; native app not needed; the realme live demo is the user's test; [docs/31](../docs/31-live-load.md) |
+| Colour-only phones (docs/32) | [colour_only_ingest](3_sequence_diagrams/colour_only_ingest.png), [relocalise](3_sequence_diagrams/relocalise.png), [colour_only (classes)](4_class_diagrams/colour_only.png), [07_colour_only_objects_guide](1_user_stories/07_colour_only_objects_guide.png) | 🔄 on `colour_only` (2026-12-08): the benchmark chose Depth Anything V2 Metric-Indoor Base + ORB/PnP (ATE 0.18–0.24 m on TUM; Open3D RGB-D odometry 0.5–0.7 m even on sensor depth, dropped); per-phone estimator at 4 Hz (GPU priority ESTIMATE), tracking segments, relocalisation into `HOME_WORLD` (two keyframes agree within 20 cm / 5°), floor grid + A* path guidance, the phone's guidance view (arrow, mini-map, Re-plan / I'm lost / Stop); the realme walk-through is the user's test; [docs/32](../docs/32-colour-only.md) |
+| Object catalogue, Objects and Guide me tabs (docs/33) | [catalogue_scan](3_sequence_diagrams/catalogue_scan.png), [guide_tab](3_sequence_diagrams/guide_tab.png), [catalogue_guide (classes)](4_class_diagrams/catalogue_guide.png) | 🔄 on `colour_only` (2026-12-08): background scan for 80 nouns at priority IDLE, only after the worker is quiet 0.5 s; merged by label + world within 0.5 m; mask thumbnails; Objects tab; Guide me tab (phone + object, Start / Re-plan / Stop, top-down drawing); [docs/33](../docs/33-objects-guide.md) |
+| Phone page decluttered (docs/34) | [04_phone_app](1_user_stories/04_phone_app.png) | 🔄 merged into `colour_only` from `phone_ui` (2026-12-08): one primary action per screen, Settings panel, Arabic RTL, 48 px+ targets, the guidance view; [docs/34](../docs/34-phone-ui.md) |
 | Robot integration | [06_robot_integration](1_user_stories/06_robot_integration.png) | ⏳ Phase 7 |
 
 ## Observability
@@ -57,6 +60,7 @@ different jar. `_style.iuml` holds the shared look.
 | Phone app: record, stream, display | [04_phone_app](1_user_stories/04_phone_app.png) |
 | Evaluation and development on the laptop | [05_evaluation_and_development](1_user_stories/05_evaluation_and_development.png) |
 | Robot integration (later phase, L3) | [06_robot_integration](1_user_stories/06_robot_integration.png) |
+| Colour-only phones, object catalogue, Guide me (*as built*) | [07_colour_only_objects_guide](1_user_stories/07_colour_only_objects_guide.png) |
 
 ## 2. Use case diagrams — `2_use_case_diagrams/`
 
@@ -84,6 +88,10 @@ different jar. `_style.iuml` holds the shared look.
 | Live map (as built): keyframe gate, voxel fusion, map viewer, save, idle eviction | [live_map](3_sequence_diagrams/live_map.png) |
 | Pipelines (as built): Phase 0 DAG on Airflow, MLflow parent/child runs, Console Pipelines tab | [pipeline_airflow](3_sequence_diagrams/pipeline_airflow.png) |
 | Replay a session and score it | [replay_eval](3_sequence_diagrams/replay_eval.png) |
+| Colour-only frame (as built): estimate depth on the GPU worker, ORB/PnP pose, relocalise, same fan-out | [colour_only_ingest](3_sequence_diagrams/colour_only_ingest.png) |
+| Relocalisation (as built): SigLIP 2 → home keyframes → ORB + PnP on stored depth → two agree → join | [relocalise](3_sequence_diagrams/relocalise.png) |
+| Object catalogue (as built): idle GPU → noun chunks → place → merge → thumbnail | [catalogue_scan](3_sequence_diagrams/catalogue_scan.png) |
+| Guide me tab (as built): Console → catalogue object → guidance with a floor path → phone view | [guide_tab](3_sequence_diagrams/guide_tab.png) |
 
 ## 4. Class diagrams — `4_class_diagrams/`
 
@@ -99,6 +107,8 @@ different jar. `_style.iuml` holds the shared look.
 | Smart querying (`Description`, `describe`, `Reranker`, *as built*, Phase 5) | [query](4_class_diagrams/query.png) |
 | Server and Console as built: apps, ingest, devices, live map, views, middleware (`basir.api`) | [api_console](4_class_diagrams/api_console.png) |
 | Pipelines as built: the Airflow DAG file, steps, runner, Airflow client (`basir.pipelines`, `dags/`) | [pipelines](4_class_diagrams/pipelines.png) |
+| Colour-only as built: MetricDepth, FeatureTracker, ColourOnlyEstimator, Relocaliser, relocalise, navigation | [colour_only](4_class_diagrams/colour_only.png) |
+| Catalogue and tabs as built: Catalogue, CatalogueObject, merge, store methods, objects / guide routers, LiveMapRoutes | [catalogue_guide](4_class_diagrams/catalogue_guide.png) |
 | Ask as built: session, LLM and speech clients, find_object tool and Locator, routes (`basir.ask`, `basir.api.ask`) | [ask](4_class_diagrams/ask.png) |
 
 ## 5. Deployment diagram — `5_deployment_diagrams/`

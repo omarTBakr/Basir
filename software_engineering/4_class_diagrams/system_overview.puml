@@ -43,6 +43,15 @@ package "basir.guidance" {
   class Reacquirer
   class Tracker
 }
+package "basir.estimate (built: see colour_only)" {
+  class "MetricDepth\n(DAv2 Base)" as MetricDepth
+  class FeatureTracker
+}
+package "catalogue + relocalisation (built: see catalogue_guide)" {
+  class Catalogue
+  class Relocaliser
+  class "navigation\n(FloorGrid, A*)" as Navigation
+}
 package "basir.core" {
   class Frame
   class Keyframe
@@ -55,6 +64,12 @@ Server --> Batcher
 Server --> MapManager
 Server --> QueryEngine
 Server --> GuidanceLoop
+Server --> FeatureTracker : colour-only phones
+Server ..> MetricDepth : GPU worker, ESTIMATE
+FeatureTracker ..> Relocaliser : join home
+Relocaliser --> MemoryStore
+Catalogue --> MemoryStore : objects (idle GPU)
+GuidanceLoop ..> Navigation : floor path
 GradioUI ..> Server : uses
 GradioUI ..> Pipeline : Pipelines tab (Airflow REST)
 Batcher ..> Embedder : Phase 1: SigLIP 2 (stub model today)

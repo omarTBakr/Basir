@@ -1,0 +1,31 @@
+@startuml
+!include ../_style.iuml
+title Colour-only frame — depth, pose, relocalisation, fan-out (as built, docs/32)
+autonumber "<b>0"
+
+participant "Phone\n(colour only)" as phone
+participant "Ingest\n_receive_frames" as ingest
+participant "ColourOnlyEstimator\n(one per connection)" as est
+participant "GPU worker\nestimate_depth (ESTIMATE)" as gpu
+participant "FeatureTracker\n(CPU thread)" as trk
+participant "Relocaliser\n(background task)" as rel
+participant "_fan_out\nmap · memory · pose · guidance" as fan
+
+phone -> ingest : JPEG, no depth, no pose
+ingest -> ingest : latest.publish, recorder, bus.put (live inference unchanged)
+ingest -> est : offer(frame)  (latest wins, never blocks)
+loop at most ESTIMATE_HZ
+  est -> gpu : estimate_depth(jpeg, 256)
+  gpu --> est : uint16 depth + header depth dict
+  est -> trk : track(rgb, depth)  (intrinsics: phone's or 65° guess)
+  trk --> est : Track(pose | None, segment, lost)
+  alt pose is None (lost)
+    est -> est : count lost; hold the frame back
+  else segment joined home
+    est -> fan : header(pose = T_home_session @ pose, world = home, estimated)\nmemory session = <segment>.h
+  else not joined yet
+    est ->> rel : offer(device, segment, jpeg, K, pose)  (≤ every 2 s)
+    est -> fan : header(pose, world = <segment>, up = -y of first camera, estimated)
+  end
+end
+@enduml

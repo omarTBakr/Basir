@@ -1,0 +1,76 @@
+@startuml
+!include ../_style.iuml
+title Colour-only phones — estimate, relocalise, navigate (as built, docs/32)
+
+package basir.estimate {
+  class MetricDepth {
+    +device
+    +load()
+    +__call__(rgb, width): depth_m
+  }
+  class FeatureTracker {
+    +intrinsics: CameraIntrinsics
+    +segment: int
+    +last_inliers: int
+    +track(rgb, depth_m): Track
+  }
+  class Track << (D,#dddddd) dataclass >> {
+    pose | None
+    segment
+    keyframe
+    lost
+  }
+  class "encode_depth(depth_m)" as enc << (F,#dddddd) function >>
+}
+package basir.api.estimate {
+  class ColourOnlyEstimator {
+    +device, session
+    +joined: dict[str, Joined]
+    +offer(frame)
+    +run()
+    +process(frame): QueuedFrame | None
+    +stats(): dict
+  }
+}
+package basir.memory {
+  class Relocaliser {
+    +home: str
+    +offer(device, session, jpeg, K, T_session_cam, up): Joined | None
+  }
+  class Joined << (D,#dddddd) dataclass >> {
+    world
+    T_world_session
+    up
+  }
+  class "PerceptionModel" as pm {
+    +estimate_depth(jpeg, width)
+    +detect_nouns(jpeg, nouns)
+  }
+}
+package basir.spatial {
+  class "relocalise.locate_in_view()" as liv << (F,#dddddd) function >>
+  class SessionAligner {
+    +add(fix, T_session_cam): T | None
+  }
+  class FloorGrid {
+    +cell(xyz) / point(cell)
+    +blocked, seen
+    +to_json()
+  }
+  class "navigation" as nav << (F,#dddddd) functions >> {
+    build_grid(points, up)
+    plan_path(grid, start, target)
+    next_step(path, T_world_cam, up): NextStep
+  }
+}
+ColourOnlyEstimator --> FeatureTracker
+ColourOnlyEstimator ..> pm : estimate_depth (GPU worker, ESTIMATE)
+ColourOnlyEstimator ..> Relocaliser : background task
+FeatureTracker --> Track
+pm --> MetricDepth
+pm ..> enc
+Relocaliser --> SessionAligner
+Relocaliser ..> liv
+Relocaliser --> Joined
+nav --> FloorGrid
+@enduml

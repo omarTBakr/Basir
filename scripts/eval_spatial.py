@@ -3,6 +3,11 @@
 
     python scripts/eval_spatial.py                 # remember fr1_room + fr1_desk, ask for every labelled object
     python scripts/eval_spatial.py --labels-only   # just the ground truth and an overlay per label (no GPU)
+    python scripts/eval_spatial.py --colour-only   # depth and pose hidden: estimated as for a colour-only phone
+
+With --colour-only (docs/32) the first sequence is fed with Depth Anything V2 depth, the ORB/PnP tracker's poses and
+a 65 degree field-of-view guess, anchored to the TUM world by its first frame's true pose (a home origin); the second
+must relocalise into the first one's keyframes on its own, and the transform it finds is scored against the truth.
 
 1. Ground truth from `eval/phase3/objects.yaml` (hand-placed points; see basir/spatial/evaluate.py).
 2. Both sequences are fed through the real keyframe path (gate, SigLIP 2, novelty, pgvector) into a
@@ -39,7 +44,8 @@ from basir.ingest.datasets.prepare import dataset_dir
 from basir.ingest.sources.tum import TUMDatasetSource
 from basir.memory.locator import MemoryLocator
 from basir.memory.models import mask_overlay
-from basir.memory.replay import FixedPose, feed, replay_memory
+from basir.memory.relocaliser import Relocaliser
+from basir.memory.replay import FixedPose, feed, feed_colour_only, replay_memory
 from basir.memory.store import memory_dsn
 from basir.spatial.evaluate import Truth, bearing_error, frame_at, ground_truth, load_labels, meets_targets, summarize
 from utilities.config import get_settings
@@ -87,7 +93,7 @@ def eval_dsn(settings: Any) -> str:
     return make_conninfo(memory_dsn(settings), dbname=EVAL_DB)
 
 
-async def run(out: Path, labels_only: bool, first_k_arg: int = 0) -> int:
+async def run(out: Path, labels_only: bool, first_k_arg: int = 0, colour_only: bool = False) -> int:
     settings = get_settings()
     cfg = load_labels(LABELS)
     roots = {seq: dataset_dir(seq) for seq in cfg["sequences"]}
@@ -100,15 +106,31 @@ async def run(out: Path, labels_only: bool, first_k_arg: int = 0) -> int:
         print(f"Label overlays in {out}")
         return 0
 
-    with start_run(EXPERIMENT, run_name=f"phase3-{time.strftime('%Y%m%d-%H%M%S')}"):
-        set_tags({"phase": "3", "world": cfg["world"]})
+    prefix = "colour-only" if colour_only else "phase3"
+    extra: dict[str, float] = {}
+    with start_run(EXPERIMENT, run_name=f"{prefix}-{time.strftime('%Y%m%d-%H%M%S')}"):
+        set_tags({"phase": "3", "world": cfg["world"], "colour_only": str(colour_only).lower()})
         keyframe_dir = settings.keyframe_path.parent / "keyframes_eval"
         async with replay_memory(settings, eval_dsn(settings), keyframe_dir) as memory:
             for session in await memory.store.sessions(limit=1000):  # a fresh memory every run
                 await memory.store.delete_session(session["session"])
             fed = {}
-            for seq, root in roots.items():
-                fed[seq] = await feed(memory, root, device=seq.replace("/", "-"))
+            for i, (seq, root) in enumerate(roots.items()):
+                if colour_only:
+                    relocaliser = Relocaliser(memory.store, memory.perception, cfg["world"]) if i else None
+                    c = await feed_colour_only(memory, root, device=seq.replace("/", "-"), relocaliser=relocaliser)
+                    fed[seq] = c.fed
+                    tag = seq.replace("/", "_")
+                    extra |= {f"{tag}_tracked": c.tracked, f"{tag}_ate_m": c.ate_m}
+                    if c.join_error_m is not None:
+                        extra |= {
+                            f"{tag}_joined_after_s": float(c.joined_after_s or 0.0),
+                            f"{tag}_join_error_m": c.join_error_m,
+                            f"{tag}_join_error_deg": float(c.join_error_deg or 0.0),
+                        }
+                    print(f"{seq}: colour-only {json.dumps({k: round(v, 3) for k, v in extra.items() if tag in k})}")
+                else:
+                    fed[seq] = await feed(memory, root, device=seq.replace("/", "-"))
                 print(
                     f"{seq}: {fed[seq].offered} candidates → {fed[seq].stored} keyframes ({fed[seq].blurred} blurred)"
                 )
@@ -138,7 +160,7 @@ async def run(out: Path, labels_only: bool, first_k_arg: int = 0) -> int:
             "detect_p50_s": float(np.median(full["detect"])),
             "place_p50_s": float(np.median(full["place"])),
             "keyframes": float(sum(f.stored for f in fed.values())),
-        }
+        } | extra
         if staged := passes.get("staged"):
             same = [_same_place(a, b) for a, b in zip(full["rows"], staged["rows"], strict=True)]
             staged_summary = summarize(staged["errors"], staged["bearings"])
@@ -155,7 +177,13 @@ async def run(out: Path, labels_only: bool, first_k_arg: int = 0) -> int:
                 a["staged"] = {k: b[k] for k in ("estimate", "error_m", "keyframe", "stages", "cold_s")} | {"same": ok}
         passed = meets_targets(summary)
         log_params(
-            {"objects": len(truths), "query_poses": len(poses), "top_k": settings.locate_top_k, "first_k": first_k_arg}
+            {
+                "objects": len(truths),
+                "query_poses": len(poses),
+                "top_k": settings.locate_top_k,
+                "first_k": first_k_arg,
+                "colour_only": colour_only,
+            }
         )
         log_metrics(summary)
         set_tags({"targets_met": str(passed).lower()})
@@ -261,11 +289,12 @@ def main(argv: list[str] | None = None) -> int:
         "--first-k", type=int, default=8, help="Also run with two-stage detection, this many first (0 = skip)."
     )
     parser.add_argument("--out", type=Path, help="Folder for the overlays and results.json (default: a temp dir).")
+    parser.add_argument("--colour-only", action="store_true", help="Hide depth and pose: estimate them (docs/32).")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
     out = args.out or Path(tempfile.mkdtemp(prefix="basir-phase3-"))
     out.mkdir(parents=True, exist_ok=True)
-    return asyncio.run(run(out, args.labels_only, args.first_k))
+    return asyncio.run(run(out, args.labels_only, args.first_k, args.colour_only))
 
 
 if __name__ == "__main__":

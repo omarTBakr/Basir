@@ -77,6 +77,9 @@ class Store:
     async def session_frame(self, session: str) -> SessionFrame:
         return SessionFrame(session, (0.0, 0.0, 1.0))
 
+    async def session_transform(self, session: str) -> np.ndarray | None:
+        return None
+
     async def depth(self, keyframe: Keyframe) -> np.ndarray | None:
         return None
 

@@ -79,7 +79,7 @@ class IngestState:
     poses: dict[str, CurrentPose] = field(default_factory=dict)  # each phone's latest pose, for directions
     guidance: Any = None  # basir.guidance.manager.GuidanceManager, when guidance is on
     # colour-only phones (docs/32): makes a ColourOnlyEstimator(device, session, sink); None = such frames get none
-    estimate: Callable[[str, str, Callable[[QueuedFrame, str], None]], ColourOnlyEstimator] | None = None
+    estimate: Callable[[str, str, Callable[[QueuedFrame, str, str], None]], ColourOnlyEstimator] | None = None
     estimators: dict[str, ColourOnlyEstimator] = field(default_factory=dict)  # by device, while connected
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
@@ -322,13 +322,13 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 )
             if needs_estimate(frame) and state.estimate is not None:
                 if estimator is None:
-                    sink = functools.partial(_fan_out, state, memory_session)
+                    sink = functools.partial(_fan_out, state)
                     estimator = state.estimate(device, memory_session, sink)
                     state.estimators[device] = estimator
                     estimator_task = asyncio.create_task(estimator.run())
                 estimator.offer(frame)
             else:
-                _fan_out(state, memory_session, frame, header.world or memory_session)
+                _fan_out(state, frame, header.world or memory_session, memory_session)
             dropped = state.bus.put(frame)
             session.record_received(dropped, frame.received_wall)
             FRAMES_RECEIVED.labels(device).inc()
@@ -344,12 +344,12 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
             del state.estimators[device]
 
 
-def _fan_out(state: IngestState, memory_session: str, frame: QueuedFrame, world: str) -> None:
-    """A frame with whatever geometry it has (the phone's, or estimated): live map, memory, pose, guidance."""
+def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -> None:
+    """A frame with whatever geometry it has (the phone's, or estimated): live map, memory, pose, guidance.
+
+    `session`: the memory session its keyframes go to (an estimated frame's tracking segment has its own)."""
     header = frame.header
     state.maps.submit(frame)
-    # an estimated frame's tracking segment is its own memory session (its world is stored per session)
-    session = header.world if header.estimated and header.world else memory_session
     if state.memory is not None:
         state.memory.offer(
             frame.device,

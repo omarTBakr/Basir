@@ -437,13 +437,47 @@ class MemoryStore:
             return None
         return np.asarray(row[0], dtype=np.float64).reshape(4, 4)
 
-    async def join_world(self, session: str, world: str, up: Sequence[float], T_world_session: np.ndarray) -> None:
-        """Relocalisation: the session's poses are now in `world` through `T_world_session`."""
+    async def join_world(
+        self, session: str, device: str, world: str, up: Sequence[float], T_world_session: np.ndarray
+    ) -> None:
+        """Relocalisation: the session's poses are now in `world` through `T_world_session` (row made if new)."""
+        transform = [float(v) for v in np.asarray(T_world_session).flatten()]
         async with self._pool.connection() as conn:
             await conn.execute(
-                "UPDATE memory_sessions SET world = %s, world_up = %s, t_world_session = %s WHERE session = %s",
-                (world, list(up), [float(v) for v in np.asarray(T_world_session).flatten()], session),
+                "INSERT INTO memory_sessions (session, device, world, world_up, t_world_session)"
+                " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (session) DO UPDATE SET world = EXCLUDED.world,"
+                " world_up = EXCLUDED.world_up, t_world_session = EXCLUDED.t_world_session",
+                (session, device, world, list(up), transform),
             )
+        self._sessions_known.add(session)
+
+    async def world_up(self, world: str) -> tuple[float, float, float] | None:
+        """The up axis of a world (from its first session), or None when no session is in it yet."""
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT world_up FROM memory_sessions WHERE world = %s ORDER BY created LIMIT 1", (world,)
+                )
+            ).fetchone()
+        if row is None:
+            return None
+        up = [float(v) for v in row[0]]
+        return (up[0], up[1], up[2])
+
+    async def nearest_views(self, image_embedding: np.ndarray, world: str, k: int) -> list[Keyframe]:
+        """The `k` keyframes of `world` that look most like an image and have depth and a pose (relocalisation)."""
+        vector = np.asarray(image_embedding, dtype=np.float32)
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT k.id, k.device, k.session, extract(epoch from k.t_wall), k.jpeg_path, k.width, k.height,"
+                    " k.pose, k.depth_path, 1 - (k.embedding <=> %s), k.intrinsics FROM keyframes k"
+                    " JOIN memory_sessions s ON s.session = k.session WHERE s.world = %s"
+                    " AND k.depth_path IS NOT NULL AND k.pose IS NOT NULL ORDER BY k.embedding <=> %s LIMIT %s",
+                    (vector, world, vector, k),
+                )
+            ).fetchall()
+        return [_keyframe(r[:9], similarity=float(r[9]), intrinsics=r[10]) for r in rows]
 
 
 def _object(r: Any) -> CatalogueObject:

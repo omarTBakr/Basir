@@ -17,6 +17,10 @@ participant "Guidance loop" as guide
 user -> phone : walks around
 loop every camera frame
   phone -> api : JPEG + pose + depth + K
+  opt colour-only phone (docs/32)
+    api -> perc : estimate_depth (Depth Anything V2 Base)
+    api -> api : ORB/PnP tracker → pose; relocalise into the home world
+  end
   api -> api : KeyframeSelector (time / motion / view change)
   opt keyframe
     api -> kq : enqueue (drop oldest if full)
@@ -25,6 +29,9 @@ end
 kq -> perc : keyframe
 perc -> perc : SigLIP 2 embedding of the whole keyframe
 perc -> mem : store row (embedding, time, pose) + JPEG + depth\n(near-duplicates skipped)
+opt GPU idle (docs/33)
+  perc -> mem : catalogue: detect 80 household nouns, merge by label + 3D place → objects (Objects tab)
+end
 
 == Ask ==
 user -> phone : "Where is my water bottle?"
@@ -46,8 +53,8 @@ end note
 == Guide until found ==
 api -> guide : start(sighting)
 loop every pose update
-  guide -> guide : recompute directions
-  guide --> phone : directions
+  guide -> guide : recompute directions; floor path (A* on the live map, ≤ every 2 s)
+  guide --> phone : directions / "go forward 2 m, then turn left" + mini-map
   opt object projects inside the image
     guide -> guide : detect in region → SAM mask → embedding check
     alt confirmed

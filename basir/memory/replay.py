@@ -148,3 +148,132 @@ async def replay_memory(
             await memory.stop()
         await store.close()
         await asyncio.to_thread(backend.stop)
+
+
+@dataclass
+class ColourOnlyFed:
+    """A sequence fed as a colour-only phone would be: estimated depth and pose (docs/32)."""
+
+    fed: Fed
+    tracked: float  # share of frames the tracker kept in its first segment
+    ate_m: float  # camera positions vs the ground truth, after the anchor / relocalisation (no scale fit)
+    joined_after_s: float | None  # relocalised: seconds of the sequence until two keyframes agreed
+    join_error_m: float | None  # relocalised: median position error of the joined trajectory vs the truth
+    join_error_deg: float | None
+
+
+async def feed_colour_only(
+    memory: KeyframeMemory,
+    root: Path,
+    device: str,
+    *,
+    stride: int = 4,
+    hfov_deg: float = 65.0,
+    depth_width: int = 256,
+    relocaliser: object | None = None,
+) -> ColourOnlyFed:
+    """Feed `root` with its depth and pose hidden: the laptop's estimates replace them.
+
+    Without `relocaliser` the sequence is anchored to the TUM world by its first frame's true pose (one rigid
+    transform, as a home origin would be: the evaluation needs ground-truth coordinates). With one (a
+    `basir.memory.relocaliser.Relocaliser` for the TUM world), the sequence must find its own way in: its frames are
+    tracked first, offered to the relocaliser in sequence time until it joins, then all are stored in home
+    coordinates under `<session>.h`."""
+    import numpy as np
+
+    from basir.api.estimate import guess_intrinsics
+    from basir.estimate.tracker import UP_IN_FIRST_CAMERA, FeatureTracker, rotation_deg
+
+    frames = [f for f in TUMDatasetSource(root, stride=stride, require_pose=False) if f.pose is not None]
+    if not frames:
+        raise ValueError(f"No posed frames in {root}")
+    h, w = frames[0].rgb.shape[:2]
+    k = guess_intrinsics(w, h, hfov_deg)
+    kd = {"fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "width": k.width, "height": k.height}
+    tracker = FeatureTracker(k)
+    session = f"colour_{device}_{time.strftime('%Y%m%d-%H%M%S')}"
+    world = tum_world(root)
+    kept: list[tuple[Frame, bytes, bytes, dict[str, float], np.ndarray]] = []
+    for frame in frames:
+        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            continue
+        jpeg = buf.tobytes()
+        raw, meta = await memory.perception.estimate_depth(jpeg, depth_width)
+        depth_m = np.frombuffer(raw, "<u2").reshape(int(meta["height"]), int(meta["width"])) * meta["scale"]
+        track = tracker.track(frame.rgb, depth_m.astype(np.float32))
+        if track.pose is None or track.segment != 0:
+            continue
+        kept.append((frame, jpeg, raw, meta, track.pose))
+    if len(kept) < 3:
+        raise ValueError(f"the tracker kept only {len(kept)} frames of {root.name}")
+
+    joined_after_s = join_error_m = join_error_deg = None
+    if relocaliser is None:
+        anchor = kept[0][0].pose.matrix @ np.linalg.inv(kept[0][4])  # type: ignore[union-attr]
+        store_session = session
+    else:
+        anchor = None
+        t0 = kept[0][0].timestamp
+        for frame, jpeg, _raw, _meta, pose in kept:
+            joined = await relocaliser.offer(  # type: ignore[attr-defined]
+                device, session, jpeg, k, pose, UP_IN_FIRST_CAMERA, now=frame.timestamp
+            )
+            if joined is not None:
+                anchor, joined_after_s = joined.T_world_session, frame.timestamp - t0
+                break
+        if anchor is None:
+            raise ValueError(f"{root.name} never relocalised into {world}")
+        store_session = f"{session}.h"
+        errs = [np.linalg.norm((anchor @ p)[:3, 3] - f.pose.matrix[:3, 3]) for f, *_, p in kept]  # type: ignore[union-attr]
+        rots = [rotation_deg(np.linalg.inv(f.pose.matrix) @ anchor @ p) for f, *_, p in kept]  # type: ignore[union-attr]
+        join_error_m, join_error_deg = float(np.median(errs)), float(np.median(rots))
+    world_poses = [anchor @ p for *_, p in kept]
+    ate = float(
+        np.sqrt(
+            np.mean(
+                [
+                    np.sum((wp[:3, 3] - f.pose.matrix[:3, 3]) ** 2)
+                    for wp, (f, *_r) in zip(world_poses, kept, strict=True)
+                ]
+            )
+        )  # type: ignore[union-attr]
+    )
+    before = memory.phones.get(device)
+    stored0 = before.stored if before else 0
+    blurred0 = before.gate.blurred if before else 0
+    t_end = kept[-1][0].timestamp
+    wall_end = time.time()
+    offered = 0
+    for (frame, jpeg, raw, meta, _pose), wp in zip(kept, world_poses, strict=True):
+        while memory.queue.full():
+            await asyncio.sleep(0.02)
+        offered += memory.offer(
+            device,
+            store_session,
+            jpeg,
+            wall_end - (t_end - frame.timestamp),
+            frame.timestamp,
+            wp.reshape(-1).tolist(),
+            kd,
+            raw,
+            meta,
+            list(TUM_UP),
+            world,
+        )
+    while not memory.queue.empty():
+        await asyncio.sleep(0.1)
+    await asyncio.sleep(1.0)
+    phone = memory.phones[device]
+    last = kept[-1][0]
+    fed = Fed(
+        store_session,
+        [f for f, *_ in kept],
+        offered,
+        phone.stored - stored0,
+        phone.gate.blurred - blurred0,
+        world,
+        frame_pose(root, last, device, store_session),
+        wall_end - t_end,
+    )
+    return ColourOnlyFed(fed, len(kept) / len(frames), ate, joined_after_s, join_error_m, join_error_deg)

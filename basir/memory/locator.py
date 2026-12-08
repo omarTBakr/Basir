@@ -386,6 +386,7 @@ class MemoryLocator:
         The best one's mask is cached, so its sighting picture reuses it.
         """
         frames: dict[str, SessionFrame] = {}
+        transforms: dict[str, np.ndarray | None] = {}
         for i, c in enumerate(candidates):
             kf = c.keyframe
             K, pose = kf.K, kf.pose_matrix
@@ -405,11 +406,14 @@ class MemoryLocator:
                     logger.warning("SAM 2 mask for keyframe %s failed, using the box: %s", kf.id, e)
             if mask is None or not mask.any():
                 mask = box_mask((kf.height, kf.width), c.box)
+            if kf.session not in frames:
+                frames[kf.session] = await self.store.session_frame(kf.session)
+                transforms[kf.session] = await self.store.session_transform(kf.session)
+            if (transform := transforms[kf.session]) is not None:
+                pose = transform @ pose  # a relocalised session: its own poses, mapped into its world (docs/32)
             position = mask_position(mask, depth, K, pose)
             if position is None:
                 continue
-            if kf.session not in frames:
-                frames[kf.session] = await self.store.session_frame(kf.session)
             c.position, c.world = position.xyz, frames[kf.session].world
             timings.placed += 1
 
@@ -524,3 +528,4 @@ def _observe(timings: LocateTimings) -> None:
     LOCATE_SECONDS.labels("place").observe(timings.place_s)
     if timings.describe_s:
         LOCATE_SECONDS.labels("describe").observe(timings.describe_s)
+

@@ -10,6 +10,8 @@ package basir.guidance {
     +submit(frame: QueuedFrame, world)
     +stop(device, why)
     +stop_sink(sink, why)
+    +replan(device): bool
+    +route_for: device -> Route (floor path, docs/32)
     +view(device): dict | None
     +close()
   }
@@ -28,6 +30,9 @@ package basir.guidance {
     +last_check: Check | None
     +step(frame, now): list[event]
     +check_now()
+    +route: Route | None
+    +path: floor waypoints | None
+    +replan()
     +stop(why): event
   }
   class Reacquirer {

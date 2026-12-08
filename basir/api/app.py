@@ -47,6 +47,7 @@ from basir.guidance.ask import AskGuide
 from basir.guidance.manager import GuidanceManager, GuidanceOptions
 from basir.memory.catalogue import Catalogue, load_nouns
 from basir.memory.locator import MemoryLocator
+from basir.memory.relocaliser import Relocaliser
 from basir.memory.service import WorkerPerception, open_memory, perception_options
 from basir.pipelines.airflow_client import credentials
 from basir.query.rerank import reranker_from
@@ -54,9 +55,19 @@ from utilities.config import Settings, get_settings
 
 
 def _colour_only_estimator(
-    device: str, session: str, sink: Any, *, depth_fn: Any, hz: float, depth_width: int, hfov_deg: float
+    device: str,
+    session: str,
+    sink: Any,
+    *,
+    depth_fn: Any,
+    relocalise: Any,
+    hz: float,
+    depth_width: int,
+    hfov_deg: float,
 ) -> ColourOnlyEstimator:
-    return ColourOnlyEstimator(device, session, depth_fn, sink, hz=hz, depth_width=depth_width, hfov_deg=hfov_deg)
+    return ColourOnlyEstimator(
+        device, session, depth_fn, sink, hz=hz, depth_width=depth_width, hfov_deg=hfov_deg, relocalise=relocalise
+    )
 
 
 def create_app(settings: Settings | None = None, backend: InferenceBackend | None = None) -> FastAPI:
@@ -108,9 +119,16 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
         app.state.ask.on_sighting = functools.partial(_mark_sighting, app.state.ingest)
         if settings.estimate and getattr(engine, "perception", False):
             depth_fn = (memory.perception if memory is not None else WorkerPerception(engine)).estimate_depth
+            relocaliser = (
+                Relocaliser(memory.store, memory.perception, settings.home_world)
+                if memory is not None and settings.home_world
+                else None
+            )
+            app.state.relocaliser = relocaliser
             app.state.ingest.estimate = functools.partial(
                 _colour_only_estimator,
                 depth_fn=depth_fn,
+                relocalise=relocaliser.offer if relocaliser is not None else None,
                 hz=settings.estimate_hz,
                 depth_width=settings.estimate_depth_width,
                 hfov_deg=settings.estimate_hfov_deg,
