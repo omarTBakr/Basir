@@ -40,15 +40,16 @@ with blue liquid inside and a white crest, with a halo that grows with the sound
 | grey and still, 🔇 | Microphone muted · tap the orb |
 | orange, ⚠ | Reconnecting to the laptop… |
 
-The bottom bar has the answer language (Auto → English → العربية), spoken answers on or off,
-**● Record** and **Stop**. The top bar shows frames/s, the laptop's latency and a red **REC**
-while recording.
+The bottom bar has **Settings** and **Stop**. Settings holds the answer language, spoken answers,
+hands-free, **● Record** and the technical status (frames/s, latency, depth, battery). The top bar
+says where the depth comes from ("depth estimated by the laptop" without phone depth) and shows a
+red **REC** while recording. Layout and the Arabic right-to-left mode: [34](34-phone-ui.md).
 
 ### The Ask card (not streaming)
 
 Below the streaming buttons, the **Ask Basir** card works without a stream:
 - **Hold mode** (the default): hold, talk, release.
-- **Hands-free**: tap once and it listens all the time, like the bubble.
+- **Hands-free** (in Settings): it listens all the time, like the bubble.
 
 The language and voice settings are shared with the bubble and remembered on the phone.
 **Vibration** marks a press, the start of an answer, an interruption and errors. Every

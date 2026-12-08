@@ -4,6 +4,9 @@
 // (colour only from the camera, colour + depth + pose in AR), and offer to resume AR after the page
 // was in the background. While streaming, the screen shows the camera with Basir's always-listening
 // mic bubble at the bottom (phone/ask.js), told about the stream by a "basir-stream" window event.
+// Language, spoken answers, hands-free, recording and the technical numbers live in one Settings panel,
+// which moves into the stream overlay while streaming (WebXR's DOM overlay shows only that subtree).
+// The interface follows the answer language: Arabic turns the page right-to-left (window.BasirI18n).
 (() => {
   const $ = (id) => document.getElementById(id);
   const store = {
@@ -13,6 +16,61 @@
   };
   const AR_FPS = 5, CAMERA_FPS = 10, MIN_FPS = 1, COLOUR_WIDTH = 640, DEPTH_WIDTH = 160, MAX_BUFFERED = 1 << 20;
   const RECONNECT_FOR_MS = 3 * 60 * 1000, STATUS_EVERY_MS = 10000, ADAPT_EVERY_MS = 2000;
+
+  // ---- interface language: English, or Arabic right-to-left (phone/ask.js uses it too) ----
+  const STRINGS = {
+    en: {
+      title: "Basir", settings: "Settings", close: "Close", connecting: "Connecting", "connecting-text": "Talking to the laptop…",
+      pairing: "Approve this phone", "pairing-text": "On the laptop, open Devices and press Approve next to this code:",
+      "pairing-wait": "This screen moves on by itself once you approve.",
+      ready: "Ready", "ready-text": "Point the phone around the room. Basir maps it and answers your questions.",
+      start: "Start", "camera-only": "Camera only (no depth)", paused: "Paused", resume: "Resume", stop: "Stop",
+      ask: "Ask Basir", "ask-hint": "Hold the button and ask: “Where is my water bottle?”", problem: "Problem", retry: "Try again",
+      replan: "Re-plan", lost: "I'm lost", language: "Language", auto: "Auto", technical: "Technical status",
+      voice: "Spoken answers", free: "Hands-free", on: "on", off: "off", record: "● Record this session", recording: "■ Stop recording",
+      "stream-depth": "Streaming · depth from the phone", "stream-laptop": "Streaming · depth estimated by the laptop",
+      reconnecting: "Reconnecting to the laptop…", "ar-paused": "AR paused while the page was in the background. Tap Resume.",
+      hold: "Hold to ask", release: "Release to send", "stop-answer": "Stop answer", "start-listening": "Start listening", "stop-listening": "Stop listening",
+      "st-tap": "Tap to start listening", "st-ready": "Ready · hold the button and ask", "st-novoice": "Voice is off on the laptop · ask in the Console",
+      "st-muted": "Microphone muted · tap the bubble", "st-listen": "Listening… just talk", "st-listen-hold": "Listening… release to send",
+      "st-hearing": "Hearing you…", "st-thinking": "Thinking…", "st-speaking": "Speaking… talk or tap to interrupt", "st-speaking-hold": "Speaking… tap to stop",
+      "st-offline": "Reconnecting to the laptop…", "st-error": "Something went wrong", found: "found",
+      seen: "seen", missed: "Didn't catch that.", looking: "Looking for", you: "You",
+    },
+    ar: {
+      title: "بصير", settings: "الإعدادات", close: "إغلاق", connecting: "جارٍ الاتصال", "connecting-text": "جارٍ الاتصال باللابتوب…",
+      pairing: "وافق على هذا الهاتف", "pairing-text": "على اللابتوب افتح «الأجهزة» واضغط «موافقة» بجانب هذا الرمز:",
+      "pairing-wait": "ستنتقل هذه الشاشة وحدها بعد الموافقة.",
+      ready: "جاهز", "ready-text": "حرّك الهاتف حول الغرفة. بصير يرسم خريطتها ويجيب عن أسئلتك.",
+      start: "ابدأ", "camera-only": "الكاميرا فقط (بدون عمق)", paused: "متوقف مؤقتًا", resume: "استئناف", stop: "إيقاف",
+      ask: "اسأل بصير", "ask-hint": "اضغط مطولًا على الزر واسأل: «وين زجاجة المية؟»", problem: "مشكلة", retry: "حاول مرة أخرى",
+      replan: "خطة جديدة", lost: "تُهت", language: "اللغة", auto: "تلقائي", technical: "الحالة التقنية",
+      voice: "الإجابات المنطوقة", free: "بدون يدين", on: "تشغيل", off: "إيقاف", record: "● سجّل هذه الجلسة", recording: "■ أوقف التسجيل",
+      "stream-depth": "بث مباشر · العمق من الهاتف", "stream-laptop": "بث مباشر · العمق يقدّره اللابتوب",
+      reconnecting: "إعادة الاتصال باللابتوب…", "ar-paused": "توقف الواقع المعزز عندما خرجت من الصفحة. اضغط «استئناف».",
+      hold: "اضغط مطولًا للسؤال", release: "اترك للإرسال", "stop-answer": "أوقف الإجابة", "start-listening": "ابدأ الاستماع", "stop-listening": "أوقف الاستماع",
+      "st-tap": "اضغط لبدء الاستماع", "st-ready": "جاهز · اضغط مطولًا واسأل", "st-novoice": "الصوت متوقف على اللابتوب · اسأل من لوحة التحكم",
+      "st-muted": "الميكروفون مكتوم · اضغط الدائرة", "st-listen": "أستمع… تكلّم", "st-listen-hold": "أستمع… اترك للإرسال",
+      "st-hearing": "أسمعك…", "st-thinking": "أفكر…", "st-speaking": "أتكلم… تكلّم أو اضغط للمقاطعة", "st-speaking-hold": "أتكلم… اضغط للإيقاف",
+      "st-offline": "إعادة الاتصال باللابتوب…", "st-error": "حدث خطأ", found: "وجدته",
+      seen: "شوهدت", missed: "لم أفهم، أعد من فضلك.", looking: "أبحث عن", you: "أنت",
+    },
+  };
+  const uiLang = () => {
+    const chosen = store.get("basir-ask-lang");
+    if (chosen === "ar" || chosen === "en") return chosen;
+    return (navigator.language || "en").toLowerCase().startsWith("ar") ? "ar" : "en";
+  };
+  const t = (key) => STRINGS[uiLang()][key] ?? STRINGS.en[key] ?? key;
+  function applyLang() {
+    const lang = uiLang();
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+    for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
+    if (!recording) $("record").textContent = t("record");
+    if (mode) { setStreamText(reconnectStarted ? t("reconnecting") : statusLine()); $("mode-text").textContent = resumeAR ? t("ar-paused") : modeText(); }
+  }
+  window.BasirI18n = { t, apply: () => applyLang(), lang: uiLang };
 
   // ---- keep the screen on while streaming or listening (phone/ask.js uses it too) ------
   const wake = {
@@ -51,6 +109,25 @@
   if (!device) { device = `phone-${Math.random().toString(36).slice(2, 6)}`; store.set("basir-device", device); }
   $("who").textContent = `${model} · ${device}`;
 
+  // ---- Settings panel ----------------------------------------------------------------
+  let settingsOpener = null;
+  function openSettings(e) {
+    settingsOpener = e && e.currentTarget;
+    $("settings").hidden = false;
+    $("close-settings").focus();
+  }
+  function closeSettings() {
+    if ($("settings").hidden) return;
+    $("settings").hidden = true;
+    if (settingsOpener && settingsOpener.isConnected) settingsOpener.focus();
+  }
+  $("open-settings").addEventListener("click", openSettings);
+  $("overlay-settings").addEventListener("click", openSettings);
+  $("close-settings").addEventListener("click", closeSettings);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSettings(); });
+  // While streaming the panel has to be inside #overlay to be visible in AR; otherwise it belongs to the page.
+  const placeSettings = (inOverlay) => (inOverlay ? $("overlay") : document.body).appendChild($("settings"));
+
   function show(id) {
     for (const s of ["connecting", "pairing", "ready", "streaming", "error"]) $(`s-${s}`).hidden = s !== id;
   }
@@ -83,11 +160,12 @@
     $("s-ask").hidden = false;  // asking works once paired, streaming or not (phone/ask.js)
     let ar = false;
     try { ar = !!(navigator.xr && await navigator.xr.isSessionSupported("immersive-ar")); } catch (e) {}
+    // One primary Start: AR when the phone has it, the camera otherwise (and then no word about AR).
     $("start-ar").hidden = !ar;
-    $("ready-text").textContent = ar
-      ? "This phone is paired and supports AR: stream colour, depth and its position, so the laptop can build the 3D map."
-      : "This phone is paired. Its browser has no AR (WebXR), so it can send colour only.";
-    $("ar-note").textContent = ar ? "AR needs Google Play Services for AR (ARCore). Depth needs a phone with the ARCore Depth API." : "For depth and the 3D map use Chrome on an ARCore phone.";
+    $("start-camera").className = ar ? "link" : "primary";
+    $("start-camera").dataset.i18n = ar ? "camera-only" : "start";
+    $("start-camera").textContent = t($("start-camera").dataset.i18n);
+    $("ar-note").textContent = ar ? "AR needs Google Play Services for AR (ARCore). Depth needs a phone with the ARCore Depth API." : "This browser has no WebXR AR: colour only, depth estimated by the laptop.";
   }
 
   // ---- wire protocol v2 -------------------------------------------------------
@@ -97,7 +175,9 @@
   let recording = false, recSession = null, recTimer = null;
   const streaming = () => !!(session || stream || resumeAR);
 
-  function setStreamText(text) { $("overlay-text").textContent = text; }
+  function setStreamText(text) { if ($("overlay-text").textContent !== text) $("overlay-text").textContent = text; }
+  // The one status line while streaming: plain words, and where the depth comes from.
+  const statusLine = () => t(mode === "ar" && hasDepthMode ? "stream-depth" : "stream-laptop");
 
   function openSocket() {
     return new Promise((resolve, reject) => {
@@ -131,7 +211,7 @@
     if (!reconnectStarted) reconnectStarted = performance.now();
     if (performance.now() - reconnectStarted > RECONNECT_FOR_MS) { stop(); return fail("Lost the laptop for 3 minutes. Check the Wi-Fi and tap Try again."); }
     const delay = Math.min(10000, 1000 * 2 ** Math.floor((performance.now() - reconnectStarted) / 15000));
-    setStreamText("Reconnecting to the laptop…");
+    setStreamText(t("reconnecting"));
     $("mode-text").textContent = "Reconnecting to the laptop… (the camera keeps running)";
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(async () => {
@@ -140,6 +220,7 @@
         ws = await openSocket();
         reconnectStarted = 0;
         $("mode-text").textContent = modeText();
+        setStreamText(statusLine());
         if (recording) ws.send(JSON.stringify({ type: "record", on: true, session: recSession }));  // resume the same folder
         sendStatus();
       } catch (e) { reconnect(); }
@@ -170,7 +251,9 @@
     statusTimer = setInterval(sendStatus, STATUS_EVERY_MS);
     sendStatus();
     adapt();
-    for (const id of ["record", "overlay-record"]) $(id).hidden = false;
+    $("record").hidden = false;
+    setStreamText(statusLine());
+    placeSettings(true);
     $("overlay").classList.toggle("camera", kind === "camera");
     $("overlay").hidden = false;
     window.dispatchEvent(new CustomEvent("basir-stream", { detail: { on: true, mode: kind } }));
@@ -184,10 +267,8 @@
   function onRecording(m) {
     recording = !!m.on;
     if (m.session && m.on) recSession = m.session;
-    for (const id of ["record", "overlay-record"]) {
-      $(id).classList.toggle("on", recording);
-      $(id).textContent = recording ? `■ Rec ${m.frames || 0}` : "● Record";
-    }
+    $("record").classList.toggle("on", recording);
+    $("record").textContent = recording ? `${t("recording")} · ${m.frames || 0}` : t("record");
     $("rec-dot").hidden = !recording;
     let text = "";
     if (m.error) text = `Recording: ${m.error}`;
@@ -218,14 +299,13 @@
     sentTimes = sentTimes.filter((t) => now - t < 2000).concat(now);
     $("sent").textContent = sent;
     $("fps").textContent = (sentTimes.length / 2).toFixed(1);
-    setStreamText(`Streaming · ${(sentTimes.length / 2).toFixed(1)} frames/s · latency ${$("latency").textContent} ms`);
   }
 
   const jpegOf = (canvas) => new Promise((ok) => canvas.toBlob((b) => b.arrayBuffer().then(ok), "image/jpeg", 0.7));
 
   // ---- camera only (any browser) ----------------------------------------------
   let stream = null, timer = null, resumeAR = false, hasDepthMode = false;
-  const modeText = () => (mode === "ar" ? `AR: colour${hasDepthMode ? ", depth" : ""} and position.` : "Camera: colour only (no depth or position).");
+  const modeText = () => (mode === "ar" ? `AR: colour${hasDepthMode ? ", depth" : ""} and position.` : "Camera: colour only; depth estimated by the laptop.");
   const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
   async function startCamera() {
     try {
@@ -402,7 +482,7 @@
         // recording) and offer to resume: starting AR again needs a tap.
         resumeAR = true;
         $("resume").hidden = false;
-        $("mode-text").textContent = "AR paused while the page was in the background. Tap Resume AR stream.";
+        $("mode-text").textContent = t("ar-paused");
         return;
       }
       stop();
@@ -448,8 +528,10 @@
     clearInterval(adaptTimer); clearInterval(statusTimer); clearInterval(recTimer);
     recording = false; recSession = null; resumeAR = false; mode = null;
     $("resume").hidden = true; $("rec-text").hidden = true;
-    for (const id of ["record", "overlay-record"]) { $(id).hidden = true; $(id).classList.remove("on"); $(id).textContent = "● Record"; }
+    $("record").hidden = true; $("record").classList.remove("on"); $("record").textContent = t("record");
     $("rec-dot").hidden = true;
+    closeSettings();
+    placeSettings(false);
     $("overlay").hidden = true;
     window.dispatchEvent(new CustomEvent("basir-stream", { detail: { on: false } }));
     wake.release("stream");
@@ -466,7 +548,6 @@
   $("stop").addEventListener("click", stop);
   $("overlay-stop").addEventListener("click", stop);
   $("record").addEventListener("click", toggleRecord);
-  $("overlay-record").addEventListener("click", toggleRecord);
   $("resume").addEventListener("click", startAR);
   let hiddenAt = -1e9;
   document.addEventListener("visibilitychange", () => {
@@ -474,6 +555,7 @@
     else { wake.update(); if (stream) restoreCamera(); }
   });
   $("retry").addEventListener("click", pairFlow);
+  applyLang();
   if (!window.isSecureContext) fail("Open this page with https:// (the address the laptop shows), not http://.");
   else pairFlow();
 })();

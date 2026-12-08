@@ -8,8 +8,8 @@
 // out of the phone's speaker (that echo is ignored). Tap the bubble to stop an answer, or, when
 // nothing is playing, to mute and unmute the microphone.
 //
-// The Ask card (not streaming): hold the button and talk, or turn on hands-free, which listens all
-// the time like the bubble.
+// The Ask card (not streaming): hold the button and talk, or turn on hands-free (in Settings), which
+// listens all the time like the bubble. The interface strings come from phone.js (window.BasirI18n).
 //
 // The connection is /ws/ask/<device> on the phone listener, with the device token as the first
 // message. It opens on first use and reconnects by itself while listening all the time.
@@ -25,7 +25,7 @@ const store = {
 const vibrate = (pattern) => { try { navigator.vibrate?.(pattern); } catch (e) { /* not supported */ } };
 const wake = window.BasirWake || { hold() {}, release() {} };
 const LANGS = ["auto", "en", "ar"];
-const LANG_LABEL = { auto: "Auto", en: "English", ar: "العربية" };
+const t = (key) => (window.BasirI18n ? window.BasirI18n.t(key) : key);
 
 const settings = {
   free: store.get("basir-ask-free") === "1",
@@ -52,20 +52,20 @@ const alwaysOn = () => streaming || settings.free;
 // --- what the user sees ----------------------------------------------------------------------
 
 const STATUS = {
-  idle: () => (speech ? (alwaysOn() ? "Tap to start listening" : "Ready · hold the button and ask") : "Voice is off on the laptop · ask in the Console"),
-  listening: () => (micMuted ? "Microphone muted · tap the bubble" : alwaysOn() ? "Listening… just talk" : "Listening… release to send"),
-  hearing: () => "Hearing you…",
-  thinking: () => "Thinking…",
-  speaking: () => (alwaysOn() ? "Speaking… talk or tap to interrupt" : "Speaking… tap to stop"),
-  offline: () => "Reconnecting to the laptop…",
-  error: () => "Something went wrong",
+  idle: () => t(speech ? (alwaysOn() ? "st-tap" : "st-ready") : "st-novoice"),
+  listening: () => t(micMuted ? "st-muted" : alwaysOn() ? "st-listen" : "st-listen-hold"),
+  hearing: () => t("st-hearing"),
+  thinking: () => t("st-thinking"),
+  speaking: () => t(alwaysOn() ? "st-speaking" : "st-speaking-hold"),
+  offline: () => t("st-offline"),
+  error: () => t("st-error"),
 };
 const ORB_ICON = { offline: "⚠", error: "⚠" }; // the orb itself shows the other states
 
 function buttonLabel() {
-  if (state === "speaking" || state === "thinking") return "Stop answer";
-  if (settings.free) return listening ? "Stop listening" : "Start listening";
-  return held ? "Release to send" : "Hold to ask";
+  if (state === "speaking" || state === "thinking") return t("stop-answer");
+  if (settings.free) return t(listening ? "stop-listening" : "start-listening");
+  return t(held ? "release" : "hold");
 }
 
 function render() {
@@ -81,14 +81,16 @@ function render() {
   b.disabled = !speech && state !== "speaking" && state !== "thinking";
   $("bubble").className = orbState();
   $("orb-icon").textContent = micMuted && (state === "listening" || state === "idle") ? "🔇" : ORB_ICON[state] || "";
-  $("free").textContent = `Hands-free: ${settings.free ? "on" : "off"}`;
+  $("free").textContent = `${t("free")}: ${t(settings.free ? "on" : "off")}`;
   $("free").classList.toggle("on", settings.free);
   $("free").setAttribute("aria-pressed", String(settings.free));
-  $("mute").textContent = `Voice: ${settings.muted ? "off" : "on"}`;
-  $("mute").classList.toggle("on", settings.muted);
-  $("overlay-mute").textContent = settings.muted ? "🔇 Text only" : "🔊 Voice";
-  $("overlay-lang").textContent = LANG_LABEL[settings.lang];
-  for (const l of document.querySelectorAll("#ask-lang button")) l.classList.toggle("on", l.dataset.lang === settings.lang);
+  $("mute").textContent = `${t("voice")}: ${t(settings.muted ? "off" : "on")}`;
+  $("mute").classList.toggle("on", !settings.muted);
+  $("mute").setAttribute("aria-pressed", String(!settings.muted));
+  for (const l of document.querySelectorAll("#ask-lang button")) {
+    l.classList.toggle("on", l.dataset.lang === settings.lang);
+    l.setAttribute("aria-pressed", String(l.dataset.lang === settings.lang));
+  }
 }
 
 function setState(next) { state = next; render(); }
@@ -100,7 +102,7 @@ function showSighting(e) {
     const card = $(`${prefix}-sighting`);
     if (!e) { card.hidden = true; card.classList.remove("big"); continue; }
     const where = e.directions ? ` · ${e.directions}` : "";
-    $(`${prefix}-sighting-text`).textContent = `${e.phrase} · seen ${e.seen}${where}${e.device ? ` · ${e.device}` : ""}`;
+    $(`${prefix}-sighting-text`).textContent = `${e.phrase} · ${t("seen")} ${e.seen}${where}${e.device ? ` · ${e.device}` : ""}`;
     if (e.image) $(`${prefix}-sighting-img`).src = e.image;
     $(`${prefix}-sighting-img`).hidden = !e.image;
     card.hidden = false;
@@ -108,20 +110,27 @@ function showSighting(e) {
 }
 for (const prefix of ["overlay", "ask"]) $(`${prefix}-sighting`).addEventListener("click", (ev) => ev.currentTarget.classList.toggle("big"));
 
+// The guide card on the stream, plus the full-screen guidance view's fields (#guide-view stays hidden until
+// the interactive guidance view ships; filling it now keeps it current when it is shown).
+function guideLine(text, bearing, distance) {
+  $("guide-card-text").textContent = text;
+  $("guide-text").textContent = text;
+  if (bearing !== undefined) for (const id of ["guide-card-arrow", "guide-arrow"]) $(id).style.transform = `rotate(${bearing}deg)`;
+  if (distance !== undefined) $("guide-distance").textContent = `${Number(distance).toFixed(1)} m`;
+}
 function guide(e) {
   window.BasirGuide = { ...(window.BasirGuide || {}), target: e.position, phrase: e.phrase };
   $("guide-card").hidden = false;
   $("guide-card").classList.toggle("found", e.state === "tracking");
-  $("guide-arrow").style.transform = `rotate(${e.bearing_deg}deg)`;
-  $("guide-text").textContent = e.state === "tracking" ? `${e.phrase}: found` : e.text;
+  guideLine(e.state === "tracking" ? `${e.phrase}: ${t("found")}` : e.text, e.bearing_deg, e.distance_m);
 }
 function guideMask(e) {
   window.BasirGuide = { ...(window.BasirGuide || {}), mask: { polygon: e.polygon || [], size: e.size, at: performance.now() } };
   $("guide-card").hidden = false;
   $("guide-card").classList.add("found");
-  $("guide-text").textContent = `${e.phrase}: found`;
+  guideLine(`${e.phrase}: ${t("found")}`);
 }
-function endGuide() { window.BasirGuide = null; $("guide-card").hidden = true; }
+function endGuide() { window.BasirGuide = null; $("guide-card").hidden = true; $("guide-view").hidden = true; }
 function showHeard(text) { $("ask-heard").textContent = text; $("overlay-heard").textContent = text; }
 
 // The orb's liquid follows your voice while listening and Basir's voice while speaking.
@@ -152,16 +161,16 @@ function onEvent(e) {
       break;
     case "speech_start": talking = true; if (!inTurn) setState("hearing"); break;
     case "partial": showHeard(e.text); break;
-    case "discarded": talking = false; if (!inTurn) { showHeard("Didn't catch that."); setState(listening ? "listening" : "idle"); } break;
+    case "discarded": talking = false; if (!inTurn) { showHeard(t("missed")); setState(listening ? "listening" : "idle"); } break;
     case "echo": talking = false; break; // the laptop heard the answer coming back out of the speaker and ignored it
-    case "searching": if (!answer && e.phrase) showAnswer(`Looking for ${e.phrase}…`); break;
+    case "searching": if (!answer && e.phrase) showAnswer(`${t("looking")} ${e.phrase}…`); break;
     case "sighting": vibrate([20, 30, 20]); showSighting(e); break;
     case "user":
       showSighting(null);
       talking = false;
       inTurn = true;
       answer = "";
-      showHeard(`You: ${e.text}`);
+      showHeard(`${t("you")}: ${e.text}`);
       showAnswer("…");
       setState("thinking");
       break;
@@ -178,7 +187,9 @@ function onEvent(e) {
     case "closed": onClosed(e.code); break;
     // Phase 4 guidance: phone.js draws the target (window.BasirGuide); here the card and the spoken lines.
     case "guide": guide(e); break;
-    case "guide_say": case "guide_moved": case "guide_next": case "guide_lost": if (e.say) showAnswer(e.say); break;
+    case "guide_say": case "guide_moved": case "guide_next": case "guide_lost":
+      if (e.say && e.say !== $("guide-card-text").textContent) showAnswer(e.say);
+      break;
     case "guide_found": vibrate([40, 40, 120]); guideMask(e); if (e.say) showAnswer(e.say); break;
     case "guide_track": guideMask(e); break;
     case "guide_done": if (e.say) showAnswer(e.say); endGuide(); break;
@@ -271,8 +282,6 @@ $("bubble").addEventListener("click", async () => {
   render();
 });
 
-$("overlay-lang").addEventListener("click", () => setLang(LANGS[(LANGS.indexOf(settings.lang) + 1) % LANGS.length]));
-$("overlay-mute").addEventListener("click", toggleVoice);
 
 // --- the Ask card (not streaming) -------------------------------------------------------------
 
@@ -329,6 +338,7 @@ function setLang(lang) {
   settings.lang = lang;
   store.set("basir-ask-lang", lang);
   client?.configure({ lang });
+  window.BasirI18n?.apply();
   render();
 }
 for (const b of document.querySelectorAll("#ask-lang button")) b.addEventListener("click", () => setLang(b.dataset.lang));
