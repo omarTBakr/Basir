@@ -108,6 +108,7 @@ class FeatureTracker:
         self.frames = 0
         self.failures = 0
         self.last_inliers = 0
+        self.why_lost = ""  # the last failed frame's reason, for the log
         self._kf: _Keyframe | None = None
         self._last_pose = np.eye(4)
 
@@ -155,6 +156,7 @@ class FeatureTracker:
         pairs = self._matcher.knnMatch(kf.descriptors, descriptors, k=2)
         good = [m[0] for m in pairs if len(m) == 2 and m[0].distance < 0.75 * m[1].distance]
         if len(good) < min_inliers:
+            self.why_lost = f"{len(good)} feature matches"
             return None
         obj = kf.points[[m.queryIdx for m in good]]
         img = np.array([keypoints[m.trainIdx].pt for m in good], np.float64)  # type: ignore[attr-defined]
@@ -162,6 +164,7 @@ class FeatureTracker:
             obj, img, k.K, None, iterationsCount=200, reprojectionError=3.0, confidence=0.999, flags=cv2.SOLVEPNP_EPNP
         )
         if not ok or inliers is None or len(inliers) < min_inliers:
+            self.why_lost = f"pose check: {0 if inliers is None else len(inliers)} inliers"
             return None
         idx = inliers[:, 0]
         rvec, tvec = cv2.solvePnPRefineLM(obj[idx], img[idx], k.K, None, rvec, tvec)
@@ -260,6 +263,15 @@ class FeatureTracker:
             return self._start(keypoints, descriptors, depth_m)
         return Track(None, self.segment, keyframe=False, lost=True)
 
+    def restart(self) -> None:
+        """Start a new segment on the next frame and never merge back (the depth scale changed: old keyframes'
+        3D points no longer match the new depth)."""
+        self.segment += 1
+        self._kf = None
+        self._map, self._base, self._guesses = [], [], []
+        self.failures = 0
+        self.why_lost = "calibrated: new depth scale"
+
     def track(self, rgb: np.ndarray, depth_m: np.ndarray) -> Track:
         k = self.intrinsics
         if rgb.shape[:2] != (k.height, k.width):
@@ -269,6 +281,7 @@ class FeatureTracker:
         if self._kf is None:
             return self._start(keypoints, descriptors, depth_m)
         if descriptors is None or len(keypoints) < self.min_inliers:
+            self.why_lost = f"{len(keypoints)} features (blur, dark or a plain wall)"
             return self._fail(keypoints, descriptors, depth_m)
         kf = self._kf
         found = self._align(kf, keypoints, descriptors, self.min_inliers)
@@ -277,6 +290,7 @@ class FeatureTracker:
         pose, inliers = found
         step = np.linalg.inv(self._last_pose) @ pose
         if np.linalg.norm(step[:3, 3]) > self.max_step_m or rotation_deg(step) > self.max_step_deg:
+            self.why_lost = f"jump of {np.linalg.norm(step[:3, 3]):.2f} m / {rotation_deg(step):.0f} deg"
             return self._fail(keypoints, descriptors, depth_m)
         self.failures = 0
         self.last_inliers = inliers

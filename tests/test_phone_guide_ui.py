@@ -32,3 +32,11 @@ def test_colour_only_phones_can_calibrate_distance() -> None:
     assert 'id="calibration"' in HTML and 'id="cal-distance"' in HTML and 'id="cal-measure"' in HTML
     phone = (PHONE / "phone.js").read_text()
     assert 'type: "calibrate"' in phone and "gravity" in phone
+
+
+def test_the_map_viewer_zooms_safely() -> None:
+    viewer = (PHONE.parent / "static" / "map.js").read_text()
+    assert "controls.minDistance" in viewer and "controls.zoomToCursor = true" in viewer
+    assert 'addEventListener("start"' in viewer  # Follow stops when the user takes the view
+    assert 'id="frame-all"' in (PHONE.parent / "templates" / "map.html").read_text()
+    assert '$("cmode").value === "rgb";\n  for' in viewer  # read once per batch, not once per point

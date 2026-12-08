@@ -29,7 +29,7 @@
       "stop-guide": "Stop guiding", "guide-label": "Directions", language: "Language",
       calibrate: "Calibrate distance", "calibrate-text": "Stand this far from a flat wall, aim the camera at its middle and tap Measure.",
       measure: "Measure", metres: "metres", "cal-none": "Not calibrated yet", "cal-done": "Calibrated: depth ×",
-      "cal-busy": "Measuring… hold still", "cal-fail": "Could not measure", auto: "Auto", technical: "Technical status",
+      "cal-busy": "Measuring… hold still", "cal-fail": "Could not measure", "cal-was": "was", auto: "Auto", technical: "Technical status",
       voice: "Spoken answers", free: "Hands-free", on: "on", off: "off", record: "● Record this session", recording: "■ Stop recording",
       "stream-depth": "Streaming · depth from the phone", "stream-laptop": "Streaming · depth estimated by the laptop",
       reconnecting: "Reconnecting to the laptop…", "ar-paused": "AR paused while the page was in the background. Tap Resume.",
@@ -50,7 +50,7 @@
       "stop-guide": "أوقف الإرشاد", "guide-label": "الاتجاهات", language: "اللغة",
       calibrate: "معايرة المسافة", "calibrate-text": "قف على هذه المسافة من حائط مستوٍ، ووجّه الكاميرا إلى منتصفه ثم اضغط «قياس».",
       measure: "قياس", metres: "متر", "cal-none": "لم تتم المعايرة بعد", "cal-done": "تمت المعايرة: العمق ×",
-      "cal-busy": "جارٍ القياس… لا تتحرك", "cal-fail": "تعذّر القياس", auto: "تلقائي", technical: "الحالة التقنية",
+      "cal-busy": "جارٍ القياس… لا تتحرك", "cal-fail": "تعذّر القياس", "cal-was": "كان", auto: "تلقائي", technical: "الحالة التقنية",
       voice: "الإجابات المنطوقة", free: "بدون يدين", on: "تشغيل", off: "إيقاف", record: "● سجّل هذه الجلسة", recording: "■ أوقف التسجيل",
       "stream-depth": "بث مباشر · العمق من الهاتف", "stream-laptop": "بث مباشر · العمق يقدّره اللابتوب",
       reconnecting: "إعادة الاتصال باللابتوب…", "ar-paused": "توقف الواقع المعزز عندما خرجت من الصفحة. اضغط «استئناف».",
@@ -201,6 +201,7 @@
         if (m.latency_ms !== undefined) { latency = m.latency_ms; $("latency").textContent = Math.round(m.latency_ms); }
         if (m.type === "recording") onRecording(m);
         if (m.type === "calibration") onCalibration(m);
+        if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
       };
       socket.onclose = (e) => {
         if (ws !== socket) return;
@@ -279,7 +280,10 @@
   });
   function onCalibration(m) {
     $("cal-measure").disabled = false;
-    if (m.ok && m.scale) $("cal-status").textContent = `${t("cal-done")} ${Number(m.scale).toFixed(2)}`;
+    if (m.ok && m.scale) {
+      const was = m.was !== undefined && m.was !== null ? ` (${t("cal-was")} ${Number(m.was).toFixed(2)})` : "";
+      $("cal-status").textContent = `${t("cal-done")} ${Number(m.scale).toFixed(2)}${was}`;
+    }
     else $("cal-status").textContent = m.why ? `${t("cal-fail")}: ${m.why}` : t("cal-none");
     try { navigator.vibrate?.(m.ok ? [40, 40, 120] : [80, 40, 80]); } catch (e) { /* not supported */ }
   }

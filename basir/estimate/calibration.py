@@ -19,7 +19,8 @@ import numpy as np
 
 CENTRE = 0.2  # the central 20 % of the picture's width and height
 SCALE_RANGE = (0.5, 1.5)  # outside this the measurement was not of a wall at that distance
-MAX_SPREAD = 0.08  # the frames' centre medians must agree within 8 %
+MAX_SPREAD = 0.12  # the kept frames' centre medians must agree within 12 % (hand-held, estimated depth)
+TRIM = 2  # with 8 frames, the 2 highest and 2 lowest are left out (a blink, a hand in front)
 
 
 def centre_median(depth_m: np.ndarray) -> float | None:
@@ -35,6 +36,9 @@ def scale_from(medians: list[float], distance_m: float) -> tuple[float | None, s
     """(scale, "") or (None, why): the scale that turns the measured centre depth into `distance_m`."""
     if not medians:
         return None, "no depth in the middle of the picture"
+    medians = sorted(medians)
+    if len(medians) > 2 * TRIM + 2:
+        medians = medians[TRIM:-TRIM]
     spread = (max(medians) - min(medians)) / float(np.median(medians))
     if spread > MAX_SPREAD:
         return None, "the phone moved while measuring"

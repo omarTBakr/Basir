@@ -88,9 +88,12 @@ Two errors made colour-only directions a few metres off on the realme. Both are 
   A phone started 30° tilted tilted every bearing, distance and the floor grid by 30°.
 - Now the phone page reads `devicemotion` (`accelerationIncludingGravity`, low-passed), turns it by the screen angle
   into the camera's axes and sends it as `gravity` in every colour-only header.
-- `GravityUp` turns each reading into the tracking segment's world with the frame's pose. Their mean is the world up,
-  frozen once 20 readings agree within 5°, so later drift cannot tilt it. A reading more than 20° off is a jolt and is
-  ignored. The memory session's `world_up` follows it, and so does the live map (a `{"type": "up"}` message).
+- `GravityUp` turns each reading into the tracking segment's world with the frame's pose. Their mean is the world up.
+  It freezes, so later drift cannot tilt it, once the mean of the last 20 readings is within 4° of the mean of the 20
+  before, or after 60 readings in any case. A reading more than 20° off is a jolt and is ignored.
+- A hand-held phone jitters by several degrees per reading. The first rule ("20 readings in a row within 5°") never
+  froze on the realme, so the up changed a little on every frame and the live map was told about it 3 times a second.
+- The memory session's `world_up` follows it, and so does the live map (`{"type": "up"}`, at most every 2 s).
 - Measured on TUM with the Kinect's own accelerometer (axes fitted against motion capture: (−ax, −ay, az), median 4.5°
   off), first tracking segment, DAv2 Base:
 
@@ -106,9 +109,15 @@ Two errors made colour-only directions a few metres off on the realme. Both are 
 - Depth Anything V2's metric depth is off by a camera-dependent factor (about 15 % too far on TUM).
 - In camera mode, the phone's Settings has **Calibrate distance**. Enter a distance (default 2 m), stand that far from
   a flat wall, aim at it and tap **Measure**.
-- The phone sends `{"type": "calibrate", "distance_m"}` on the stream socket. The estimator takes the median depth of
-  the central 20 % of the next 5 frames. scale = distance / median, which must be within 0.5–1.5, and the frames must
-  agree within 8 %. Otherwise the reply says why (e.g. "the phone moved while measuring").
+- The phone sends `{"type": "calibrate", "distance_m"}` on the stream socket. The measurement runs in the background
+  while the socket keeps receiving frames, and the phone shows "Measuring… 3/8" from `calibration_progress` messages.
+- The estimator takes the median depth of the central 20 % of the next 8 frames, leaving out the 2 highest and the 2
+  lowest (a hand passing in front). scale = distance / median, which must be within 0.5–1.5, and the kept frames must
+  agree within 12 %. Otherwise the reply says why (e.g. "the phone moved while measuring").
+- Success shows "depth × 0.86 (was 1.00)". The new scale starts a new tracking segment (`FeatureTracker.restart()`),
+  so keyframes measured at the old scale never mix with the new one.
+- **Fixed 2026-12-08:** the first version awaited the measurement inside the socket's receive loop. No frame could
+  arrive to be measured, so on the realme it always ended with "no camera frames arrived while measuring".
 - The scale is kept per phone in `depth_scales.json` next to `devices.json` (the data folder, git-ignored) and multiplied into every later
   estimated depth, so the tracker, map, memory and guidance all see scaled depth. The Devices tab shows it.
 

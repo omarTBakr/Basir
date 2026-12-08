@@ -174,3 +174,55 @@ def test_an_ar_restart_gets_its_own_memory_session() -> None:
     assert origins.session("xr_abc_2") == "phone_a_1.r1"  # AR restarted: a new origin, a new memory session
     assert session_root("phone_a_1.r1") == "phone_a_1"  # still the same phone session for questions
     assert OriginSessions("s").session(None) == "s"
+
+
+def test_calibration_measures_while_the_stream_keeps_receiving(client: TestClient) -> None:
+    """The bug the realme hit: `calibrate` was awaited inside the receive loop, so no frame arrived to measure."""
+    from basir.api.estimate import ColourOnlyEstimator
+    from basir.estimate.depth import encode_depth, small_size
+    from basir.estimate.tracker import Track
+
+    class StillTracker:
+        def __init__(self, k) -> None:  # type: ignore[no-untyped-def]
+            self.intrinsics, self.segment, self.restarts = k, 0, 0
+
+        def track(self, rgb, depth_m):  # type: ignore[no-untyped-def]
+            return Track(np.eye(4), self.segment, True, False)
+
+        def restart(self) -> None:
+            self.segment += 1
+            self.restarts += 1
+
+    async def depth(jpeg: bytes, width: int):  # type: ignore[no-untyped-def]
+        w, h = small_size(64, 48, width)
+        return encode_depth(np.full((h, w), 1.5, np.float32))  # the wall "looks" 1.5 m away
+
+    state = client.app.state.ingest  # type: ignore[attr-defined]
+    made: list[ColourOnlyEstimator] = []
+
+    def factory(device, session, sink):  # type: ignore[no-untyped-def]
+        made.append(
+            ColourOnlyEstimator(device, session, depth, sink, hz=200, depth_width=64, tracker_factory=StillTracker)
+        )
+        return made[-1]
+
+    state.estimate = factory
+    texts: list[dict] = []
+    with client.websocket_connect("/ws/stream/cal-a") as ws:
+        ws.send_bytes(message(0))
+        ws.receive_text()
+        ws.send_text(json.dumps({"type": "calibrate", "distance_m": 1.2}))
+        for seq in range(1, 60):
+            time.sleep(0.02)
+            ws.send_bytes(message(seq))
+            while True:
+                m = json.loads(ws.receive_text())
+                texts.append(m)
+                if m.get("seq") == seq or m.get("type") == "calibration":
+                    break
+            if any(t.get("type") == "calibration" for t in texts):
+                break
+    result = next(t for t in texts if t.get("type") == "calibration")
+    assert result["ok"] and result["scale"] == pytest.approx(0.8) and result["was"] == 1.0
+    assert any(t.get("type") == "calibration_progress" for t in texts)
+    assert made[0].tracker.restarts == 1  # the new scale starts a new tracking segment

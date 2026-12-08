@@ -15,6 +15,15 @@ Server -> browser:
     text   {"type": "marker", "label", "xyz": [x, y, z], "seen", "at"}                        an Ask answer's object
 
 The first `P` messages after `meta` are the whole map; later ones are only the new voxels.
+
+**Worlds.** A map is in one world (coordinate frame). A new connection's world replaces the map at once. A colour-only
+phone that loses tracking starts a new segment (world `<session>.sN`) and often merges back into the earlier one a
+few seconds later; each segment is fused into its own map in the background, and the view switches to it only once it
+has `MAP_SWITCH_KEYFRAMES` keyframes (or already had a map), so a short loss no longer wipes what is on screen. A switch
+is sent as `reset`, `meta` and the new world's points.
+
+**Pacing.** `up` is sent only when it turned by `UP_RESEND_DEG` and at most every `UP_RESEND_S`. A viewer whose queue
+is full loses queued text (stats, up) first; only when points themselves overflow is it told to `resync`.
 """
 
 from __future__ import annotations
@@ -39,6 +48,7 @@ from basir.api.rgbd import decode_colour, pack_points
 from basir.core.geometry import depth_to_points, transform_points
 from basir.core.types import CameraIntrinsics
 from basir.ingest.phone_frame import depth_metres
+from basir.memory.store import session_root
 from basir.spatial.live_map import KeyframeGate, VoxelMap
 from utilities.config import Settings
 
@@ -49,7 +59,9 @@ MAX_ESTIMATED_DEPTH_M = 3.5  # estimated (colour-only) depth gets unreliable fur
 EDGE_RELATIVE = 0.04  # a pixel whose 4 neighbours differ by more than this share of its depth is on an edge
 TARGET_COLUMNS = 160  # pixel stride is chosen so about this many columns are fused per keyframe
 SNAPSHOT_CHUNK = 200_000  # points per binary message when sending the whole map
-SUBSCRIBER_QUEUE = 64
+SUBSCRIBER_QUEUE = 256
+UP_RESEND_DEG, UP_RESEND_S = 2.0, 2.0
+MAX_BACKGROUND_WORLDS = 3  # per phone: segments fused off screen
 SAVED_CLOUD_MAX_POINTS = 600_000
 MAX_MARKERS = 10  # per map: the latest found objects
 MARKER_TTL_S = 300.0
@@ -94,6 +106,37 @@ def frame_points(frame: QueuedFrame) -> tuple[np.ndarray, np.ndarray]:
 
 
 @dataclass
+class WorldMap:
+    """One world's map of a phone, kept off screen while another world is shown."""
+
+    vmap: VoxelMap
+    gate: KeyframeGate
+    trail: list[list[float]] = field(default_factory=list)
+    keyframes: int = 0
+
+
+def _drop_text(queue: asyncio.Queue[bytes | str]) -> bool:
+    """Make room in a full viewer queue by dropping its queued text (stats, up); False if it holds only points."""
+    kept = [m for m in _drain(queue) if isinstance(m, bytes)]
+    for m in kept:
+        queue.put_nowait(m)
+    return not queue.full()
+
+
+def _drain(queue: asyncio.Queue[bytes | str]) -> list[bytes | str]:
+    items = []
+    while not queue.empty():
+        items.append(queue.get_nowait())
+    return items
+
+
+def _angle_deg(a: list[float], b: list[float]) -> float:
+    u, v = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    c = float(np.dot(u, v) / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-12))
+    return float(np.degrees(np.arccos(np.clip(c, -1.0, 1.0))))
+
+
+@dataclass
 class MapSession:
     """One phone's live map and the browsers watching it.
 
@@ -114,9 +157,11 @@ class MapSession:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_active: float = field(default_factory=time.monotonic)  # last frame, or last browser leaving
     markers: list[dict[str, Any]] = field(default_factory=list)
-    world: str | None = None  # the world (phone session) the map is in; a new one clears it
-    reset_pending: bool = False
+    world: str | None = None  # the world (phone session) the map on screen is in
+    pending_world: str | None = None
+    background: dict[str, WorldMap] = field(default_factory=dict)  # other worlds of this phone, fused off screen
     up: list[float] | None = None  # the world's up axis (from the frames), so viewers can stand the map upright
+    up_sent: tuple[list[float], float] | None = None  # the last up broadcast and when
 
     def live_markers(self, now: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if now is None else now
@@ -140,10 +185,25 @@ class MapSession:
         for queue in list(self.subscribers):
             try:
                 queue.put_nowait(message)
-            except asyncio.QueueFull:  # a stalled browser: tell it to reconnect for a fresh snapshot
-                while not queue.empty():
-                    queue.get_nowait()
-                queue.put_nowait(json.dumps({"type": "resync"}))
+            except asyncio.QueueFull:
+                if isinstance(message, str) or not _drop_text(queue):
+                    if isinstance(message, str):
+                        continue  # a slow browser loses a stats / up line, never points
+                    while not queue.empty():  # points overflow: reconnect for a fresh snapshot
+                        queue.get_nowait()
+                    queue.put_nowait(json.dumps({"type": "resync"}))
+                    continue
+                queue.put_nowait(message)
+
+    def send_up(self, up: list[float], now: float) -> None:
+        """Keep the latest up; tell viewers only when it turned enough, and not too often."""
+        self.up = up
+        if self.up_sent is not None:
+            last, at = self.up_sent
+            if _angle_deg(last, up) < UP_RESEND_DEG or now - at < UP_RESEND_S:
+                return
+        self.up_sent = (up, now)
+        self.broadcast(json.dumps({"type": "up", "up": up}))
 
     def idle_for(self, now: float) -> float:
         """Seconds without frames and without browsers (0 while a browser watches)."""
@@ -192,15 +252,12 @@ class MapManager:
         session = self.session(frame.device)
         if session is None:
             return
-        if world is not None and session.world != world:
-            if session.world is not None:
-                session.reset_pending = True
+        if world is not None and session.world is None:
             session.world = world
         up = [float(v) for v in header.up] if header.up is not None else [0.0, 1.0, 0.0]  # absent = WebXR
-        if session.up != up:
-            session.up = up
-            session.broadcast(json.dumps({"type": "up", "up": up}))
-        session.pending = frame
+        if world is None or world == session.world:
+            session.send_up(up, time.monotonic())
+        session.pending, session.pending_world = frame, world
         session.last_active = time.monotonic()
         session.wake.set()
         if session.task is None or session.task.done():
@@ -272,13 +329,68 @@ class MapManager:
             await session.wake.wait()
             session.wake.clear()
             frame, session.pending = session.pending, None
+            world = session.pending_world
             if frame is None:
                 continue
             async with session.lock:
-                if session.reset_pending:
-                    session.reset_pending = False
-                    self._clear(session)
-                await self._fuse_step(session, frame)
+                if world is None or world == session.world:
+                    await self._fuse_step(session, frame)
+                elif session.world is not None and session_root(world) != session_root(session.world):
+                    self._switch(session, world, WorldMap(*self._empty()))  # a new connection: start again now
+                    await self._fuse_step(session, frame)
+                else:
+                    await self._fuse_background(session, frame, world)
+
+    def _empty(self) -> tuple[VoxelMap, KeyframeGate]:
+        s = self.settings
+        return VoxelMap(s.map_voxel_m, s.map_max_points, s.map_min_obs), KeyframeGate(
+            s.map_keyframe_m, s.map_keyframe_deg
+        )
+
+    async def _fuse_background(self, session: MapSession, frame: QueuedFrame, world: str) -> None:
+        """Fuse a frame of another tracking segment off screen; show that world once it has enough keyframes."""
+        other = session.background.pop(world, None) or WorldMap(*self._empty())
+        session.background[world] = other  # most recent last
+        while len(session.background) > MAX_BACKGROUND_WORLDS:
+            session.background.pop(next(iter(session.background)))
+        if frame.header.pose is None:
+            return
+        pose = np.asarray(frame.header.pose).reshape(4, 4)
+        if other.gate.accept(pose):
+            try:
+                await asyncio.to_thread(self._fuse, other.vmap, frame)
+            except Exception:
+                logger.exception("Fusing a keyframe from %s failed", session.device)
+                return
+            other.keyframes += 1
+            other.trail.append([round(float(v), 4) for v in pose[:3, 3]])
+        if other.keyframes >= self.settings.map_switch_keyframes and world in session.background:
+            self._switch(session, world, session.background.pop(world))
+            if frame.header.up is not None:
+                session.send_up([float(v) for v in frame.header.up], time.monotonic())
+
+    def _switch(self, session: MapSession, world: str, shown: WorldMap) -> None:
+        """Show `world`: the current map goes to the background, viewers get reset + meta + the new map's points."""
+        if session.world is not None and session_root(world) == session_root(session.world):
+            session.background[session.world] = WorldMap(session.vmap, session.gate, session.trail, session.keyframes)
+            while len(session.background) > MAX_BACKGROUND_WORLDS:
+                session.background.pop(next(iter(session.background)))
+        else:
+            session.background.clear()
+        session.world = world
+        session.vmap, session.gate, session.trail, session.keyframes = (
+            shown.vmap,
+            shown.gate,
+            shown.trail,
+            shown.keyframes,
+        )
+        session.markers.clear()
+        MAP_VOXELS.labels(session.device).set(len(session.vmap))
+        session.broadcast(json.dumps({"type": "reset"}))
+        session.broadcast(json.dumps(session.meta()))
+        xyz, rgb = session.vmap.points()
+        for start in range(0, len(xyz), SNAPSHOT_CHUNK):
+            session.broadcast(pack_points(xyz[start : start + SNAPSHOT_CHUNK], rgb[start : start + SNAPSHOT_CHUNK]))
 
     async def _fuse_step(self, session: MapSession, frame: QueuedFrame) -> None:
         """Gate, fuse (in a thread) and broadcast one frame; the caller holds `session.lock`."""
@@ -332,9 +444,8 @@ class MapManager:
 
     def _clear(self, session: MapSession) -> None:
         """Empty the map, trail and markers and tell the viewers; the caller holds `session.lock`."""
-        s = self.settings
-        session.vmap = VoxelMap(s.map_voxel_m, s.map_max_points, s.map_min_obs)
-        session.gate.reset()
+        session.vmap, session.gate = self._empty()
+        session.background.clear()
         session.trail.clear()
         session.markers.clear()
         session.keyframes = 0

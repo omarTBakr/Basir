@@ -51,7 +51,7 @@ Sink = Callable[[QueuedFrame, str, str], None]  # the completed frame, its world
 Relocalise = Callable[[str, str, bytes, CameraIntrinsics, Any, tuple[float, float, float]], Awaitable[Any]]
 
 
-CALIBRATION_FRAMES = 5
+CALIBRATION_FRAMES = 8
 
 
 def needs_estimate(frame: QueuedFrame) -> bool:
@@ -100,7 +100,10 @@ class ColourOnlyEstimator:
         self.device, self.session = device, session
         self.depth_scale = depth_scale  # this phone's calibration (docs/32): every estimated depth is multiplied by it
         self.on_calibrated = on_calibrated  # (device, scale, distance_m): keep the new scale for later sessions
-        self._calibration: tuple[float, list[float], asyncio.Future[tuple[float | None, str]]] | None = None
+        self._calibration: (
+            tuple[float, list[float], asyncio.Future[tuple[float | None, str]], Callable[[int, int], None] | None]
+            | None
+        ) = None
         self.depth_fn, self.sink = depth_fn, sink
         self.period = 1.0 / hz
         self.depth_width, self.hfov_deg = depth_width, hfov_deg
@@ -178,7 +181,13 @@ class ColourOnlyEstimator:
             TRACKING_LOST.labels(self.device).inc()
             if track.pose is not None:
                 SEGMENTS.labels(self.device).inc()
-                logger.info("Colour-only tracking of %s restarted as segment %d", self.device, track.segment)
+                why = getattr(self.tracker, "why_lost", "") or "unknown"
+                logger.info(
+                    "Colour-only tracking of %s restarted as segment %d (last failure: %s)",
+                    self.device,
+                    track.segment,
+                    why,
+                )
         if track.pose is None:
             return None
         segment = segment_world(self.session, track.segment)
@@ -218,14 +227,18 @@ class ColourOnlyEstimator:
         depth_m = np.frombuffer(raw, "<u2").reshape(h, w).astype(np.float32) * float(header["scale"])
         depth_m[depth_m <= 0] = np.nan
         if self._calibration is not None:
-            distance, medians, done = self._calibration
+            distance, medians, done, progress = self._calibration
             median = centre_median(depth_m)
             if median is not None:
                 medians.append(median)
+                if progress is not None:
+                    progress(len(medians), CALIBRATION_FRAMES)
             if len(medians) >= CALIBRATION_FRAMES and not done.done():
                 scale, why = scale_from(medians, distance)
                 if scale is not None:
                     self.depth_scale = scale
+                    if self.tracker is not None:
+                        self.tracker.restart()  # a new segment: old and new depth scales never share a tracker map
                     if self.on_calibrated is not None:
                         self.on_calibrated(self.device, scale, distance)
                 self._calibration = None
@@ -234,12 +247,22 @@ class ColourOnlyEstimator:
             return raw, header
         return encode_depth(np.nan_to_num(depth_m * self.depth_scale, nan=0.0))
 
-    async def calibrate(self, distance_m: float, timeout_s: float = 10.0) -> tuple[float | None, str]:
-        """Measure the scale from the next frames while the phone faces a wall `distance_m` away."""
+    @property
+    def calibrating(self) -> bool:
+        return self._calibration is not None
+
+    async def calibrate(
+        self, distance_m: float, timeout_s: float = 15.0, progress: Callable[[int, int], None] | None = None
+    ) -> tuple[float | None, str]:
+        """Measure the scale from the next frames while the phone faces a wall `distance_m` away.
+
+        Awaited off the stream's receive loop: the frames it measures arrive through that loop."""
         if not 0.3 <= distance_m <= 8.0:
             return None, "the distance must be between 0.3 and 8 metres"
+        if self._calibration is not None:
+            return None, "already measuring"
         done: asyncio.Future[tuple[float | None, str]] = asyncio.get_running_loop().create_future()
-        self._calibration = (distance_m, [], done)
+        self._calibration = (distance_m, [], done, progress)
         try:
             return await asyncio.wait_for(done, timeout_s)
         except TimeoutError:

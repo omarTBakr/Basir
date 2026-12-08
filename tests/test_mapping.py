@@ -20,7 +20,7 @@ from basir.api.protocol import encode_frame
 from basir.api.rgbd import unpack_points
 from basir.ingest.datasets.toy import TOY_BASE_DEPTH_M, create_toy_dataset
 from basir.ingest.sources.tum import TUMDatasetSource
-from basir.spatial.live_map import VoxelMap
+from basir.spatial.live_map import KeyframeGate, VoxelMap
 from tests.conftest import server_settings
 from utilities.config import get_settings
 
@@ -299,8 +299,73 @@ def test_the_map_meta_tells_viewers_which_way_is_up(tmp_path: Path, toy_frames: 
         watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
         maps.sessions["phone"].subscribers.add(watcher)
         maps.submit(replace(frame, header=replace(frame.header, up=[0.0, 0.0, 1.0])), "w")
-        assert maps.sessions["phone"].meta()["up"] == [0.0, 0.0, 1.0]
-        assert json.loads(watcher.get_nowait()) == {"type": "up", "up": [0.0, 0.0, 1.0]}
+        assert maps.sessions["phone"].meta()["up"] == [0.0, 0.0, 1.0]  # meta always has the latest...
+        assert watcher.empty()  # ...but viewers hear of it at most every 2 s
+        session = maps.sessions["phone"]
+        assert session.up_sent is not None
+        session.up_sent = (session.up_sent[0], session.up_sent[1] - 10)
+        maps.submit(replace(frame, header=replace(frame.header, up=[0.0, 0.0, 1.0])), "w")
+        assert json.loads(watcher.get_nowait()) == {"type": "up", "up": [0.0, 0.0, 1.0]}  # 2 s later: sent
+        session.up_sent = (session.up_sent[0], session.up_sent[1] - 10)
+        maps.submit(replace(frame, header=replace(frame.header, up=[0.0, 0.01, 1.0])), "w")
+        assert watcher.empty()  # turned less than 2 degrees: not sent
         await maps.stop()
 
     asyncio.run(scenario())
+
+
+def test_a_short_tracking_loss_keeps_the_map_on_screen(tmp_path: Path, toy_frames: list[RecordedFrame]) -> None:
+    async def scenario() -> None:
+        maps = manager(tmp_path, map_switch_keyframes=2, map_keyframe_m=0.0, map_keyframe_deg=0.0)
+
+        async def settle() -> None:
+            for _ in range(200):
+                if maps.sessions["phone"].pending is None:
+                    await asyncio.sleep(0.05)
+                    return
+                await asyncio.sleep(0.01)
+
+        for f in toy_frames[:2]:
+            maps.submit(queued(f, "phone"), "s")
+            await settle()
+        session = maps.sessions["phone"]
+        shown = len(session.vmap)
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        session.subscribers.add(watcher)
+        maps.submit(queued(toy_frames[2], "phone"), "s.s1")  # lost: a new segment, its first keyframe
+        await settle()
+        assert session.world == "s" and len(session.vmap) == shown and "s.s1" in session.background
+        assert not any(m == '{"type": "reset"}' for m in _drain_all(watcher))  # nothing wiped on screen
+        maps.submit(queued(toy_frames[0], "phone"), "s.s1")  # its second keyframe: now it is shown
+        await settle()
+        assert session.world == "s.s1" and "s" in session.background
+        messages = _drain_all(watcher)
+        assert messages[0] == '{"type": "reset"}' and json.loads(messages[1])["type"] == "meta"
+        await maps.stop()
+
+    asyncio.run(scenario())
+
+
+def _drain_all(queue: asyncio.Queue[bytes | str]) -> list[bytes | str]:
+    items = []
+    while not queue.empty():
+        items.append(queue.get_nowait())
+    return items
+
+
+def test_a_slow_viewer_loses_text_before_points() -> None:
+    from basir.api.mapping import MapSession
+
+    session = MapSession("p", VoxelMap(0.02, 100), KeyframeGate(0.05, 5))
+    queue: asyncio.Queue[bytes | str] = asyncio.Queue(3)
+    session.subscribers.add(queue)
+    session.broadcast(b"P1")
+    session.broadcast("stats")
+    session.broadcast("stats")
+    session.broadcast("stats")  # full: text dropped, quietly
+    session.broadcast(b"P2")  # full of text: the text goes, the points stay
+    assert _drain_all(queue) == [b"P1", b"P2"]
+    for _ in range(3):
+        session.broadcast(b"P")
+    session.broadcast(b"P")  # full of points: only now a resync
+    assert _drain_all(queue) == ['{"type": "resync"}']

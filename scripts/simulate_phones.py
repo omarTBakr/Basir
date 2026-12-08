@@ -12,9 +12,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Callable
 import logging
 from pathlib import Path
 import sys
+from typing import Any
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -23,6 +27,22 @@ from basir.ingest.datasets.prepare import dataset_dir
 from basir.ingest.sources.tum import TUMDatasetSource, accelerometer_up, tum_world
 
 logger = logging.getLogger("simulate_phones")
+
+
+def jittered(gravity: Callable[[float], list[float] | None] | None, deg: float) -> Any:
+    """Each reading tilted by a random angle of about `deg` (what walking with a phone in hand looks like)."""
+    if gravity is None or deg <= 0:
+        return gravity
+    rng = np.random.default_rng(0)
+
+    def noisy(t: float) -> list[float] | None:
+        g = gravity(t)
+        if g is None:
+            return None
+        v = np.asarray(g) + rng.normal(0.0, np.radians(deg), 3)
+        return [float(x) for x in v / np.linalg.norm(v)]
+
+    return noisy
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -35,6 +55,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--url", default="ws://127.0.0.1:18000", help="Server WebSocket base URL.")
     parser.add_argument(
         "--colour-only", action="store_true", help="Send only the colour picture and the accelerometer's gravity."
+    )
+    parser.add_argument(
+        "--gravity-noise-deg", type=float, default=0.0, help="Jitter added to each gravity reading (hand-held phone)."
     )
     parser.add_argument("--device", default="", help="Device id of a single phone (default phone-1, phone-2, ...).")
     args = parser.parse_args(argv)
@@ -49,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
             max_frames=args.max_frames,
             world=tum_world(root),
             colour_only=args.colour_only,
-            gravity=accelerometer_up(root),
+            gravity=jittered(accelerometer_up(root), args.gravity_noise_deg),
         )
     except (FileNotFoundError, ValueError) as e:
         logger.error("%s", e)

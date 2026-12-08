@@ -182,6 +182,9 @@ class FakeTracker:
         self.segment = answer.segment
         return answer
 
+    def restart(self) -> None:
+        self.restarted = True
+
 
 async def fake_depth(jpeg_bytes: bytes, width: int) -> tuple[bytes, dict[str, float]]:
     rgb = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
@@ -373,7 +376,7 @@ def test_world_up_comes_from_gravity_not_from_a_level_start() -> None:
 
     # the phone started pitched 30 degrees down: true up, in that first camera's axes, is not -y
     true_up = _tilted(30)[:3, :3].T @ np.array([0.0, -1.0, 0.0])
-    g = GravityUp(settle=5)
+    g = GravityUp(settle=3)
     for deg in (0, 5, -5, 10, 0, 2):
         pose = _tilted(deg)
         g.add(pose, list(pose[:3, :3].T @ true_up))  # what the accelerometer reports in each camera
@@ -405,14 +408,14 @@ def test_calibration_finds_the_scale_and_applies_it_to_later_depth() -> None:
 
     got: list[tuple[QueuedFrame, str]] = []
     saved: list[tuple[str, float, float]] = []
-    est = make_estimator([Track(np.eye(4), 0, True, False)] * 8, got)
+    est = make_estimator([Track(np.eye(4), 0, True, False)] * 12, got)
     est.on_calibrated = lambda d, s, m: saved.append((d, s, m))
     image = texture(7, 160, 120)
 
     async def scenario() -> tuple[float | None, str]:
         measuring = asyncio.create_task(est.calibrate(1.2))  # the wall is 1.2 m away; the estimate says 1.5 m
         await asyncio.sleep(0)
-        for i in range(5):
+        for i in range(8):
             await est.process(frame(i, image))
         return await measuring
 
@@ -422,6 +425,8 @@ def test_calibration_finds_the_scale_and_applies_it_to_later_depth() -> None:
     assert done is not None and decode_depth(done.depth, done.header)[10, 10] == pytest.approx(1.2, abs=0.002)  # type: ignore[arg-type]
     assert scale_from([1.5, 1.5], 4.0)[0] is None  # 2.7x: not a wall at that distance
     assert scale_from([1.0, 1.3], 1.0)[1] == "the phone moved while measuring"
+    # 8 frames: the 2 highest and lowest are left out (a hand passing), the rest agree within 12 %
+    assert scale_from([0.4, 1.0, 1.02, 1.05, 0.98, 1.01, 1.03, 3.0], 1.0)[0] == pytest.approx(1 / 1.015, rel=0.02)
 
 
 def test_depth_scales_are_kept_per_phone(tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -431,3 +436,35 @@ def test_depth_scales_are_kept_per_phone(tmp_path) -> None:  # type: ignore[no-u
     assert scales.get("realme") is None
     scales.set("realme", 0.86, 2.0)
     assert DepthScales(tmp_path / "depth_scales.json").get("realme") == pytest.approx(0.86)
+
+
+def test_a_hand_held_phone_s_jittery_gravity_still_settles() -> None:
+    from basir.estimate.gravity import GravityUp
+
+    rng = np.random.default_rng(1)
+    true_up = np.array([0.0, -0.8, -0.6])
+    g = GravityUp()
+    for _ in range(45):  # every reading about 6 degrees off: the old "20 in a row within 5 degrees" never froze
+        v = true_up + rng.normal(0, np.radians(6), 3)
+        g.add(np.eye(4), list(v / np.linalg.norm(v)))
+    assert g.frozen is not None
+    assert np.degrees(np.arccos(np.dot(g.frozen, true_up))) < 3.0
+    late = GravityUp(freeze_after=10)
+    for _ in range(10):
+        v = true_up + rng.normal(0, np.radians(3), 3)
+        late.add(np.eye(4), list(v / np.linalg.norm(v)))
+    assert late.frozen is not None  # frozen after `freeze_after` readings in any case
+
+
+def test_a_new_depth_scale_restarts_tracking_without_merging_back() -> None:
+    k, view, depth = wide_wall()
+    tracker = FeatureTracker(k)
+    for dx in range(0, 301, 20):
+        tracker.track(view(dx), depth)
+    tracker.restart()  # calibrated: earlier keyframes hold points at the old scale
+    first = tracker.track(view(300), depth * 0.8)
+    assert first.segment == 1 and first.pose is not None and np.allclose(first.pose, np.eye(4))
+    last = first
+    for dx in range(280, 0, -20):  # back over the old wall: it must not merge into the old-scale segment
+        last = tracker.track(view(dx), depth * 0.8)
+    assert last.segment == 1 and tracker.merges == 0

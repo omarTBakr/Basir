@@ -81,6 +81,7 @@ class IngestState:
     # colour-only phones (docs/32): makes a ColourOnlyEstimator(device, session, sink); None = such frames get none
     estimate: Callable[[str, str, Callable[[QueuedFrame, str, str], None]], ColourOnlyEstimator] | None = None
     estimators: dict[str, ColourOnlyEstimator] = field(default_factory=dict)  # by device, while connected
+    calibrations: dict[str, asyncio.Task[None]] = field(default_factory=dict)  # a running distance calibration
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
         """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`."""
@@ -405,8 +406,9 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
     `{"type": "record_status"}`: the current recording's numbers.
     `{"type": "status", "battery", "charging", "pressure", "fps_target", ...}`: the phone's own state,
     shown on the Live and Devices tabs.
-    `{"type": "calibrate", "distance_m": 2.0}`: a colour-only phone faces a wall that far away; answered with
-    `{"type": "calibration", "ok", "scale", "why"}` once the next frames are measured (docs/32).
+    `{"type": "calibrate", "distance_m": 2.0}`: a colour-only phone faces a wall that far away. Measured in the
+    background from the next frames (this loop keeps receiving them): `{"type": "calibration_progress", "frames",
+    "of"}` per frame, then `{"type": "calibration", "ok", "scale", "was", "why"}` (docs/32).
     `{"type": "calibration_status"}`: the phone's current depth scale (`scale` null = not calibrated).
     """
     try:
@@ -436,13 +438,21 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             reply = {"type": "calibration", "ok": False, "why": "start the camera first (colour-only mode)"}
         elif isinstance(distance, bool) or not isinstance(distance, int | float):
             reply = {"type": "calibration", "ok": False, "why": "'distance_m' must be a number"}
+        elif (running := state.calibrations.get(device)) is not None and not running.done():
+            reply = {"type": "calibration", "ok": False, "why": "already measuring"}
         else:
-            scale, why = await estimator.calibrate(float(distance))
-            reply = {"type": "calibration", "ok": scale is not None, "scale": scale, "why": why}
+            state.calibrations[device] = asyncio.create_task(
+                _calibrate(websocket, state, device, estimator, float(distance))
+            )
+            return
         await websocket.send_text(json.dumps(reply))
     elif kind == "calibration_status":
         estimator = state.estimators.get(device)
         scale = estimator.depth_scale if estimator is not None and estimator.depth_scale != 1.0 else None
+        if scale is None:  # not streaming yet: the scale saved for this phone
+            owner = getattr(websocket.app.state, "console", websocket.app)
+            if (scales := getattr(owner.state, "depth_scales", None)) is not None:
+                scale = scales.get(device)
         await websocket.send_text(
             json.dumps({"type": "calibration", "ok": scale is not None, "scale": scale, "why": ""})
         )
@@ -451,6 +461,28 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         await websocket.send_text(json.dumps(recorder.status() if recorder else {"type": "recording", "on": False}))
     else:
         await websocket.send_text(json.dumps({"error": f"unknown control message {kind!r}"}))
+
+
+async def _calibrate(
+    websocket: WebSocket, state: IngestState, device: str, estimator: ColourOnlyEstimator, distance: float
+) -> None:
+    """Measure the depth scale while the receive loop goes on feeding frames; report progress and the result."""
+
+    def send(message: dict[str, Any]) -> None:
+        task = asyncio.ensure_future(websocket.send_text(json.dumps(message)))
+        task.add_done_callback(lambda t: t.exception())  # a closed socket is fine here
+
+    was = estimator.depth_scale
+    try:
+        scale, why = await estimator.calibrate(
+            distance, progress=lambda n, of: send({"type": "calibration_progress", "frames": n, "of": of})
+        )
+        reply = {"type": "calibration", "ok": scale is not None, "scale": scale, "was": was, "why": why}
+        with suppress(Exception):
+            await websocket.send_text(json.dumps(reply))
+        logger.info("Calibration of %s at %.2f m: %s", device, distance, f"scale {scale:.3f}" if scale else why)
+    finally:
+        state.calibrations.pop(device, None)
 
 
 async def _start_recording(state: IngestState, device: str, session_id: Any) -> dict[str, Any]:

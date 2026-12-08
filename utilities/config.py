@@ -78,6 +78,11 @@ class Settings(BaseModel):
     map_min_obs: int = Field(
         default=2, ge=1, le=10, description="Keyframes that must see a voxel before the live map shows it"
     )
+    map_switch_keyframes: int = Field(
+        default=5,
+        ge=1,
+        description="A colour-only phone's new tracking segment is shown once it has this many keyframes",
+    )
     map_idle_ttl_s: float = Field(default=600.0, gt=0, description="Free a live map after this long without frames")
     map_max_sessions: int = Field(default=8, ge=1, description="Most live maps kept at once")
     ingest_max_image_side: int = Field(default=4096, ge=1, description="Largest image width/height a phone may send")

@@ -66,6 +66,7 @@ Only what the built phases use is configurable. Each later phase adds its own se
 | `MAP_KEYFRAME_M`, `MAP_KEYFRAME_DEG` | `0.05`, `5` | A frame is fused into the live map after the camera moved this far or turned this much |
 | `MAP_MAX_POINTS` | `2000000` | Most voxels per live map |
 | `MAP_MIN_OBS` | `2` | A voxel is shown once this many keyframes saw it (one-frame outliers stay hidden) |
+| `MAP_SWITCH_KEYFRAMES` | `5` | A colour-only phone's new tracking segment replaces the map on screen once it has this many keyframes |
 | `PERCEPTION_MODEL` | `siglip` | `siglip`: the GPU worker loads SigLIP 2 (and Grounding DINO / SAM 2 on demand) for the keyframe memory ([26](26-memory.md)); `stub`: no memory (tests) |
 | `MEMORY_DB_URL` | empty | Keyframe memory database; empty means the stack's Postgres on `POSTGRES_PORT` with `env/stack.env`'s credentials, database `basir` |
 | `KEYFRAME_DIR` | `~/.local/share/basir/keyframes` | Where keyframe JPEGs (and depth PNGs) are written; keep it off the USB drive |

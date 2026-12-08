@@ -17,6 +17,9 @@ const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 200);
 camera.position.set(3, 3, 3);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
+controls.minDistance = 0.05;  // never let the orbit radius reach 0: the view would collapse and the map vanish
+controls.maxDistance = 60;
+controls.zoomToCursor = true;  // the wheel zooms towards the point under the mouse, not the phone
 const grid = new THREE.GridHelper(10, 50, 0x2e3237, 0x1d2024);
 scene.add(grid);
 const world = new THREE.Group();  // map data in its own frame; rotated so its up axis is three.js +Y
@@ -92,6 +95,7 @@ function reserve(n) {
   geometry.setAttribute("color", new THREE.BufferAttribute(colours, 3));
 }
 
+function clearCloud() { count = 0; geometry.setDrawRange(0, 0); }
 function clearPoints() {
   clearMarkers();
   count = 0; trailPoints = []; geometry.setDrawRange(0, 0);
@@ -105,9 +109,9 @@ function upAxis() {
   return v === "y" ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
 }
 const hsl = new THREE.Color();
-function writeColour(i, up) {
+function writeColour(i, up, rgbMode) {  // called per point: everything it needs is passed in, nothing read from the page
   const o = i * 3;
-  if ($("cmode").value === "rgb") {
+  if (rgbMode) {
     colours[o] = SRGB[rgb[o]]; colours[o + 1] = SRGB[rgb[o + 1]]; colours[o + 2] = SRGB[rgb[o + 2]];
     return;
   }
@@ -122,8 +126,8 @@ function append(xyz, cols) {
   reserve(count + n);
   positions.set(xyz, count * 3);
   rgb.set(cols, count * 3);
-  const up = upAxis();
-  for (let i = count; i < count + n; i++) writeColour(i, up);
+  const up = upAxis(), rgbMode = $("cmode").value === "rgb";
+  for (let i = count; i < count + n; i++) writeColour(i, up, rgbMode);
   const first = count === 0;
   for (const name of ["position", "color"]) {  // upload only the new points (all after the buffers grew)
     const attr = geometry.attributes[name];
@@ -137,8 +141,8 @@ function append(xyz, cols) {
 }
 
 function recolour() {
-  const up = upAxis();
-  for (let i = 0; i < count; i++) writeColour(i, up);
+  const up = upAxis(), rgbMode = $("cmode").value === "rgb";
+  for (let i = 0; i < count; i++) writeColour(i, up, rgbMode);
   const attr = geometry.attributes.color;
   if (attr) { attr.clearUpdateRanges?.(); attr.needsUpdate = true; }
 }
@@ -197,29 +201,50 @@ let source = "live", socket = null, device = params.get("device") || "";
 
 function closeSocket() { if (socket) { const s = socket; socket = null; s.close(); } }
 
-function openLive() {
-  closeSocket(); clearPoints();
+// Messages are queued and handled in animation frames, a few milliseconds' worth at a time, so a burst of points
+// never stalls the socket (a stalled viewer used to fall behind, get "resync" and start over, again and again).
+let inbox = [], draining = false, replaceOnSnapshot = false;
+function heightMode() { return $("cmode").value !== "rgb"; }
+function handle(data) {
+  if (typeof data !== "string") {
+    if (replaceOnSnapshot) { replaceOnSnapshot = false; clearCloud(); }  // a resync: swap only once new points arrive
+    return append(...unpack(data));
+  }
+  const m = JSON.parse(data);
+  if (m.type === "meta") {
+    if (m.voxel_m) { voxel = m.voxel_m; setPointSize(); }
+    if (m.up) { serverUp = m.up; applyUp(); if (heightMode()) recolour(); }
+    if (replaceOnSnapshot && !m.voxels_shown) { replaceOnSnapshot = false; clearCloud(); }
+    setTrail(m.trail); updateStats(m); clearMarkers(); (m.markers || []).forEach(addMarker);
+  }
+  if (m.type === "up") { serverUp = m.up; applyUp(); if (heightMode()) recolour(); }
+  if (m.type === "marker") addMarker(m);
+  if (m.type === "stats") {
+    trailPoints.push(new THREE.Vector3(...m.camera)); setTrail(trailPoints.map((v) => [v.x, v.y, v.z]));
+    if ($("follow").checked) followTarget.copy(cameraMarker.getWorldPosition(new THREE.Vector3()));
+    updateStats(m);
+  }
+  if (m.type === "reset") clearPoints();
+  if (m.type === "resync") openLive(true);
+}
+function drain() {
+  draining = false;
+  const until = performance.now() + 8;
+  while (inbox.length && performance.now() < until) handle(inbox.shift());
+  hud.textContent = `● live · ${device} · ${count.toLocaleString()} points`;
+  if (inbox.length) { draining = true; requestAnimationFrame(drain); }
+}
+
+function openLive(keep = false) {
+  closeSocket(); inbox = [];
+  if (keep) replaceOnSnapshot = true; else { replaceOnSnapshot = false; clearPoints(); }
   if (!device) { hud.textContent = "Waiting for a phone with depth and pose…"; return; }
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/map/${encodeURIComponent(device)}`);
   ws.binaryType = "arraybuffer";
   ws.onmessage = (e) => {
-    if (typeof e.data !== "string") return append(...unpack(e.data));
-    const m = JSON.parse(e.data);
-    if (m.type === "meta") {
-      if (m.voxel_m) { voxel = m.voxel_m; setPointSize(); }
-      if (m.up) { serverUp = m.up; applyUp(); recolour(); }
-      setTrail(m.trail); updateStats(m); clearMarkers(); (m.markers || []).forEach(addMarker);
-    }
-    if (m.type === "up") { serverUp = m.up; applyUp(); recolour(); }
-    if (m.type === "marker") addMarker(m);
-    if (m.type === "stats") {
-      trailPoints.push(new THREE.Vector3(...m.camera)); setTrail(trailPoints.map((v) => [v.x, v.y, v.z]));
-      if ($("follow").checked) controls.target.lerp(cameraMarker.getWorldPosition(new THREE.Vector3()), 0.25);
-      updateStats(m);
-    }
-    if (m.type === "reset") clearPoints();
-    if (m.type === "resync") openLive();
-    hud.textContent = `● live · ${device} · ${count.toLocaleString()} points`;
+    if (socket !== ws) return;
+    inbox.push(e.data);
+    if (!draining) { draining = true; requestAnimationFrame(drain); }
   };
   ws.onopen = () => { hud.textContent = `● live · ${device} · waiting for keyframes`; };
   ws.onclose = () => { if (socket === ws) setTimeout(() => source === "live" && socket === ws && openLive(), 2000); };
@@ -309,7 +334,15 @@ new ResizeObserver(resize).observe(box);
 $("up").value = store("basir-map-up-2") || "auto";
 applyUp();
 setPointSize();
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+// Follow camera: ease the view's target towards the phone; any orbit, pan or zoom by the user turns it off.
+const followTarget = new THREE.Vector3();
+controls.addEventListener("start", () => { if ($("follow").checked) $("follow").checked = false; });
+$("follow").addEventListener("change", () => { if ($("follow").checked && cameraMarker.visible) followTarget.copy(cameraMarker.getWorldPosition(new THREE.Vector3())); });
+$("frame-all").addEventListener("click", frame);
+renderer.setAnimationLoop(() => {
+  if ($("follow").checked && cameraMarker.visible) controls.target.lerp(followTarget, 0.05);
+  controls.update(); renderer.render(scene, camera);
+});
 refreshDevices();
 setInterval(refreshDevices, 4000);
 setSource("live");

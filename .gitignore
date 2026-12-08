@@ -14,6 +14,7 @@ wheels/
 /env/.env
 /env/stack.env
 /devices.json
+/depth_scales.json
 /certs/
 .env
 

@@ -20,7 +20,7 @@ loop at most ESTIMATE_HZ
   est -> est : _scaled: depth × this phone's scale (depth_scales.json)\nwhile calibrating: collect the centre median first
   est -> trk : track(rgb, depth)  (intrinsics: phone's or 65° guess)
   trk --> est : Track(pose | None, segment, lost)
-  est -> est : GravityUp[segment].add(pose, gravity)\nup = mean of R_world_cam·gravity, frozen once 20 agree within 5°
+  est -> est : GravityUp[segment].add(pose, gravity)\nup = mean of R_world_cam·gravity, frozen when the 20-reading mean\nholds within 4° (or after 60 readings)
   alt pose is None (lost)
     est -> est : count lost; hold the frame back
   else segment joined home
@@ -33,8 +33,12 @@ end
 
 == one-time calibration (phone Settings) ==
 phone -> ingest : {"type": "calibrate", "distance_m": 2.0}
-ingest -> est : calibrate(distance_m)
-est -> est : next 5 frames: median depth of the centre 20 %\nscale = distance / median (0.5–1.5, spread ≤ 8 %)
+ingest ->> est : task: calibrate(distance_m)  (the receive loop keeps feeding frames)
+loop next 8 frames
+  est --> phone : {"type": "calibration_progress", frames, of: 8}
+end
+est -> est : trimmed median of the centre 20 % (2 high, 2 low left out)\nscale = distance / median (0.5–1.5, spread ≤ 12 %)
+est -> est : tracker.restart(): a new segment for the new scale
 est --> ingest : (scale, why); on_calibrated → DepthScales.set(device)
-ingest --> phone : {"type": "calibration", "ok", "scale", "why"}
+ingest --> phone : {"type": "calibration", "ok", "scale", "was", "why"}
 @enduml
