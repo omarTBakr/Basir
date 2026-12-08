@@ -92,7 +92,32 @@ fr1/room is fed with estimated depth and pose, anchored to the TUM frame by its 
 origin). fr1/desk has to relocalise into room's keyframes on its own. Then every labelled object is asked for, as in
 [27](27-spatial-memory.md).
 
-RESULTS_PLACEHOLDER
+Run 2026-12-08 (MLflow `colour-only-20261208-120724`, `reports/colour_only/eval_spatial/`), compared with the same
+evaluation on the sensor's depth and motion-capture pose ([27](27-spatial-memory.md)):
+
+| | colour-only | sensor depth + mocap |
+|---|---|---|
+| Objects found and placed | 10 / 10 | 10 / 10 |
+| Position error, median / p90 | **38 cm** / 238 cm | 11 cm |
+| Within 30 cm | 20 % | — |
+| Directions within 30° (191 scored) | **81 %**, median 11° | 100 % |
+| Answer time, cold p50 | 1.57 s | — |
+| fr1/room: frames tracked / ATE | 62 % / 0.89 m | — |
+| fr1/desk: relocalised after / join error | 10.2 s / 30 cm, 8° | — |
+
+**The gate (median ≤ 30 cm, bearings ≥ 90 %) is not met.**
+
+- Six objects land within 40 cm: teddy bear 31, book 24, telephone 26, laptop 33, letter tray 38, game controller 39.
+- Three objects are far off: plant 2.2 m, fan 1.4 m, water bottle 3.9 m. All three are in the part of fr1/room where the
+  tracker has drifted.
+- **Why:** the whole room loop (≈ 49 s) is far longer than the 150 benchmark frames.
+  - Frame-to-keyframe PnP drifts to 0.89 m by the end.
+  - After a loss, a new segment is not tied back to the first one.
+  - Relocalisation itself works: desk joined by itself, 30 cm / 8° off.
+- **Next, to close the gap:**
+  1. Match each new keyframe against the session's earlier keyframes too, not only the last one (loop closure via
+     the same `locate_in_view`), and pull drifted poses back.
+  2. Let later segments of a session relocalise into the first one, as desk does into room.
 
 ## Not done yet
 

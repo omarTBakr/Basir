@@ -141,7 +141,7 @@ def _load_da3(name: str) -> Any:
             __import__(missing)
         except ImportError:
             sys.modules[missing] = types.ModuleType(missing)
-    from depth_anything_3.api import DepthAnything3
+    from depth_anything_3.api import DepthAnything3  # type: ignore[import-not-found]  # from DA3_SRC
 
     return DepthAnything3.from_pretrained(name).to("cuda").eval()
 

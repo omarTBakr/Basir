@@ -66,7 +66,7 @@ class FeatureTracker:
         self.max_step_m, self.max_step_deg = max_step_m, max_step_deg
         self.lost_after = lost_after
         self.depth_range_m = depth_range_m
-        self._orb = cv2.ORB_create(features)
+        self._orb = cv2.ORB_create(features)  # type: ignore[attr-defined]  # missing from the cv2 stubs
         self._matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
         self.segment = 0
         self.frames = 0

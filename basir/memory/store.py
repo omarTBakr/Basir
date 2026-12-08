@@ -370,7 +370,8 @@ class MemoryStore:
             "SELECT id, world, label, xyz, extract(epoch from first_seen), extract(epoch from last_seen), sightings,"
             " keyframe_id, box, score, thumb_path FROM objects"
         )
-        where, params = [], []
+        where: list[str] = []
+        params: list[Any] = []
         if world is not None:
             where.append("world = %s")
             params.append(world)

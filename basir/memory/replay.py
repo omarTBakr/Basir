@@ -194,6 +194,7 @@ async def feed_colour_only(
     session = f"colour_{device}_{time.strftime('%Y%m%d-%H%M%S')}"
     world = tum_world(root)
     kept: list[tuple[Frame, bytes, bytes, dict[str, float], np.ndarray]] = []
+    truth: list[np.ndarray] = []  # each kept frame's true pose, for the scoring only
     for frame in frames:
         ok, buf = cv2.imencode(".jpg", cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
         if not ok:
@@ -202,15 +203,16 @@ async def feed_colour_only(
         raw, meta = await memory.perception.estimate_depth(jpeg, depth_width)
         depth_m = np.frombuffer(raw, "<u2").reshape(int(meta["height"]), int(meta["width"])) * meta["scale"]
         track = tracker.track(frame.rgb, depth_m.astype(np.float32))
-        if track.pose is None or track.segment != 0:
+        if track.pose is None or track.segment != 0 or frame.pose is None:
             continue
         kept.append((frame, jpeg, raw, meta, track.pose))
+        truth.append(frame.pose.matrix)
     if len(kept) < 3:
         raise ValueError(f"the tracker kept only {len(kept)} frames of {root.name}")
 
     joined_after_s = join_error_m = join_error_deg = None
     if relocaliser is None:
-        anchor = kept[0][0].pose.matrix @ np.linalg.inv(kept[0][4])  # type: ignore[union-attr]
+        anchor = truth[0] @ np.linalg.inv(kept[0][4])
         store_session = session
     else:
         anchor = None
@@ -225,20 +227,13 @@ async def feed_colour_only(
         if anchor is None:
             raise ValueError(f"{root.name} never relocalised into {world}")
         store_session = f"{session}.h"
-        errs = [np.linalg.norm((anchor @ p)[:3, 3] - f.pose.matrix[:3, 3]) for f, *_, p in kept]  # type: ignore[union-attr]
-        rots = [rotation_deg(np.linalg.inv(f.pose.matrix) @ anchor @ p) for f, *_, p in kept]  # type: ignore[union-attr]
+        poses = [p for *_, p in kept]
+        errs = [np.linalg.norm((anchor @ p)[:3, 3] - t[:3, 3]) for p, t in zip(poses, truth, strict=True)]
+        rots = [rotation_deg(np.linalg.inv(t) @ anchor @ p) for p, t in zip(poses, truth, strict=True)]
         join_error_m, join_error_deg = float(np.median(errs)), float(np.median(rots))
     world_poses = [anchor @ p for *_, p in kept]
-    ate = float(
-        np.sqrt(
-            np.mean(
-                [
-                    np.sum((wp[:3, 3] - f.pose.matrix[:3, 3]) ** 2)
-                    for wp, (f, *_r) in zip(world_poses, kept, strict=True)
-                ]
-            )
-        )  # type: ignore[union-attr]
-    )
+    sq = [np.sum((wp[:3, 3] - t[:3, 3]) ** 2) for wp, t in zip(world_poses, truth, strict=True)]
+    ate = float(np.sqrt(np.mean(sq)))
     before = memory.phones.get(device)
     stored0 = before.stored if before else 0
     blurred0 = before.gate.blurred if before else 0

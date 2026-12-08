@@ -47,7 +47,7 @@ class Fix:
     keyframe_id: str
 
 
-_orb = cv2.ORB_create(2000)
+_orb = cv2.ORB_create(2000)  # type: ignore[attr-defined]  # missing from the cv2 stubs
 _matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
 
 

@@ -80,6 +80,8 @@ class KeyframeStore(Protocol):
 
     async def session_frame(self, session: str) -> SessionFrame: ...
 
+    async def session_transform(self, session: str) -> np.ndarray | None: ...
+
     async def depth(self, keyframe: Keyframe) -> np.ndarray | None: ...
 
 
@@ -528,4 +530,3 @@ def _observe(timings: LocateTimings) -> None:
     LOCATE_SECONDS.labels("place").observe(timings.place_s)
     if timings.describe_s:
         LOCATE_SECONDS.labels("describe").observe(timings.describe_s)
-

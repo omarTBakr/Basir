@@ -189,7 +189,8 @@ class Catalogue:
         if session not in self._frames:
             frame = await self.store.session_frame(session)
             self._frames[session] = (frame.world, await self.store.session_transform(session))
-        return self._frames[session]  # type: ignore[no-any-return]
+        world, transform = self._frames[session]
+        return world, transform
 
     async def scan(self, kf: Keyframe) -> list[CatalogueObject]:
         """Detect, place and merge one keyframe; returns the objects it touched."""

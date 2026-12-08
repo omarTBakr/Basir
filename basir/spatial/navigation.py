@@ -47,7 +47,8 @@ class FloorGrid:
 
     @property
     def shape(self) -> tuple[int, int]:
-        return self.blocked.shape  # type: ignore[return-value]
+        rows, cols = self.blocked.shape
+        return rows, cols
 
     def to_floor(self, xyz: Sequence[float] | np.ndarray) -> np.ndarray:
         p = np.asarray(xyz, np.float64)
@@ -221,7 +222,9 @@ def straighten(grid: FloorGrid, cells: list[tuple[int, int]]) -> list[tuple[int,
     return out
 
 
-def plan_path(grid: FloorGrid, start_xyz: Sequence[float], target_xyz: Sequence[float]) -> list[np.ndarray] | None:
+def plan_path(
+    grid: FloorGrid, start_xyz: Sequence[float] | np.ndarray, target_xyz: Sequence[float] | np.ndarray
+) -> list[np.ndarray] | None:
     """World waypoints on the floor from the phone to beside the object (first = the phone's floor cell)."""
     start, goal = grid.cell(start_xyz), grid.cell(target_xyz)
     if not grid.inside(start) or not grid.inside(goal):
@@ -284,7 +287,7 @@ def next_step(path: list[np.ndarray], T_world_cam: np.ndarray, up: Sequence[floa
         i += 1
     target = path[i]
     distance = float(np.linalg.norm(flat(target - here)))
-    heading = directions(target, T_world_cam, u).bearing_deg
+    heading = directions(target, T_world_cam, (float(u[0]), float(u[1]), float(u[2]))).bearing_deg
     turn = _turn(heading)
     after: str | None = None
     if i + 1 < len(path):
