@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 import functools
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -29,6 +30,7 @@ from basir.api import memory as memory_api
 from basir.api.airflow_view import AirflowView
 from basir.api.batcher import Batcher
 from basir.api.devices import DeviceRegistry
+from basir.api.estimate import ColourOnlyEstimator
 from basir.api.framebus import InProcessFrameBus
 from basir.api.ingest import IngestState
 from basir.api.mapping import MapManager
@@ -43,10 +45,16 @@ from basir.ask.tools import NoMemoryYet, Sighting
 from basir.guidance.ask import AskGuide
 from basir.guidance.manager import GuidanceManager, GuidanceOptions
 from basir.memory.locator import MemoryLocator
-from basir.memory.service import open_memory, perception_options
+from basir.memory.service import WorkerPerception, open_memory, perception_options
 from basir.pipelines.airflow_client import credentials
 from basir.query.rerank import reranker_from
 from utilities.config import Settings, get_settings
+
+
+def _colour_only_estimator(
+    device: str, session: str, sink: Any, *, depth_fn: Any, hz: float, depth_width: int, hfov_deg: float
+) -> ColourOnlyEstimator:
+    return ColourOnlyEstimator(device, session, depth_fn, sink, hz=hz, depth_width=depth_width, hfov_deg=hfov_deg)
 
 
 def create_app(settings: Settings | None = None, backend: InferenceBackend | None = None) -> FastAPI:
@@ -96,6 +104,15 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
         else:
             app.state.ask.locator = NoMemoryYet(why)
         app.state.ask.on_sighting = functools.partial(_mark_sighting, app.state.ingest)
+        if settings.estimate and getattr(engine, "perception", False):
+            depth_fn = (memory.perception if memory is not None else WorkerPerception(engine)).estimate_depth
+            app.state.ingest.estimate = functools.partial(
+                _colour_only_estimator,
+                depth_fn=depth_fn,
+                hz=settings.estimate_hz,
+                depth_width=settings.estimate_depth_width,
+                hfov_deg=settings.estimate_hfov_deg,
+            )
         if memory is not None and settings.guidance:
             guidance = GuidanceManager(memory.perception, GuidanceOptions.from_settings(settings))
             app.state.ingest.guidance = guidance

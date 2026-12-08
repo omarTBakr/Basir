@@ -124,6 +124,14 @@ class Settings(BaseModel):
     )
     memory_warm: bool = Field(default=True, description="Load and run Grounding DINO and SAM 2 when the worker starts")
     detector_compile: bool = Field(default=False, description="torch.compile Grounding DINO (compiled while warming)")
+    estimate: bool = Field(
+        default=True, description="Colour-only phones: estimate depth, pose and intrinsics on the laptop (docs/32)"
+    )
+    estimate_hz: float = Field(default=4.0, gt=0, le=15, description="Estimated frames a second per colour-only phone")
+    estimate_depth_width: int = Field(default=256, ge=64, le=640, description="Columns of the estimated depth image")
+    estimate_hfov_deg: float = Field(
+        default=65.0, gt=20, lt=150, description="Horizontal field of view assumed when a phone sends no intrinsics"
+    )
     guidance: bool = Field(default=True, description="After a where-answer, guide the asking phone to the object")
     guidance_check_hz: float = Field(default=2.0, gt=0, le=10, description="Re-acquire / track checks per second")
     guidance_total_check_hz: float = Field(

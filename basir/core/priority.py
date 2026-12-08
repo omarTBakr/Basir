@@ -1,4 +1,7 @@
-"""Who is asking the GPU worker: questions first, then guidance, then live frames, then keyframes (Phase 6, docs/31).
+"""Who is asking the GPU worker: questions, guidance, colour-only estimation, live frames, keyframes, idle work.
+
+Phase 6 (docs/31) set the order; docs/32 added `ESTIMATE` (depth for phones that send no depth) and docs/33 `IDLE`
+(the object catalogue, which runs only when nothing else wants the GPU).
 
 Callers mark their work with `WORKER_CALLER` (a context variable: `asyncio.to_thread` carries it into the thread that
 talks to the worker). `ProcessBackend` labels its wait/run metrics with it and serves waiting requests in this order.
@@ -14,9 +17,16 @@ import threading
 import time
 
 # Live batches are short (~3 ms) and dropped when they wait (the phone then lowers its frame rate); keyframes have
-# their own queue and lose nothing by waiting, so they come last.
-QUESTION, GUIDANCE, LIVE, KEYFRAME = 0, 1, 2, 3
-NAMES = {QUESTION: "question", GUIDANCE: "guidance", KEYFRAME: "keyframe", LIVE: "live"}
+# their own queue and lose nothing by waiting, so they come next; idle work (the catalogue) comes last.
+QUESTION, GUIDANCE, ESTIMATE, LIVE, KEYFRAME, IDLE = 0, 1, 2, 3, 4, 5
+NAMES = {
+    QUESTION: "question",
+    GUIDANCE: "guidance",
+    ESTIMATE: "estimate",
+    LIVE: "live",
+    KEYFRAME: "keyframe",
+    IDLE: "idle",
+}
 
 WORKER_CALLER: ContextVar[int] = ContextVar("basir_worker_caller", default=KEYFRAME)
 

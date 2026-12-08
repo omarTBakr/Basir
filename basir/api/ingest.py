@@ -16,8 +16,10 @@ pages match it; clients with no `Origin` are local programs such as the phone si
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+import functools
 import json
 import logging
 from pathlib import Path
@@ -34,6 +36,7 @@ from starlette.websockets import WebSocketState
 
 from basir import __version__
 from basir.api.devices import DeviceRegistry, DeviceSession
+from basir.api.estimate import ColourOnlyEstimator, needs_estimate
 from basir.api.framebus import FrameBus, QueuedFrame
 from basir.api.mapping import MapManager
 from basir.api.metrics import FRAMES_DROPPED, FRAMES_RECEIVED, QUEUE_DEPTH, WS_CONNECTIONS
@@ -75,6 +78,9 @@ class IngestState:
     memory: Any = None  # basir.memory.service.KeyframeMemory, when the keyframe memory is on
     poses: dict[str, CurrentPose] = field(default_factory=dict)  # each phone's latest pose, for directions
     guidance: Any = None  # basir.guidance.manager.GuidanceManager, when guidance is on
+    # colour-only phones (docs/32): makes a ColourOnlyEstimator(device, session, sink); None = such frames get none
+    estimate: Callable[[str, str, Callable[[QueuedFrame, str], None]], ColourOnlyEstimator] | None = None
+    estimators: dict[str, ColourOnlyEstimator] = field(default_factory=dict)  # by device, while connected
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
         """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`."""
@@ -286,63 +292,87 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     owner = getattr(websocket.app.state, "console", websocket.app)
     max_side = owner.state.settings.ingest_max_image_side
     memory_session = new_session_id(device, session.connected_at)  # keyframes of this connection
-    while True:
-        message = await websocket.receive()
-        if message["type"] == "websocket.disconnect":
-            return
-        data = message.get("bytes")
-        if data is None and message.get("text") is not None:
-            await _control(websocket, state, session, message["text"])
-            continue
-        try:
-            if data is None:
-                raise ProtocolError("frames must be binary messages")
-            header, jpeg, depth = decode_frame(data, max_side)
-            if not jpeg.startswith(JPEG_MAGIC):
-                raise ProtocolError("payload is not a JPEG")
-        except ProtocolError as e:
-            await websocket.send_text(json.dumps({"error": str(e)}))
-            continue
-        frame = QueuedFrame(device, header, jpeg, time.perf_counter(), depth)
-        state.latest.publish(frame)
-        state.maps.submit(frame)
-        if (recorder := state.recordings.get(device)) is not None:
-            recorder.submit(
-                RecordedFrame(
-                    header.timestamp, frame.received_wall, jpeg, header.pose, header.intrinsics, depth, header.depth
+    estimator: ColourOnlyEstimator | None = None
+    estimator_task: asyncio.Task[None] | None = None
+    try:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            data = message.get("bytes")
+            if data is None and message.get("text") is not None:
+                await _control(websocket, state, session, message["text"])
+                continue
+            try:
+                if data is None:
+                    raise ProtocolError("frames must be binary messages")
+                header, jpeg, depth = decode_frame(data, max_side)
+                if not jpeg.startswith(JPEG_MAGIC):
+                    raise ProtocolError("payload is not a JPEG")
+            except ProtocolError as e:
+                await websocket.send_text(json.dumps({"error": str(e)}))
+                continue
+            frame = QueuedFrame(device, header, jpeg, time.perf_counter(), depth)
+            state.latest.publish(frame)
+            if (recorder := state.recordings.get(device)) is not None:
+                recorder.submit(
+                    RecordedFrame(
+                        header.timestamp, frame.received_wall, jpeg, header.pose, header.intrinsics, depth, header.depth
+                    )
                 )
-            )
-        if state.memory is not None:
-            state.memory.offer(
-                device,
-                memory_session,
-                jpeg,
-                frame.received_wall,
-                header.timestamp,
-                header.pose,
-                header.intrinsics,
-                depth,
-                header.depth,
-                header.up,
-                header.world,
-            )
-        if header.pose is not None:
-            state.poses[device] = CurrentPose(
-                device,
-                memory_session,
-                np.asarray(header.pose, dtype=np.float64).reshape(4, 4),
-                frame.received_wall,
-                tuple(header.up or WEBXR_UP),
-                header.world or memory_session,
-            )
-            if state.guidance is not None:
-                state.guidance.submit(frame, state.poses[device].world)
-        dropped = state.bus.put(frame)
-        session.record_received(dropped, frame.received_wall)
-        FRAMES_RECEIVED.labels(device).inc()
-        if dropped:
-            FRAMES_DROPPED.labels(device).inc()
-        QUEUE_DEPTH.labels(device).set(state.bus.depth(device))
+            if needs_estimate(frame) and state.estimate is not None:
+                if estimator is None:
+                    sink = functools.partial(_fan_out, state, memory_session)
+                    estimator = state.estimate(device, memory_session, sink)
+                    state.estimators[device] = estimator
+                    estimator_task = asyncio.create_task(estimator.run())
+                estimator.offer(frame)
+            else:
+                _fan_out(state, memory_session, frame, header.world or memory_session)
+            dropped = state.bus.put(frame)
+            session.record_received(dropped, frame.received_wall)
+            FRAMES_RECEIVED.labels(device).inc()
+            if dropped:
+                FRAMES_DROPPED.labels(device).inc()
+            QUEUE_DEPTH.labels(device).set(state.bus.depth(device))
+    finally:
+        if estimator_task is not None:
+            estimator_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await estimator_task
+        if estimator is not None and state.estimators.get(device) is estimator:
+            del state.estimators[device]
+
+
+def _fan_out(state: IngestState, memory_session: str, frame: QueuedFrame, world: str) -> None:
+    """A frame with whatever geometry it has (the phone's, or estimated): live map, memory, pose, guidance."""
+    header = frame.header
+    state.maps.submit(frame)
+    if state.memory is not None:
+        state.memory.offer(
+            frame.device,
+            memory_session,
+            frame.jpeg,
+            frame.received_wall,
+            header.timestamp,
+            header.pose,
+            header.intrinsics,
+            frame.depth,
+            header.depth,
+            header.up,
+            header.world,
+        )
+    if header.pose is not None:
+        state.poses[frame.device] = CurrentPose(
+            frame.device,
+            memory_session,
+            np.asarray(header.pose, dtype=np.float64).reshape(4, 4),
+            frame.received_wall,
+            tuple(header.up or WEBXR_UP),
+            world,
+        )
+        if state.guidance is not None:
+            state.guidance.submit(frame, world)
 
 
 async def _control(websocket: WebSocket, state: IngestState, session: DeviceSession, text: str) -> None:

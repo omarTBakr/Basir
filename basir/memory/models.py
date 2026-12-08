@@ -59,6 +59,7 @@ class PerceptionModel:
         self.siglip = AutoModel.from_pretrained(name, revision=revision, torch_dtype=self.dtype).to(device).eval()
         self._dino: Any = None
         self._sam: Any = None
+        self._depth: Any = None  # basir.estimate.depth.MetricDepth, loaded by the first colour-only phone
         self._last_query = 0.0
         self.memory: dict[str, float] = {"siglip_gb": self._allocated_gb()}
 
@@ -185,6 +186,18 @@ class PerceptionModel:
             raise ValueError("could not encode the warm-up image")
         self.detect([jpeg.tobytes()], "chair")
         self.segment(jpeg.tobytes(), [100.0, 100.0, 300.0, 300.0])
+
+    def estimate_depth(self, jpeg: bytes, width: int) -> tuple[bytes, dict[str, float]]:
+        """Metric depth for a phone that sends none (docs/32): uint16 bytes + the header's `depth` dict."""
+        from basir.estimate.depth import MetricDepth, encode_depth
+
+        if self._depth is None:
+            before = self._allocated_gb()
+            self._depth = MetricDepth(self.device)
+            self._depth.load()
+            self.memory["depth_gb"] = self._allocated_gb() - before
+            logger.info("Loaded the depth model (%.2f GB)", self.memory["depth_gb"])
+        return encode_depth(self._depth(decode_rgb(jpeg), width))
 
     def idle(self) -> None:
         """Free Grounding DINO and SAM 2 after `idle_unload_s` without a question (never when it is 0)."""

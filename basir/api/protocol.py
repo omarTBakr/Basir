@@ -72,6 +72,7 @@ class FrameHeader:
     jpeg_bytes: int | None = None
     up: list[float] | None = None
     world: str | None = None
+    estimated: bool = False  # set by the server (never read from a phone): depth and pose come from basir.estimate
 
 
 @dataclass(frozen=True)
