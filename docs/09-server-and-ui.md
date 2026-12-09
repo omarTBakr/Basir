@@ -107,13 +107,32 @@ Each phone that sends **depth, pose and intrinsics** gets a live map ([`mapping.
 4. **Voxel map.** Points are averaged per `MAP_VOXEL_M` (2 cm) voxel, up to `MAP_MAX_POINTS` (2 M). A voxel is **shown only once `MAP_MIN_OBS` (2) keyframes saw it**, so a one-frame outlier never appears. Each insert returns only the voxels that just became shown, with their averaged position and colour.
 5. **Streaming.** **`/ws/map/{device_id}`** sends `{"type": "meta", "voxels", "voxels_shown", "keyframes", "voxel_m", "trail", "up"}`, the whole map as binary `P` messages (`"P"` + uint32 count + float32 xyz + uint8 rgb, little-endian), then per keyframe the new voxels and `{"type": "stats", "voxels", "keyframes", "camera", "fuse_ms"}`. `{"type": "reset"}` follows a reset; `{"type": "resync"}` asks a stalled browser to reconnect; `{"type": "up", "up"}` follows a change of the world's up axis (a colour-only phone's gravity settling).
 
-6. **Worlds and pacing.** Each tracking segment of a colour-only phone is fused into its own map. The view switches to a new segment only once it has `MAP_SWITCH_KEYFRAMES` (5) keyframes, so a short tracking loss that merges back no longer wipes the screen. A new connection replaces the map at once. `up` goes out at most every 2 s and only when it turned ≥ 2°. A viewer whose queue (256) is full loses queued text first; it is told to `resync` only when points overflow.
+6. **Worlds and pacing.** Each tracking segment of a colour-only phone is fused into its own map, off screen.
+   - **The screen keeps the map that shows the most.** It moves to another segment only once that segment has
+     `MAP_SWITCH_KEYFRAMES` (5) keyframes **and** more shown voxels than the map on screen. A short segment after a
+     tracking loss no longer blanks the view for a fragment.
+   - **A merge folds in.** When the tracker merges a segment back (docs/32), every voxel of it (with its observation
+     counts) is moved into the parent map by the merge transform. Viewers get only the voxels that became visible,
+     as an append, not a reset. If the merged segment was the one on screen, the merged map replaces it in one go.
+   - Up to 6 segments are kept off screen. The smallest go first; the largest is never dropped.
+   - A new connection replaces the map at once.
+   - `up` goes out at most every 2 s, and only when it turned ≥ 2°.
+   - A viewer whose queue (256) is full loses queued text first. It is told to `resync` only when points overflow.
 
 **The viewer** (`static/map.js`, three.js):
 
 - Messages are handled in animation frames, about 8 ms' worth at a time, so a burst never stalls the socket. On a `resync` the old points stay on screen until the new snapshot arrives.
-- **Zoom** stops 5 cm from the target, so the view can no longer collapse and vanish. The wheel zooms towards the point under the mouse. **Frame all** shows the whole map again.
-- **Follow camera** eases the view towards the phone; any orbit, pan or zoom turns it off.
+- **Navigation** (a help line sits at the bottom of the map):
+  - drag turns around the target; right-drag pans;
+  - **the wheel flies towards the point under the pointer** (20 % of the way per notch). With nothing under the
+    pointer it flies through, so it never gets stuck at the orbit centre;
+  - the page never scrolls under the map;
+  - **double-click** a point to look at it and orbit around it;
+  - **W A S D** or the arrow keys fly, **Q E** go down and up, and Shift is faster;
+  - **Frame all** shows the whole map again.
+- **Follow camera** moves the view with the phone, keeping the user's angle. Any drag, wheel or key turns it off.
+- Only the first map of a phone or file moves the camera. Later segment switches, merges and reconnects keep the
+  view. A dropped socket reconnects and keeps the points until the new snapshot arrives.
 
 - **Up: Auto** (the default) turns the map so the server's `up` is the screen's up, so the floor lies on the grid for any phone. *Z* and *Y* force an axis for saved clouds.
 - Camera colours are converted from sRGB to linear before drawing; before, they looked washed out.

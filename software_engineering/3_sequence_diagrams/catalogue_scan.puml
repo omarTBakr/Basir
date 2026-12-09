@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Object catalogue — background scan while the GPU is idle (as built, docs/33)
+title Object catalogue — scan while the GPU is idle, and the newest keyframe while a phone explores (as built, docs/33)
 autonumber "<b>0"
 
 participant "Catalogue._run\n(caller IDLE)" as cat
@@ -10,7 +10,10 @@ participant "locate3d\nbox_mask · mask_position" as l3d
 
 loop forever
   cat -> gpu : idle_for() ≥ CATALOGUE_IDLE_S ?
-  alt busy
+  alt busy, a phone streaming (a keyframe < 20 s old) and CATALOGUE_EXPLORE_S passed
+    cat -> db : uncatalogued(1, newest)
+    cat -> cat : scan it as KEYFRAME priority (the same steps as below)
+  else busy
     cat -> cat : sleep
   else idle
     cat -> db : uncatalogued(1)  (oldest first)
@@ -20,7 +23,8 @@ loop forever
     cat -> cat : drop < min score; one box per label and spot
     loop each box
       cat -> db : depth, session_frame, session_transform
-      cat -> l3d : 3D point (central half of the box)
+      cat -> l3d : 3D point (central half of the box), in the session's coordinates
+      cat -> db : add_sighting(session, device, label, xyz, score, t, keyframe, box)
       cat -> db : objects(world, label)
       cat -> cat : merge(): same label + world within 0.5 m → update; else new
       opt new best view

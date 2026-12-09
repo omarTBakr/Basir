@@ -25,6 +25,17 @@ ask --> ui : {"type": "searching", phrase} → "Looking for chair…"
 ask -> tool : run_tool(arguments)
 tool -> tool : split_name(): "wooden chair" → noun "chair",\nattributes ["wooden"] (also from an English phrase)
 tool -> loc : find(phrase, since_minutes, phrase_en, from_device[, describe])
+opt not described, REMEMBER_MAX_AGE_S on (2026-12-09, docs/33)
+  loc -> poses : current_pose(from_device)
+  loc -> loc : matching_labels(phrase_en, nouns): "my car keys" → keys
+  loc -> store : remembered(labels, since = now − 6 h)\n(fresh sightings, moved by t_world_session into their world)
+  alt a sighting in the phone's current world
+    loc --> tool : FindResult: newest sighting of ≤ 3 places,\ndirection + distance from the current pose, "seen N min ago"
+    note right of loc : no keyframe search; guidance starts as usual
+  else none, or no current pose
+    loc -> loc : the keyframe search below
+  end
+end
 loc -> gpu : embed_text([phrase]) (SigLIP 2, multilingual)
 gpu --> loc : text vector
 loc -> loc : scope(from_device): SEPARATE_SESSIONS → the phone's current session\n(else its latest; the Console: every session)

@@ -7,6 +7,8 @@ package basir.memory {
     +nouns: list[str]
     +start() / stop()
     +scan(keyframe): list[CatalogueObject]
+    explore_s: newest keyframe while a phone streams
+    -_explore() / -_remember(seen)
     +status(): dict
   }
   class CatalogueObject << (D,#dddddd) dataclass >> {
@@ -16,8 +18,18 @@ package basir.memory {
   }
   class Seen << (D,#dddddd) dataclass >>
   class "merge(objects, seen, merge_m)" as merge << (F,#dddddd) function >>
+  class Remembered << (D,#dddddd) dataclass >> {
+    id, label, world, xyz (world)
+    score, t_wall, keyframe_id, source
+  }
+  class GuidanceOutcomes {
+    +__call__(device, phrase, kind, xyz, world)
+    found → add_sighting(source = guidance)
+    moved → mark_stale(within 0.75 m)
+  }
   class MemoryStore {
-    +uncatalogued(limit) / mark_catalogued(id)
+    +uncatalogued(limit, newest) / mark_catalogued(id)
+    +add_sighting(...) / remembered(labels, root, since) / mark_stale(ids)
     +objects(world, label) / get_object(id) / save_object(o)
     +clear_objects()
     +session_transform(session) / join_world(...)
@@ -50,7 +62,10 @@ package basir.guidance {
     +replan()
   }
 }
-Catalogue --> MemoryStore
+Catalogue --> MemoryStore : objects + object_sightings
+MemoryStore ..> Remembered
+GuidanceOutcomes --> MemoryStore
+GuidanceManager ..> GuidanceOutcomes : on_outcome
 Catalogue ..> merge
 merge --> CatalogueObject
 merge ..> Seen

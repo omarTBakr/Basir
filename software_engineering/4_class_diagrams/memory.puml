@@ -71,7 +71,9 @@ package "basir.memory.locator" {
     det_min = 0.35
     last_timings: LocateTimings
     poses: PoseSource?
+    nouns, remember_s (6 h)
     +find(phrase, since_minutes, phrase_en, from_device): FindResult
+    -_remembered(...): FindResult?  (sightings in the current world first)
     -_place(candidate): position + world
   }
   class "rank() / pick() / choose()" as rank << (F,#dddddd) function >>

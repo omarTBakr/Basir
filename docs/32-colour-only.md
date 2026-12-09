@@ -231,6 +231,59 @@ End-to-end (MLflow `colour-only-20261208-130410`, `reports/colour_only/eval_spat
   2. Spread each loop correction back over the keyframes since the last fix (a small pose graph), instead of a
      snap.
 
+### Tracking a walking phone (2026-12-09)
+
+The realme recording `datasets/phone_phone-uomc_20261209-062853` (562 portrait frames, 640x853, ~4.5 fps) restarted
+tracking every 1–10 s on the server. Almost every restart said "N feature matches". The causes were in the tracker:
+
+- Each frame was matched only against the last keyframe, with no motion model. A fast turn left too little overlap.
+- Three failed frames in a row (0.75 s at 4 Hz) started a new segment.
+- Re-joining and merging needed 45 inliers, tracking only 25, so recovery almost never happened.
+- PnP accepted only 3 px reprojection error, too tight for estimated depth.
+- The 65° field-of-view guess was spread across the portrait frame's **short** side, so the focal length was
+  1.3x too short.
+
+What changed (`basir/estimate/tracker.py`, `basir/api/estimate.py`):
+
+- Each frame is matched against the current keyframe, **the previous tracked frame** and the two keyframes nearest
+  the pose a constant-velocity model predicts. The best PnP wins.
+- **Tracking is lost by time**: a new segment starts only after 3 s with no pose (the frame's own timestamp), and
+  each failed frame first tries to re-join the stored keyframes.
+- A keyframe is made only from a pose with ≥ 40 inliers, so a weak pose never seeds the next match.
+- ORB uses 2000 features (FAST threshold 12). PnP accepts 5 px. Re-joining and merging need 30 inliers.
+- The last four lost segments are kept as merge candidates, not only the first one. **A merge is reported**
+  (`Track.merged`): the live map folds that segment's points in, and memory moves its keyframes and sightings into
+  the joined world (`store.join_world`).
+- A new segment never reuses a merged segment's number.
+- The field-of-view guess applies to the image's **long** side.
+- A motion-blur skip (Laplacian variance against the recent frames) is built, but **off**
+  (`blur_ratio=0`). On both the recording and TUM it skipped more usable frames than it saved.
+
+**Replaying a recording** (`scripts/replay_colour_only.py`, `basir/estimate/offline.py`):
+
+- A phone recording or a TUM sequence is read at the server's rate (4 Hz).
+- Depth Anything V2 runs once per frame and is cached in `outputs/depth_cache/<sequence>.npz`. Stop the Console the
+  first time: the GPU has 8 GB.
+- The tracker then runs on the CPU in seconds and prints:
+  - the share of frames tracked;
+  - failures by reason;
+  - segments and merges;
+  - the longest run without a restart;
+  - for TUM, the position error over that run.
+- `--csv` writes one line per frame.
+
+| At 4 Hz (`--hz 4`) | before | after |
+|---|---|---|
+| realme walk: tracking restarts | 10 | 3 (2 merged back) |
+| realme walk: frames tracked | 94 % (split into 10 maps) | 94 %, longest run 62 % |
+| fr1/desk: ATE (rigid) / segments | 0.76 m / 2 | **0.22 m / 1** |
+| fr1/room: ATE (rigid) | 0.42 m | **0.28 m** |
+
+The remaining losses on the realme walk are views of a nearly blank whiteboard and a plain wall (sharp, but almost no
+features). Those segments merge back once a textured place is seen again.
+
+The colour-only evaluation pipeline (docs/36) runs these three replays and gates on them.
+
 ## Not done yet
 
 - Walking through a real home with the realme in colour-only mode (the user's test).

@@ -23,6 +23,33 @@ and a way to send a phone to any of it from the Console.
   - a box from a keyframe without depth or pose joins the one unplaced object of that label in that world.
 - **Metrics:** `basir_catalogue_keyframes_total`, `basir_catalogue_objects`, `basir_worker_*{caller="idle"}`.
 
+## Remembered while exploring (2026-12-09)
+
+**Why:** the user asked that an object found once be remembered with its place, so a later question can compare
+that place with where they stand.
+
+- **Recording.** A streaming phone keeps the GPU busy, so the idle scan used to wait until it stopped. Now, while
+  keyframes arrive, the catalogue scans the newest one every `CATALOGUE_EXPLORE_S` (2 s), as `KEYFRAME` priority.
+- **The sightings table.** Every placed box is also stored in `object_sightings`:
+  - label, score, keyframe, box and time;
+  - the position **in the session's own coordinates**. Its world and `t_world_session` are applied when it is
+    read, so a tracking segment that merges back later still lands in the right place.
+- **Answering.** "Where is my X" first looks for sightings in the **phone's current world**:
+  - labels are matched from the noun list (every word of the label in the question: "my car keys" → `keys`), plus
+    the question's own phrase;
+  - only sightings newer than `REMEMBER_MAX_AGE_S` (6 h) count;
+  - the answer gives the newest sighting of up to three places, each with direction and distance from where the
+    phone is now ("seen 3 minutes ago, about 80° to your right"), and guidance starts;
+  - the keyframe search runs as before when there is no such sighting, no current pose, or the question describes
+    the object (colour, near something).
+- **Guidance corrects it.**
+  - "Found it" (camera-confirmed) adds a sighting with `source = guidance`.
+  - "It may have moved" marks the sightings within 0.75 m of the empty spot `stale`, so the next question searches
+    again.
+- **Measured** (the realme recording streamed through the Console): sightings arrived while streaming (cabinet,
+  television, desk, chair, …). "Where is the television?" answered from memory with a direction, without a keyframe
+  search. A question asked before the segment merged back still went to the full search.
+
 ## Objects tab (`/objects`)
 
 - **Cards:** thumbnail, label, world, "seen 12 min ago", sightings, and **Guide me** (placed objects only).
@@ -52,8 +79,11 @@ and a way to send a phone to any of it from the Console.
 | `CATALOGUE_MIN_SCORE` | `0.35` | Detector score a catalogue box needs |
 | `CATALOGUE_MERGE_M` | `0.5` | Same label and world this close: one object |
 | `CATALOGUE_IDLE_S` | `0.5` | Quiet time on the GPU worker before each scan |
+| `CATALOGUE_EXPLORE_S` | `2.0` | While a phone streams, scan its newest keyframe this often (0 = only when idle) |
+| `REMEMBER_MAX_AGE_S` | `21600` | A where-question answers from a sighting this recent before searching (0 = never) |
 
 ## Not done yet
 
-- The locator does not yet answer from the catalogue first (it still detects on the top keyframes).
+- Remembered answers use the noun list's labels; an object outside the list is remembered only once guidance has
+  found it.
 - Catalogue recall and position error against the Phase 3 labels have not been measured.

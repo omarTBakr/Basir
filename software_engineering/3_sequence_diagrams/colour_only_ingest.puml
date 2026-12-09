@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Colour-only frame — depth, scale, pose, gravity up, relocalisation, fan-out (as built, docs/32)
+title Colour-only frame — depth, scale, pose, merges, gravity up, relocalisation, fan-out (as built, docs/32)
 autonumber "<b>0"
 
 participant "Phone\n(colour only)" as phone
@@ -10,6 +10,8 @@ participant "GPU worker\nestimate_depth (ESTIMATE)" as gpu
 participant "FeatureTracker\n(CPU thread)" as trk
 participant "Relocaliser\n(only with SEPARATE_SESSIONS off)" as rel
 participant "_fan_out\nmap · memory · pose · guidance" as fan
+participant "MapManager" as maps
+database "MemoryStore" as db
 
 phone -> ingest : JPEG + gravity (camera-frame up from devicemotion), no depth, no pose
 ingest -> ingest : latest.publish, recorder, bus.put (live inference unchanged)
@@ -18,8 +20,13 @@ loop at most ESTIMATE_HZ
   est -> gpu : estimate_depth(jpeg, 256)
   gpu --> est : uint16 depth + header depth dict
   est -> est : _scaled: depth × this phone's scale (depth_scales.json)\nwhile calibrating: collect the centre median first
-  est -> trk : track(rgb, depth)  (intrinsics: phone's or 65° guess)
-  trk --> est : Track(pose | None, segment, lost)
+  est -> trk : track(rgb, depth, timestamp)  (intrinsics: phone's, or 65° across the long side)
+  trk -> trk : match the keyframe, the previous frame and the 2 keyframes\nnearest the predicted pose; best PnP (5 px)\nno pose for 3 s → new segment (a new number)
+  trk --> est : Track(pose | None, segment, lost, merged)
+  opt merged = (old segment, T)
+    est -> maps : merge(device, <old segment>, <segment>, T)\nits voxels fold into the map, sent as an append
+    est ->> db : join_world(<old segment>, world = <segment>, T)\nits keyframes and sightings move with it
+  end
   est -> est : GravityUp[segment].add(pose, gravity)\nup = mean of R_world_cam·gravity, frozen when the 20-reading mean\nholds within 4° (or after 60 readings)
   alt pose is None (lost)
     est -> est : count lost; hold the frame back

@@ -26,6 +26,19 @@ loop each frame with pose and depth
   end
 end
 
+== Colour-only phone: tracking segments (2026-12-09, docs/09) ==
+ingest -> manager : frame from a new segment (world s2)
+manager -> manager : fuse it into its own map, off screen
+alt ≥ MAP_SWITCH_KEYFRAMES and more shown voxels than the map on screen
+  manager -> viewer : the larger map takes the screen (camera kept)
+else
+  manager -> manager : keep the map on screen; ≤ 6 off screen, smallest dropped first, never the largest
+end
+ingest -> manager : merge(device, s2 → s1, T)  (the tracker joined the segments)
+manager -> voxels : s1.absorb(s2, T): voxels move with their counts
+voxels --> manager : the voxels that just became shown
+manager -> viewer : appended points (no reset)
+
 == A browser watches ==
 viewer -> manager : WebSocket /ws/map/{device_id} (valid_device_id, same origin)
 manager -> session : subscribe
@@ -36,6 +49,7 @@ loop while streaming
 end
 
 == Controls ==
+viewer -> viewer : wheel flies towards the pointer, double-click looks at a point,\nWASD / QE fly, the page never scrolls
 viewer -> manager : POST /api/map/{device_id}/reset
 manager -> session : clear voxels and trajectory
 viewer -> manager : POST /api/map/{device_id}/save

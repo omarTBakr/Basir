@@ -66,7 +66,7 @@ Only what the built phases use is configurable. Each later phase adds its own se
 | `MAP_KEYFRAME_M`, `MAP_KEYFRAME_DEG` | `0.05`, `5` | A frame is fused into the live map after the camera moved this far or turned this much |
 | `MAP_MAX_POINTS` | `2000000` | Most voxels per live map |
 | `MAP_MIN_OBS` | `2` | A voxel is shown once this many keyframes saw it (one-frame outliers stay hidden) |
-| `MAP_SWITCH_KEYFRAMES` | `5` | A colour-only phone's new tracking segment replaces the map on screen once it has this many keyframes |
+| `MAP_SWITCH_KEYFRAMES` | `5` | A colour-only phone's new tracking segment can take the screen once it has this many keyframes and shows more than the map on screen |
 | `PERCEPTION_MODEL` | `siglip` | `siglip`: the GPU worker loads SigLIP 2 (and Grounding DINO / SAM 2 on demand) for the keyframe memory ([26](26-memory.md)); `stub`: no memory (tests) |
 | `MEMORY_DB_URL` | empty | Keyframe memory database; empty means the stack's Postgres on `POSTGRES_PORT` with `env/stack.env`'s credentials, database `basir` |
 | `KEYFRAME_DIR` | `~/.local/share/basir/keyframes` | Where keyframe JPEGs (and depth PNGs) are written; keep it off the USB drive |
@@ -83,6 +83,8 @@ Only what the built phases use is configurable. Each later phase adds its own se
 | `HOME_WORLD` | `home` | With `SEPARATE_SESSIONS=false`: the world colour-only sessions relocalise into (the first one claims it); empty = off |
 | `CATALOGUE`, `CATALOGUE_CHUNK`, `CATALOGUE_MIN_SCORE` | `true`, `16`, `0.35` | The background object catalogue: on, nouns per prompt, box score floor ([33](33-objects-guide.md)) |
 | `CATALOGUE_MERGE_M`, `CATALOGUE_IDLE_S` | `0.5`, `0.5` | Same label and world this close is one object; quiet time on the GPU worker before each scan |
+| `CATALOGUE_EXPLORE_S` | `2.0` | While a phone streams, scan its newest keyframe this often (0 = only when idle) |
+| `REMEMBER_MAX_AGE_S` | `21600` | A where-question answers from a remembered sighting this recent before searching (0 = never) |
 | `GUIDANCE` | `true` | After a found answer, guide the asking phone to the object ([29](29-guidance.md)) |
 | `GUIDANCE_CHECK_HZ`, `GUIDANCE_TIMEOUT_S`, `GUIDANCE_TRACK_S` | `2`, `120`, `10` | Perception checks a second; stop after this long; keep the mask on it this long after "Found it" |
 | `GUIDANCE_TOTAL_CHECK_HZ` | `4` | Checks a second for all guided phones together; with more than two guided at once each one slows down, so questions keep their ~2 s ([31](31-live-load.md)) |
