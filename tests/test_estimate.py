@@ -167,6 +167,10 @@ def test_a_new_segment_merges_back_once_two_keyframes_agree() -> None:
     assert merged and merged[0][0] == 1  # the frame that merged says which segment and by what transform
     # segment 1's origin (dx 700) lies at x = 1.4 m in segment 0's frame
     assert merged[0][1][0, 3] == pytest.approx(700 * 0.002, abs=0.05)
+    for _ in range(LOST_FRAMES):
+        tracker.track(blank, depth)
+    again = tracker.track(view(900), depth)
+    assert again.segment == 2  # a new number: "1" was merged and may still have a map of its own
 
 
 def test_a_short_loss_keeps_the_segment_and_a_long_one_starts_a_new_one() -> None:
@@ -521,7 +525,7 @@ def test_offline_replay_reports_tracking_of_a_recording(tmp_path: Any) -> None:
     from basir.estimate.offline import at_rate, cached_depths, replay
 
     assert at_rate([0.0, 0.1, 0.2, 0.26, 0.5, 0.52, 0.8], 4.0) == [0, 3, 5, 6]  # at least 0.25 s apart
-    k, view, depth = wide_wall()
+    k, view, _ = wide_wall()
     frames = [Frame(id=i, timestamp=i * 0.25, rgb=view(i * 20), intrinsics=k) for i in range(12)]
     calls = []
 

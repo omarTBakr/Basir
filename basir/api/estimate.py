@@ -103,6 +103,9 @@ class ColourOnlyEstimator:
         self.device, self.session = device, session
         self.depth_scale = depth_scale  # this phone's calibration (docs/32): every estimated depth is multiplied by it
         self.on_calibrated = on_calibrated  # (device, scale, distance_m): keep the new scale for later sessions
+        # (merged segment world, world it joined, T_into_from, that world's up): the live map folds it in, memory
+        # moves its keyframes into that world (docs/09, docs/32)
+        self.on_merge: Callable[[str, str, Any, tuple[float, float, float]], None] | None = None
         self._calibration: (
             tuple[float, list[float], asyncio.Future[tuple[float | None, str]], Callable[[int, int], None] | None]
             | None
@@ -118,7 +121,7 @@ class ColourOnlyEstimator:
         self._relocating: asyncio.Task[None] | None = None
         self._latest: QueuedFrame | None = None
         self._ready = asyncio.Event()
-        self.estimated = self.lost = self.skipped = self.failed = 0
+        self.estimated = self.lost = self.skipped = self.failed = self.blurred = self.merges = 0
         self.last_error: str | None = None
 
     def offer(self, frame: QueuedFrame) -> None:
@@ -137,6 +140,8 @@ class ColourOnlyEstimator:
             "lost": self.lost,
             "skipped": self.skipped,
             "failed": self.failed,
+            "blurred": self.blurred,
+            "merges": self.merges,
             "segment": self.segment,
             "joined": sorted(self.joined),
             "depth_scale": self.depth_scale,
@@ -191,9 +196,13 @@ class ColourOnlyEstimator:
                     track.segment,
                     why,
                 )
+        self.blurred += bool(getattr(track, "blurred", False))
         if track.pose is None:
             return None
         segment = segment_world(self.session, track.segment)
+        merged = getattr(track, "merged", None)
+        if merged is not None:
+            self._merged(merged[0], segment, merged[1])
         gravity = self.ups.setdefault(segment, GravityUp())
         if frame.header.gravity is not None:
             gravity.add(track.pose, frame.header.gravity)
@@ -219,6 +228,16 @@ class ColourOnlyEstimator:
         self.estimated += 1
         self.sink(done, world, memory_session)
         return done
+
+    def _merged(self, from_segment: int, into: str, transform: Any) -> None:
+        source = segment_world(self.session, from_segment)
+        self.merges += 1
+        logger.info("Colour-only tracking of %s: segment %s merged back into %s", self.device, source, into)
+        gravity = self.ups.get(into)
+        up = (gravity.up if gravity is not None else None) or UP_IN_FIRST_CAMERA
+        if source in self.joined or into in self.joined or self.on_merge is None:
+            return  # relocalised segments are already in another world
+        self.on_merge(source, into, transform, up)
 
     def _scaled(self, raw: bytes, header: dict[str, float]) -> tuple[bytes, dict[str, float]]:
         """The phone's calibration applied; while calibrating, the unscaled centre depth is collected first."""

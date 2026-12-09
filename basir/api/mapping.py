@@ -61,7 +61,7 @@ TARGET_COLUMNS = 160  # pixel stride is chosen so about this many columns are fu
 SNAPSHOT_CHUNK = 200_000  # points per binary message when sending the whole map
 SUBSCRIBER_QUEUE = 256
 UP_RESEND_DEG, UP_RESEND_S = 2.0, 2.0
-MAX_BACKGROUND_WORLDS = 3  # per phone: segments fused off screen
+MAX_BACKGROUND_WORLDS = 6  # per phone: segments fused off screen (the smallest go first, never the largest)
 SAVED_CLOUD_MAX_POINTS = 600_000
 MAX_MARKERS = 10  # per map: the latest found objects
 MARKER_TTL_S = 300.0
@@ -136,6 +136,21 @@ def _angle_deg(a: list[float], b: list[float]) -> float:
     return float(np.degrees(np.arccos(np.clip(c, -1.0, 1.0))))
 
 
+def _trim(background: dict[str, WorldMap], keep: int = MAX_BACKGROUND_WORLDS) -> None:
+    """Drop the smallest background worlds beyond `keep`; the largest one is never dropped."""
+    while len(background) > keep:
+        largest = max(background, key=lambda w: background[w].vmap.shown_count())
+        smallest = min((w for w in background if w != largest), key=lambda w: background[w].vmap.shown_count())
+        background.pop(smallest)
+
+
+def _moved_trail(trail: list[list[float]], transform: np.ndarray) -> list[list[float]]:
+    if not trail:
+        return []
+    xyz = np.asarray(trail, dtype=np.float64) @ transform[:3, :3].T + transform[:3, 3]
+    return [[round(float(v), 4) for v in p] for p in xyz]
+
+
 @dataclass
 class MapSession:
     """One phone's live map and the browsers watching it.
@@ -162,6 +177,7 @@ class MapSession:
     background: dict[str, WorldMap] = field(default_factory=dict)  # other worlds of this phone, fused off screen
     up: list[float] | None = None  # the world's up axis (from the frames), so viewers can stand the map upright
     up_sent: tuple[list[float], float] | None = None  # the last up broadcast and when
+    merges: list[tuple[str, str, np.ndarray]] = field(default_factory=list)  # (from, into, T_into_from), queued
 
     def live_markers(self, now: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if now is None else now
@@ -280,6 +296,17 @@ class MapManager:
         session.broadcast(json.dumps(marker))
         return True
 
+    def merge(self, device: str, source: str, into: str, transform: np.ndarray) -> None:
+        """Tracking segment `source` merged back into world `into` (docs/09): fold its points in, moved by the 4x4
+        `transform` (into-from-source). Queued, so it lands before the next frame, which is already in `into`."""
+        session = self.sessions.get(device)
+        if session is None or source == into:
+            return
+        session.merges.append((source, into, np.asarray(transform, dtype=np.float64)))
+        session.wake.set()
+        if session.task is None or session.task.done():
+            session.task = asyncio.create_task(self._fuse_loop(session))
+
     def disconnected(self, device: str) -> None:
         """The phone left: its map stays for `map_idle_ttl_s` (so it can still be saved), then is evicted."""
         if (session := self.sessions.get(device)) is not None:
@@ -328,6 +355,11 @@ class MapManager:
         while True:
             await session.wake.wait()
             session.wake.clear()
+            if session.merges:
+                async with session.lock:
+                    merges, session.merges = session.merges, []
+                    for source, into, transform in merges:
+                        await asyncio.to_thread(self._merge, session, source, into, transform)
             frame, session.pending = session.pending, None
             world = session.pending_world
             if frame is None:
@@ -351,8 +383,9 @@ class MapManager:
         """Fuse a frame of another tracking segment off screen; show that world once it has enough keyframes."""
         other = session.background.pop(world, None) or WorldMap(*self._empty())
         session.background[world] = other  # most recent last
-        while len(session.background) > MAX_BACKGROUND_WORLDS:
-            session.background.pop(next(iter(session.background)))
+        _trim(session.background)
+        if world not in session.background:  # it was the smallest: it comes back with its next frame
+            session.background[world] = other
         if frame.header.pose is None:
             return
         pose = np.asarray(frame.header.pose).reshape(4, 4)
@@ -364,17 +397,24 @@ class MapManager:
                 return
             other.keyframes += 1
             other.trail.append([round(float(v), 4) for v in pose[:3, 3]])
-        if other.keyframes >= self.settings.map_switch_keyframes and world in session.background:
+        # the screen moves to this segment only once it shows more than the map on screen: a short segment after a
+        # tracking loss builds off screen and usually merges back, instead of blanking the view for a fragment
+        if (
+            other.keyframes >= self.settings.map_switch_keyframes
+            and other.vmap.shown_count() > session.vmap.shown_count()
+            and world in session.background
+        ):
             self._switch(session, world, session.background.pop(world))
             if frame.header.up is not None:
                 session.send_up([float(v) for v in frame.header.up], time.monotonic())
 
     def _switch(self, session: MapSession, world: str, shown: WorldMap) -> None:
         """Show `world`: the current map goes to the background, viewers get reset + meta + the new map's points."""
-        if session.world is not None and session_root(world) == session_root(session.world):
+        if session.world is None:
+            pass  # the shown map was merged into `world`: nothing to keep
+        elif session_root(world) == session_root(session.world):
             session.background[session.world] = WorldMap(session.vmap, session.gate, session.trail, session.keyframes)
-            while len(session.background) > MAX_BACKGROUND_WORLDS:
-                session.background.pop(next(iter(session.background)))
+            _trim(session.background)
         else:
             session.background.clear()
         session.world = world
@@ -391,6 +431,44 @@ class MapManager:
         xyz, rgb = session.vmap.points()
         for start in range(0, len(xyz), SNAPSHOT_CHUNK):
             session.broadcast(pack_points(xyz[start : start + SNAPSHOT_CHUNK], rgb[start : start + SNAPSHOT_CHUNK]))
+
+    def _merge(self, session: MapSession, source: str, into: str, transform: np.ndarray) -> None:
+        """Fold world `source` into world `into` (runs in a thread under `session.lock`).
+
+        Shown `into` absorbs a background `source`: viewers get only the voxels that became visible. A shown `source`
+        goes into `into` (from the background, or a new map if it was dropped) and the merged map is shown."""
+        if source == session.world:
+            src = WorldMap(session.vmap, session.gate, session.trail, session.keyframes)
+        elif source in session.background:
+            src = session.background.pop(source)
+        else:
+            return
+        if into == session.world:
+            shown = session.vmap.absorb(src.vmap, transform)
+            session.trail.extend(_moved_trail(src.trail, transform))
+            session.keyframes += src.keyframes
+            MAP_VOXELS.labels(session.device).set(len(session.vmap))
+            if len(shown):
+                xyz, rgb = session.vmap.points(shown)
+                for start in range(0, len(xyz), SNAPSHOT_CHUNK):
+                    session.broadcast(
+                        pack_points(xyz[start : start + SNAPSHOT_CHUNK], rgb[start : start + SNAPSHOT_CHUNK])
+                    )
+            session.broadcast(json.dumps(session.meta()))
+            logger.info("Live map of %s: %s folded into %s (%d voxels shown)", session.device, source, into, len(shown))
+            return
+        dst = session.background.pop(into, None) or WorldMap(*self._empty())
+        dst.vmap.absorb(src.vmap, transform)
+        dst.trail = dst.trail + _moved_trail(src.trail, transform)
+        dst.keyframes += src.keyframes
+        if src.gate.last is not None:
+            dst.gate.last = transform @ src.gate.last
+        if source != session.world:  # a background segment into another background one
+            session.background[into] = dst
+            return
+        session.world = None  # nothing to keep: the shown map is part of `into` now
+        self._switch(session, into, dst)
+        logger.info("Live map of %s: %s merged into %s, shown", session.device, source, into)
 
     async def _fuse_step(self, session: MapSession, frame: QueuedFrame) -> None:
         """Gate, fuse (in a thread) and broadcast one frame; the caller holds `session.lock`."""

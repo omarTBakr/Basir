@@ -36,7 +36,12 @@ def test_colour_only_phones_can_calibrate_distance() -> None:
 
 def test_the_map_viewer_zooms_safely() -> None:
     viewer = (PHONE.parent / "static" / "map.js").read_text()
-    assert "controls.minDistance" in viewer and "controls.zoomToCursor = true" in viewer
+    assert "controls.minDistance" in viewer and "controls.enableZoom = false" in viewer
+    # the wheel flies towards the pointer, never scrolls the page, and cannot get stuck at the orbit centre
+    assert '"wheel"' in viewer and "event.preventDefault()" in viewer and "{ passive: false }" in viewer
+    assert '"dblclick"' in viewer and "KeyW" in viewer  # look at a point; keyboard flight
+    assert "openLive(true), 2000" in viewer  # a dropped socket keeps the points
+    assert "first && autoFrame" in viewer  # a segment switch or merge does not throw the camera around
     assert 'addEventListener("start"' in viewer  # Follow stops when the user takes the view
     assert 'id="frame-all"' in (PHONE.parent / "templates" / "map.html").read_text()
     assert '$("cmode").value === "rgb";\n  for' in viewer  # read once per batch, not once per point

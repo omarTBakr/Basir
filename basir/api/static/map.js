@@ -18,8 +18,9 @@ camera.position.set(3, 3, 3);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.minDistance = 0.05;  // never let the orbit radius reach 0: the view would collapse and the map vanish
-controls.maxDistance = 60;
-controls.zoomToCursor = true;  // the wheel zooms towards the point under the mouse, not the phone
+controls.maxDistance = 80;
+controls.enableZoom = false;  // the wheel is ours (below): it flies towards the pointer and never gets stuck
+controls.screenSpacePanning = true;
 const grid = new THREE.GridHelper(10, 50, 0x2e3237, 0x1d2024);
 scene.add(grid);
 const world = new THREE.Group();  // map data in its own frame; rotated so its up axis is three.js +Y
@@ -28,6 +29,7 @@ scene.add(world);
 // Points: preallocated buffers, grown by doubling; `count` drawn. Each point is a soft round disc about one and a
 // half voxels wide (square sprites alias into noise at a distance).
 let capacity = 0, count = 0, positions, colours, rgb;
+let autoFrame = true;  // frame the first points of a phone or file; later map changes keep the user's view
 let voxel = 0.02, serverUp = null;  // from the live map's meta: voxel size and the world's up axis
 const geometry = new THREE.BufferGeometry();
 function discTexture() {
@@ -136,7 +138,7 @@ function append(xyz, cols) {
   }
   count += n;
   geometry.setDrawRange(0, count);
-  if (first) frame();
+  if (first && autoFrame) { autoFrame = false; frame(); }  // only a new phone or file moves the camera
   updateStats();
 }
 
@@ -237,7 +239,7 @@ function drain() {
 
 function openLive(keep = false) {
   closeSocket(); inbox = [];
-  if (keep) replaceOnSnapshot = true; else { replaceOnSnapshot = false; clearPoints(); }
+  if (keep) replaceOnSnapshot = true; else { replaceOnSnapshot = false; autoFrame = true; clearPoints(); }
   if (!device) { hud.textContent = "Waiting for a phone with depth and pose…"; return; }
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/map/${encodeURIComponent(device)}`);
   ws.binaryType = "arraybuffer";
@@ -247,12 +249,13 @@ function openLive(keep = false) {
     if (!draining) { draining = true; requestAnimationFrame(drain); }
   };
   ws.onopen = () => { hud.textContent = `● live · ${device} · waiting for keyframes`; };
-  ws.onclose = () => { if (socket === ws) setTimeout(() => source === "live" && socket === ws && openLive(), 2000); };
+  // a dropped socket (server restart, network blip) reconnects and keeps the points until the new snapshot arrives
+  ws.onclose = () => { if (socket === ws) setTimeout(() => source === "live" && socket === ws && openLive(true), 2000); };
   socket = ws;
 }
 
 async function openRun(runId) {
-  closeSocket(); clearPoints(); serverUp = null; applyUp();  // saved clouds: auto falls back to z
+  closeSocket(); autoFrame = true; clearPoints(); serverUp = null; applyUp();  // saved clouds: auto falls back to z
   if (!runId) return;
   hud.textContent = "Loading saved run…";
   const response = await fetch(`/api/map/runs/${encodeURIComponent(runId)}/cloud`);
@@ -262,7 +265,7 @@ async function openRun(runId) {
 }
 
 function openFile(file) {
-  closeSocket(); clearPoints(); serverUp = null; applyUp();
+  closeSocket(); autoFrame = true; clearPoints(); serverUp = null; applyUp();
   const reader = new FileReader();
   reader.onload = () => {
     const g = new PLYLoader().parse(reader.result);
@@ -339,8 +342,78 @@ const followTarget = new THREE.Vector3();
 controls.addEventListener("start", () => { if ($("follow").checked) $("follow").checked = false; });
 $("follow").addEventListener("change", () => { if ($("follow").checked && cameraMarker.visible) followTarget.copy(cameraMarker.getWorldPosition(new THREE.Vector3())); });
 $("frame-all").addEventListener("click", frame);
+
+// ---- navigation ------------------------------------------------------------
+// Drag turns around the target, right-drag (or shift-drag) pans, the wheel flies towards the point under the pointer
+// (through it when there is nothing there), double-click looks at a point, W A S D / arrows and Q E fly.
+const ray = new THREE.Raycaster(), pointer = new THREE.Vector2();
+let lastPick = 0, lastHit = null;
+function pick(event, fresh = false) {  // the map point under the pointer, or null (throttled: a raycast walks every point)
+  const r = renderer.domElement.getBoundingClientRect();
+  pointer.set(((event.clientX - r.left) / r.width) * 2 - 1, -((event.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(pointer, camera);
+  if (!fresh && performance.now() - lastPick < 120) return lastHit;
+  lastPick = performance.now();
+  ray.params.Points.threshold = Math.max(voxel * 1.5, camera.position.distanceTo(controls.target) * 0.01);
+  const hits = count ? ray.intersectObject(points, false) : [];
+  lastHit = hits.length ? hits[0].point.clone() : null;
+  return lastHit;
+}
+function move(delta) { camera.position.add(delta); controls.target.add(delta); }
+renderer.domElement.addEventListener("wheel", (event) => {
+  event.preventDefault();  // the page never scrolls under the map
+  if ($("follow").checked) $("follow").checked = false;
+  const lines = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaMode === 2 ? event.deltaY * 400 : event.deltaY;
+  const notches = THREE.MathUtils.clamp(lines / 100, -3, 3);  // a mouse notch is 1, a trackpad swipe a fraction
+  const hit = pick(event);
+  const toTarget = camera.position.distanceTo(controls.target);
+  const goal = hit || ray.ray.at(Math.max(toTarget, 0.5), new THREE.Vector3());
+  const dist = camera.position.distanceTo(goal);
+  const step = Math.max(0.03, dist * 0.2) * -notches;  // 20 % of the way per notch, at least 3 cm
+  if (step > 0 && hit && dist - step < 0.08) {  // close to the point: stop short of it, look at it
+    controls.target.copy(hit); return;
+  }
+  const dir = goal.clone().sub(camera.position).normalize();
+  move(dir.multiplyScalar(step));
+  if (hit) controls.target.lerp(hit, 0.25);  // drift the orbit centre towards what is being approached
+}, { passive: false });
+renderer.domElement.addEventListener("dblclick", (event) => {
+  const hit = pick(event, true);
+  if (!hit) return;
+  if ($("follow").checked) $("follow").checked = false;
+  controls.target.copy(hit);  // the camera stays, turns to the point and orbits around it from now on
+});
+const keys = new Set();
+const flying = { KeyW: [0, 0, -1], ArrowUp: [0, 0, -1], KeyS: [0, 0, 1], ArrowDown: [0, 0, 1],
+  KeyA: [-1, 0, 0], ArrowLeft: [-1, 0, 0], KeyD: [1, 0, 0], ArrowRight: [1, 0, 0], KeyE: [0, 1, 0], KeyQ: [0, -1, 0] };
+function typing() { const t = document.activeElement; return t && /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) && t.type !== "checkbox" && t.type !== "range"; }
+window.addEventListener("keydown", (e) => {
+  if (!(e.code in flying) || typing() || e.ctrlKey || e.metaKey || e.altKey) return;
+  e.preventDefault(); keys.add(e.code); if ($("follow").checked) $("follow").checked = false;
+});
+window.addEventListener("keyup", (e) => keys.delete(e.code));
+window.addEventListener("blur", () => keys.clear());
+const clock = new THREE.Clock();
+function fly(dt) {
+  if (!keys.size) return;
+  const v = new THREE.Vector3();
+  for (const k of keys) v.add(new THREE.Vector3(...flying[k]));
+  if (!v.lengthSq()) return;
+  const speed = Math.max(0.4, camera.position.distanceTo(controls.target)) * (keys.has("ShiftLeft") || keys.has("ShiftRight") ? 3 : 1);
+  const forward = new THREE.Vector3(); camera.getWorldDirection(forward);
+  const right = new THREE.Vector3().crossVectors(forward, camera.up).normalize();
+  const delta = new THREE.Vector3().addScaledVector(right, v.x).addScaledVector(camera.up, v.y).addScaledVector(forward, -v.z);
+  move(delta.normalize().multiplyScalar(speed * dt));
+}
+window.addEventListener("keydown", (e) => { if (e.code.startsWith("Shift")) keys.add(e.code); });
+
 renderer.setAnimationLoop(() => {
-  if ($("follow").checked && cameraMarker.visible) controls.target.lerp(followTarget, 0.05);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  fly(dt);
+  if ($("follow").checked && cameraMarker.visible) {  // move the camera with the phone, keeping the user's angle
+    const step = followTarget.clone().sub(controls.target).multiplyScalar(0.08);
+    move(step);
+  }
   controls.update(); renderer.render(scene, camera);
 });
 refreshDevices();

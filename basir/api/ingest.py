@@ -326,6 +326,7 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 if estimator is None:
                     sink = functools.partial(_fan_out, state)
                     estimator = state.estimate(device, memory_session, sink)
+                    estimator.on_merge = functools.partial(_merged, state, device)
                     state.estimators[device] = estimator
                     estimator_task = asyncio.create_task(estimator.run())
                 estimator.offer(frame)
@@ -363,6 +364,29 @@ class OriginSessions:
             n = len(self._by_world)
             self._by_world[world] = self.base if n == 0 else f"{self.base}.r{n}"
         return self._by_world[world]
+
+
+def _merged(
+    state: IngestState, device: str, source: str, into: str, transform: Any, up: tuple[float, float, float]
+) -> None:
+    """A colour-only phone's tracking segment `source` merged back into `into`: the live map folds its points in, and
+    its keyframes' positions join that world (T_into_source), so a sighting there is comparable again."""
+    state.maps.merge(device, source, into, transform)
+    store = getattr(state.memory, "store", None)
+    if store is None:
+        return
+    task = asyncio.create_task(store.join_world(source, device, into, up, transform))
+    _background.add(task)
+    task.add_done_callback(_joined)
+
+
+_background: set[asyncio.Task[None]] = set()
+
+
+def _joined(task: asyncio.Task[None]) -> None:
+    _background.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("Joining a merged segment's keyframes failed: %r", task.exception())
 
 
 def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -> None:

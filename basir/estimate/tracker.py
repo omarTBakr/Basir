@@ -117,6 +117,7 @@ class FeatureTracker:
         self._orb = cv2.ORB_create(features, fastThreshold=fast_threshold)  # type: ignore[attr-defined]
         self._matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
         self.segment = 0
+        self._segments = 0  # the highest segment number used: a new one never reuses a merged one's number
         self.frames = 0
         self.failures = 0
         self.last_inliers = 0
@@ -301,9 +302,11 @@ class FeatureTracker:
         self.why_lost = why
         return None if best is None else best[0]
 
-    def _start(self, keypoints: list[object], descriptors: np.ndarray | None, depth_m: np.ndarray) -> Track:
-        if self.loop_closure and self._map:  # keep the lost segment to merge back into
-            self._bases = [*self._bases, (self.segment - 1, self._map, self._last_pose)][-4:]
+    def _start(
+        self, keypoints: list[object], descriptors: np.ndarray | None, depth_m: np.ndarray, lost: int | None = None
+    ) -> Track:
+        if self.loop_closure and self._map and lost is not None:  # keep the lost segment to merge back into
+            self._bases = [*self._bases, (lost, self._map, self._last_pose)][-4:]
         self._map, self._prev = [], None
         self._velocity = np.eye(4)
         if descriptors is None or not self._keyframe(keypoints, descriptors, depth_m, np.eye(4)):
@@ -323,14 +326,17 @@ class FeatureTracker:
                 return Track(pose, self.segment, keyframe=True, lost=False)
         self.failures += 1
         if self._now - self._last_ok >= self.lost_after_s:
-            self.segment += 1
-            return self._start(keypoints, descriptors, depth_m)
+            lost = self.segment
+            self._segments += 1
+            self.segment = self._segments
+            return self._start(keypoints, descriptors, depth_m, lost)
         return Track(None, self.segment, keyframe=False, lost=True)
 
     def restart(self) -> None:
         """Start a new segment on the next frame and never merge back (the depth scale changed: old keyframes'
         3D points no longer match the new depth)."""
-        self.segment += 1
+        self._segments += 1
+        self.segment = self._segments
         self._kf, self._prev = None, None
         self._map, self._bases, self._guesses = [], [], []
         self.failures = 0

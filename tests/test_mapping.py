@@ -336,7 +336,10 @@ def test_a_short_tracking_loss_keeps_the_map_on_screen(tmp_path: Path, toy_frame
         await settle()
         assert session.world == "s" and len(session.vmap) == shown and "s.s1" in session.background
         assert not any(m == '{"type": "reset"}' for m in _drain_all(watcher))  # nothing wiped on screen
-        maps.submit(queued(toy_frames[0], "phone"), "s.s1")  # its second keyframe: now it is shown
+        maps.submit(queued(toy_frames[0], "phone"), "s.s1")  # two keyframes, but no bigger than the map on screen
+        await settle()
+        assert session.world == "s" and not any(m == '{"type": "reset"}' for m in _drain_all(watcher))
+        maps.submit(queued(toy_frames[1], "phone"), "s.s1")  # now it shows more than "s": it takes the screen
         await settle()
         assert session.world == "s.s1" and "s" in session.background
         messages = _drain_all(watcher)
@@ -344,6 +347,74 @@ def test_a_short_tracking_loss_keeps_the_map_on_screen(tmp_path: Path, toy_frame
         await maps.stop()
 
     asyncio.run(scenario())
+
+
+def test_a_segment_that_merges_back_is_folded_into_the_map_on_screen(
+    tmp_path: Path, toy_frames: list[RecordedFrame]
+) -> None:
+    async def scenario() -> None:
+        maps = manager(tmp_path, map_switch_keyframes=2, map_keyframe_m=0.0, map_keyframe_deg=0.0)
+
+        async def settle() -> None:
+            for _ in range(200):
+                session = maps.sessions["phone"]
+                if session.pending is None and not session.merges:
+                    await asyncio.sleep(0.05)
+                    return
+                await asyncio.sleep(0.01)
+
+        for f in toy_frames[:2]:
+            maps.submit(queued(f, "phone"), "s")
+            await settle()
+        session = maps.sessions["phone"]
+        before, keyframes = session.vmap.shown_count(), session.keyframes
+        maps.submit(queued(toy_frames[2], "phone"), "s.s1")  # lost: a segment off screen
+        await settle()
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        session.subscribers.add(watcher)
+        shift = np.eye(4)
+        shift[0, 3] = 5.0  # the tracker found segment 1 lies 5 m along x in "s"
+        maps.merge("phone", "s.s1", "s", shift)
+        await settle()
+        assert session.world == "s" and "s.s1" not in session.background
+        assert session.vmap.shown_count() > before and session.keyframes == keyframes + 1
+        messages = _drain_all(watcher)
+        assert '{"type": "reset"}' not in messages  # folded in: nothing wiped on screen
+        points = [m for m in messages if isinstance(m, bytes)]
+        assert points and json.loads(next(m for m in messages if isinstance(m, str)))["type"] == "meta"
+        xyz, _ = unpack_points(points[0])
+        assert float(np.min(xyz[:, 0])) > 3.0  # the new voxels were moved into "s"'s frame
+        await maps.stop()
+
+    asyncio.run(scenario())
+
+
+def test_the_largest_background_map_is_never_dropped() -> None:
+    from basir.api.mapping import WorldMap, _trim
+
+    def world(points: int) -> WorldMap:
+        vmap = VoxelMap(0.1, 10_000, 1)
+        vmap.insert(np.arange(points * 3, dtype=np.float64).reshape(points, 3), np.zeros((points, 3), np.uint8))
+        return WorldMap(vmap, KeyframeGate(0.0, 0.0))
+
+    background = {"big": world(50), **{f"s{i}": world(i + 1) for i in range(8)}}
+    _trim(background, keep=3)
+    assert set(background) == {"big", "s7", "s6"}
+
+
+def test_absorbing_a_voxel_map_keeps_its_observation_counts() -> None:
+    a, b = VoxelMap(0.1, 1000, min_obs=2), VoxelMap(0.1, 1000, min_obs=2)
+    p = np.array([[0.05, 0.05, 0.05]])
+    c = np.array([[200, 100, 0]], np.uint8)
+    b.insert(p, c)
+    b.insert(p, c)  # seen twice in segment b: shown there
+    a.insert(p + np.array([1.0, 0.0, 0.0]), c)  # seen once in a, where b's voxel lands after the move below
+    shift = np.eye(4)
+    shift[0, 3] = 1.0
+    shown = a.absorb(b, shift)
+    assert a.shown_count() == 1 and len(shown) == 1
+    xyz, rgb = a.points(shown)
+    assert xyz[0] == pytest.approx([1.05, 0.05, 0.05], abs=1e-6) and list(rgb[0]) == [200, 100, 0]
 
 
 def _drain_all(queue: asyncio.Queue[bytes | str]) -> list[bytes | str]:

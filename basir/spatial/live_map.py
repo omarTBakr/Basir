@@ -113,6 +113,53 @@ class VoxelMap:
             return np.concatenate([reached, np.arange(start, end)]) if len(reached) else np.arange(start, end)
         return reached
 
+    def absorb(self, other: VoxelMap, transform: np.ndarray) -> np.ndarray:
+        """Fold every voxel of `other` (sums, counts and keyframe counts) in, moved by the 4x4 `transform` into this
+        map's frame; return the indices of the voxels shown since. A tracking segment that merged back into an
+        earlier one (docs/09) keeps all it mapped, unshown voxels included."""
+        n = other._size
+        if n == 0:
+            return np.zeros(0, np.int64)
+        rot, shift = transform[:3, :3], transform[:3, 3]
+        count = other._count[:n].astype(np.float64)
+        sums = other._xyz[:n] @ rot.T + count[:, None] * shift  # sum of (R p + t) over each voxel's points
+        means = sums / count[:, None]
+        cells = np.floor(means / self.voxel).astype(np.int64) + _OFFSET
+        keys = (cells[:, 0] & _MASK) << (2 * _BITS) | (cells[:, 1] & _MASK) << _BITS | (cells[:, 2] & _MASK)
+        unique, inverse = np.unique(keys, return_inverse=True)
+        add_xyz, add_rgb = np.zeros((len(unique), 3)), np.zeros((len(unique), 3))
+        np.add.at(add_xyz, inverse, sums)
+        np.add.at(add_rgb, inverse, other._rgb[:n])
+        add_count = np.bincount(inverse, weights=count, minlength=len(unique)).astype(np.int64)
+        add_seen = np.zeros(len(unique), np.int64)
+        np.maximum.at(add_seen, inverse, other._seen[:n])
+
+        slots = np.fromiter((self._index.get(int(k), -1) for k in unique), np.int64, len(unique))
+        known = slots >= 0
+        ks = slots[known]
+        was = self._seen[ks] >= self.min_obs
+        self._xyz[ks] += add_xyz[known]
+        self._rgb[ks] += add_rgb[known]
+        self._count[ks] += add_count[known]
+        self._seen[ks] += add_seen[known]
+        reached = ks[~was & (self._seen[ks] >= self.min_obs)]
+
+        fresh = np.flatnonzero(~known)[: max(0, self.max_points - self._size)]
+        start, end = self._size, self._size + len(fresh)
+        self._reserve(end)
+        for offset, i in enumerate(fresh):
+            self._index[int(unique[i])] = start + offset
+        self._xyz[start:end] = add_xyz[fresh]
+        self._rgb[start:end] = add_rgb[fresh]
+        self._count[start:end] = add_count[fresh]
+        self._seen[start:end] = add_seen[fresh]
+        self._size = end
+        new_shown = start + np.flatnonzero(add_seen[fresh] >= self.min_obs)
+        return np.concatenate([reached, new_shown])
+
+    def shown_count(self) -> int:
+        return int(np.count_nonzero(self._seen[: self._size] >= self.min_obs))
+
     def shown(self) -> np.ndarray:
         """Indices of the voxels seen by at least `min_obs` keyframes."""
         return np.flatnonzero(self._seen[: self._size] >= self.min_obs)

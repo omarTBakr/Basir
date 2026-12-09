@@ -17,7 +17,8 @@
 {% endblock %}
 {% block content %}
 <div class="map-wrap">
-  <div id="map"><div class="hud" id="hud">Waiting for a phone with depth and pose…</div></div>
+  <div id="map" tabindex="0"><div class="hud" id="hud">Waiting for a phone with depth and pose…</div>
+    <div class="hud help" id="map-help">Drag: turn · Right-drag: pan · Wheel: fly to the pointer · Double-click: look at a point · W A S D, Q E: fly (Shift: faster)</div></div>
   <div class="card controls">
     <label for="device">Phone</label>
     <select id="device"><option value="">–</option></select>
