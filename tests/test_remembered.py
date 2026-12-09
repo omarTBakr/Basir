@@ -97,7 +97,9 @@ async def test_no_fresh_sighting_in_this_world_falls_back_to_the_search(tmp_path
     assert (await locator.find("keys", phrase_en="keys", from_device="phone")).status == "not_found" and old.searched
     other = SightingStore(tmp_path, [seen("keys", (0.0, 0.0, 2.0), "phone_p_1.s1", 10)])  # a segment not joined
     locator = MemoryLocator(other, FakePerception({}), poses=Poses(here()), nouns=["keys"], remember_s=3600)
-    assert (await locator.find("keys", phrase_en="keys", from_device="phone")).status == "not_found"
+    told = await locator.find("keys", phrase_en="keys", from_device="phone")
+    assert other.searched and told.status == "found" and "in this session" in told.message
+    assert "lost track" in told.message and told.sightings[0].direction is None  # in words, never pointed to
     off = SightingStore(tmp_path, [seen("keys", (0.0, 0.0, 2.0), "phone_p_1", 10)])
     locator = MemoryLocator(off, FakePerception({}), poses=Poses(here()), nouns=["keys"])  # remember_s 0: off
     await locator.find("keys", phrase_en="keys", from_device="phone")
@@ -193,3 +195,16 @@ async def test_the_search_stores_where_it_found_the_object_in_session_coordinate
     session, device, label, xyz, _score, _, keyframe, _box, source = store.added[0]
     assert (session, device, label, keyframe, source) == ("phone_p_1", "sim", "keys", "a", "search")
     assert np.allclose(np.add(xyz, [0.0, 5.0, 0.0]), position, atol=0.01)  # stored before t_world_session
+
+
+async def test_a_search_hit_in_another_world_says_why_there_is_no_direction(tmp_path: Path) -> None:
+    from tests.test_memory import _posed
+
+    store = PlacingStore(tmp_path, [_posed("a", time.time() - 60, session="phone_p_1.s2")])
+    store.depths = {"a": 2.0}
+    store.worlds = {"phone_p_1.s2": "phone_p_1.s2"}  # a tracking segment never joined to the phone's world
+    locator = MemoryLocator(store, FakePerception({0: 0.9}), poses=Poses(here()), nouns=["keys"], remember_s=3600)
+    result = await locator.find("keys", phrase_en="keys", from_device="phone")
+    top = result.sightings[0]
+    assert result.status == "found" and top.position is not None and top.direction is None
+    assert "lost track of its position" in result.message

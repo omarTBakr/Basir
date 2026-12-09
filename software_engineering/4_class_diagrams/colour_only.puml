@@ -50,13 +50,19 @@ package basir.api.estimate {
   class ColourOnlyEstimator {
     +device, session
     +joined: dict[str, Joined]
+    +chain: bool
+    +anchors: dict[int, T_root_segment]
+    +exact: set[int]  ' anchors measured by a merge
     +ups: dict[str, GravityUp]
+    +on_merge / on_correct (callbacks)
     +depth_scale: float
     +offer(frame)
     +calibrate(distance_m): (scale | None, why)
     +run()
     +process(frame): QueuedFrame | None
     +stats(): dict
+    -_anchor(track): guess at a new segment
+    -_exact(newer, into, T): measured on a merge
   }
 }
 package basir.memory {

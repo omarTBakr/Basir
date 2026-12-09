@@ -40,9 +40,22 @@ phone (colour only) ──/ws/stream──▶ ingest ──▶ live view + live 
 
 - The frame's header gets `pose`, `intrinsics`, `depth`, `up` (from the phone's gravity, see below; −y of the first
   camera when the phone sends none), `world` and `estimated = true`. Nothing downstream needed changing.
-- **Lost tracking:** `lost_after` failed alignments in a row start a new *segment* with its own origin. Its world is
-  `<session>.s<n>` and its keyframes go to a memory session of the same name, so positions from two origins are
-  never mixed. `basir_tracking_lost_total` and `basir_tracking_segments_total` count these events.
+- **Lost tracking:** 3 s without a pose starts a new tracker *segment* with its own origin. Its keyframes go to a
+  memory session `<session>.s<n>`. `basir_tracking_lost_total` and `basir_tracking_segments_total` count these events.
+- **Chained segments** (`ESTIMATE_CHAIN_SEGMENTS`, on, since 2026-12-09): the new segment's poses go out in the
+  session's first segment's coordinates, anchored at the last pose the phone had before the drop (assumed not to have
+  moved during the gap). The whole session is one world, `<session>`, so a sighting from before a drop can be pointed
+  to after it. When the tracker merges the segment back, the measured anchor replaces the guess for later poses, and
+  the segment's stored keyframes and sightings get the correction as their memory session's `t_world_session`
+  (`on_correct` → `store.join_world`); the live map keeps the guessed points.
+  - Why: the user's two live realme sessions on 2026-12-09 lost tracking every 5–10 s (8 and 7 segments in about
+    80 s, none merged back), and directions only worked within a segment, so for a few seconds after an object was
+    seen.
+  - Measured on the realme recording streamed through the Console: 3 drops, every segment in one world; questions
+    asked 2 s after the last drop (door, bed, cabinet, lamp, all seen in earlier segments) were answered from stored
+    positions with directions. The guessed anchors were off by **0.6–2.3 m** where a merge measured them, mostly the
+    phone's turn during the gap, so a direction to something seen before a drop is rough until the segment merges.
+  - `ESTIMATE_CHAIN_SEGMENTS=false` gives the old behaviour: each segment its own world `<session>.s<n>` until a merge.
 - **Metrics:** `basir_estimate_seconds{stage=depth|track}`, `basir_worker_*{caller="estimate"}`.
 
 ## Relocalisation: back into the home map (`basir/spatial/relocalise.py`, `basir/memory/relocaliser.py`)

@@ -36,7 +36,7 @@ opt not described, REMEMBER_MAX_AGE_S on (2026-12-09, docs/33)
     loc -> loc : the keyframe search below
   end
 end
-note over loc, store : after the search: the best placed candidate is stored with\nadd_sighting(session coordinates, source = search);\nif nothing is found in this session, the newest sighting from the phone's\nearlier sessions is told in words (picture, no direction, no guidance)
+note over loc, store : after the search: the best placed candidate is stored with\nadd_sighting(session coordinates, source = search);\nif nothing is found in this session, the newest sighting from the phone's\nearlier sessions, or from this session in a world the phone is not in,\nis told in words (picture, no direction, no guidance); a search hit in\nanother world says the phone lost track since (chained segments make\nthis rare: the session is one world, docs/32)
 loc -> gpu : embed_text([phrase]) (SigLIP 2, multilingual)
 gpu --> loc : text vector
 loc -> loc : scope(from_device): SEPARATE_SESSIONS → the phone's current session\n(else its latest; the Console: every session)

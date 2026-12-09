@@ -5,8 +5,8 @@ is one streaming connection, `phone_<device>_<start time>`.
 
 | What | Separate sessions (`SEPARATE_SESSIONS=true`, the default) | Shared (`false`) |
 |---|---|---|
-| Coordinates | Each session is its own world; a lost-tracking restart is a segment world `<session>.s<n>` of it | Colour-only sessions relocalise into `HOME_WORLD` ([32](32-colour-only.md)) |
-| Live map (3D map tab, Guide me floor path) | Starts again when the phone's frames come from a new session or segment (viewers get `{"type": "reset"}`; markers cleared) | The same |
+| Coordinates | Each session is its own world; a lost-tracking restart continues in it (chained segments, [32](32-colour-only.md)); with `ESTIMATE_CHAIN_SEGMENTS=false` it is a segment world `<session>.s<n>` | Colour-only sessions relocalise into `HOME_WORLD` ([32](32-colour-only.md)) |
+| Live map (3D map tab, Guide me floor path) | Starts again when the phone's frames come from a new session (or a new segment, with chaining off) (viewers get `{"type": "reset"}`; markers cleared) | The same |
 | A phone's question (`find_object`) | Only that session's keyframes, its segments included: the one streaming now, else the phone's latest | Every phone's and session's keyframes |
 | A Console question (no phone) | Every session (the operator's view) | Every session |
 | Objects tab | Objects per world, so per session; the world filter picks one | Per world (home shared) |

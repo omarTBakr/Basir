@@ -140,6 +140,11 @@ class Settings(BaseModel):
         default=True, description="Colour-only phones: estimate depth, pose and intrinsics on the laptop (docs/32)"
     )
     estimate_hz: float = Field(default=4.0, gt=0, le=15, description="Estimated frames a second per colour-only phone")
+    estimate_chain_segments: bool = Field(
+        default=True,
+        description="Colour-only: a new tracking segment continues from the last pose, so the whole session shares one"
+        " world and directions survive a tracking drop (approximate until a merge measures it; docs/32)",
+    )
     estimate_depth_width: int = Field(default=256, ge=64, le=640, description="Columns of the estimated depth image")
     separate_sessions: bool = Field(
         default=True,

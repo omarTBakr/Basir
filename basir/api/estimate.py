@@ -8,6 +8,15 @@ hands the completed frame (`header.estimated = True`) to `sink`, which runs the 
 live map, keyframe memory, current pose, guidance. Intrinsics come from the header when the phone knows them,
 otherwise from a field-of-view guess.
 
+Chained segments (`chain`, on by default; docs/32): when tracking is lost and a new segment starts, its poses go out
+in the session's first segment's coordinates, anchored where the phone last had a pose there (it is assumed not to have
+moved during the gap, so the anchor is off by however far it did). Every segment's keyframes and sightings then share
+one world (the session's), and directions work across a drop instead of only within the segment an object was seen
+in. When the tracker merges a segment back into an earlier one, its exact anchor replaces the guess: later poses use
+it, and the segment's stored keyframes and sightings get the correction (`on_correct`, a `t_world_session` in the
+database). Before 2026-12-09 every segment was its own world until a merge, and a realme walk lost tracking every
+5-10 s, so an object seen a few seconds earlier could not be pointed to.
+
 With a `relocalise` callback (basir.memory.relocaliser), each tracking segment tries in the background to join the
 home world; once it has, its poses go out in home coordinates, in world `home`, under the memory session
 `<segment>.h` (the keyframes stored before the join keep their own poses and get the transform in the database).
@@ -99,6 +108,7 @@ class ColourOnlyEstimator:
         relocalise: Relocalise | None = None,
         depth_scale: float = 1.0,
         on_calibrated: Callable[[str, float, float], None] | None = None,
+        chain: bool = True,
     ) -> None:
         self.device, self.session = device, session
         self.depth_scale = depth_scale  # this phone's calibration (docs/32): every estimated depth is multiplied by it
@@ -106,6 +116,12 @@ class ColourOnlyEstimator:
         # (merged segment world, world it joined, T_into_from, that world's up): the live map folds it in, memory
         # moves its keyframes into that world (docs/09, docs/32)
         self.on_merge: Callable[[str, str, Any, tuple[float, float, float]], None] | None = None
+        # chained segments: (memory session, world, correction to apply on read, up): a merge fixed its anchor
+        self.on_correct: Callable[[str, str, Any, tuple[float, float, float]], None] | None = None
+        self.chain = chain
+        self.anchors: dict[int, Any] = {}  # tracker segment -> T_root_segment (the session's first segment = root)
+        self.exact: set[int] = {0}  # segments whose anchor is exact (merged), not a guess across a gap
+        self._last: tuple[int, Any] | None = None  # (segment, its last pose there): the next segment's anchor
         self._calibration: (
             tuple[float, list[float], asyncio.Future[tuple[float | None, str]], Callable[[int, int], None] | None]
             | None
@@ -144,6 +160,7 @@ class ColourOnlyEstimator:
             "merges": self.merges,
             "segment": self.segment,
             "joined": sorted(self.joined),
+            "chained": sorted(s for s in self.anchors if s not in self.exact),
             "depth_scale": self.depth_scale,
             "up": {s: (g.up, g.frozen is not None) for s, g in self.ups.items()},
             "last_error": self.last_error,
@@ -202,13 +219,22 @@ class ColourOnlyEstimator:
         segment = segment_world(self.session, track.segment)
         merged = getattr(track, "merged", None)
         if merged is not None:
-            self._merged(merged[0], segment, merged[1])
-        gravity = self.ups.setdefault(segment, GravityUp())
-        if frame.header.gravity is not None:
-            gravity.add(track.pose, frame.header.gravity)
-        up = gravity.up or UP_IN_FIRST_CAMERA  # no accelerometer: assume the phone started level
-        pose, world, memory_session = track.pose, segment, segment
+            self._merged(merged[0], segment, merged[1], track.segment)
         joined = self.joined.get(segment)
+        if self.chain and joined is None:
+            pose = self._anchor(track) @ track.pose
+            world, memory_session = self.session, segment  # one world for the whole session
+            gravity = self.ups.setdefault(world, GravityUp())
+            if frame.header.gravity is not None:
+                gravity.add(pose, frame.header.gravity)
+            up = gravity.up or UP_IN_FIRST_CAMERA
+            self._last = (track.segment, track.pose)
+        else:
+            gravity = self.ups.setdefault(segment, GravityUp())
+            if frame.header.gravity is not None:
+                gravity.add(track.pose, frame.header.gravity)
+            up = gravity.up or UP_IN_FIRST_CAMERA  # no accelerometer: assume the phone started level
+            pose, world, memory_session = track.pose, segment, segment
         if joined is not None:
             pose = joined.T_world_session @ track.pose
             world, up, memory_session = joined.world, joined.up, f"{segment}.h"
@@ -229,15 +255,63 @@ class ColourOnlyEstimator:
         self.sink(done, world, memory_session)
         return done
 
-    def _merged(self, from_segment: int, into: str, transform: Any) -> None:
+    def _anchor(self, track: Any) -> Any:
+        """T_root_segment for this frame's segment; a new segment is anchored at the last pose of the one before."""
+        import numpy as np
+
+        anchor = self.anchors.get(track.segment)
+        if anchor is not None:
+            return anchor
+        if self._last is None or self._last[0] not in self.anchors:
+            anchor = np.eye(4)  # the session's first pose: the root
+        else:
+            before, last_pose = self._last
+            anchor = self.anchors[before] @ last_pose @ np.linalg.inv(track.pose)
+            logger.info(
+                "Colour-only tracking of %s: segment %d chained to segment %d at its last pose",
+                self.device,
+                track.segment,
+                before,
+            )
+        self.anchors[track.segment] = anchor
+        return anchor
+
+    def _merged(self, from_segment: int, into: str, transform: Any, into_segment: int = 0) -> None:
         source = segment_world(self.session, from_segment)
         self.merges += 1
         logger.info("Colour-only tracking of %s: segment %s merged back into %s", self.device, source, into)
+        if self.chain and source not in self.joined and into not in self.joined:
+            self._exact(from_segment, into_segment, transform)
+            return
         gravity = self.ups.get(into)
         up = (gravity.up if gravity is not None else None) or UP_IN_FIRST_CAMERA
         if source in self.joined or into in self.joined or self.on_merge is None:
             return  # relocalised segments are already in another world
         self.on_merge(source, into, transform, up)
+
+    def _exact(self, from_segment: int, into_segment: int, T_into_from: Any) -> None:
+        """A merge measured where `from_segment` really sits in `into_segment`: replace its guessed anchor and
+        correct what it stored (its poses went out through the guess)."""
+        import numpy as np
+
+        guess = self.anchors.get(from_segment)
+        into_anchor = self.anchors.get(into_segment)
+        if into_anchor is None:
+            return
+        exact = into_anchor @ T_into_from
+        self.anchors[from_segment] = exact
+        if into_segment in self.exact:
+            self.exact.add(from_segment)
+        if guess is None or self.on_correct is None:
+            return
+        correction = exact @ np.linalg.inv(guess)  # guessed root coordinates -> measured root coordinates
+        gravity = self.ups.get(self.session)
+        up = (gravity.up if gravity is not None else None) or UP_IN_FIRST_CAMERA
+        shift = float(np.linalg.norm(correction[:3, 3]))
+        logger.info(
+            "Colour-only tracking of %s: segment %d's anchor corrected by %.2f m", self.device, from_segment, shift
+        )
+        self.on_correct(segment_world(self.session, from_segment), self.session, correction, up)
 
     def _scaled(self, raw: bytes, header: dict[str, float]) -> tuple[bytes, dict[str, float]]:
         """The phone's calibration applied; while calibrating, the unscaled centre depth is collected first."""

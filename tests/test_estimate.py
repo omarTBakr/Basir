@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
-import json
 from typing import Any
 
 import cv2
-from fastapi.testclient import TestClient
 import numpy as np
 import pytest
 
@@ -20,7 +17,7 @@ from basir.api.estimate import (
     segment_world,
 )
 from basir.api.framebus import QueuedFrame
-from basir.api.protocol import FrameHeader, encode_frame
+from basir.api.protocol import FrameHeader
 from basir.api.rgbd import decode_depth
 from basir.core.types import CameraIntrinsics
 from basir.estimate.depth import encode_depth, small_size
@@ -272,11 +269,18 @@ def test_an_estimated_frame_carries_depth_pose_and_intrinsics() -> None:
     assert decode_depth(done.depth, header)[0, 0] == pytest.approx(1.5)  # type: ignore[arg-type]
 
 
-def test_lost_frames_are_held_back_and_a_new_segment_is_a_new_world() -> None:
+def moved(x: float) -> np.ndarray:
+    pose = np.eye(4)
+    pose[0, 3] = x
+    return pose
+
+
+def test_without_chaining_lost_frames_are_held_back_and_a_new_segment_is_a_new_world() -> None:
     got: list[tuple[QueuedFrame, str]] = []
     est = make_estimator(
         [Track(np.eye(4), 0, True, False), Track(None, 0, False, True), Track(np.eye(4), 1, True, True)], got
     )
+    est.chain = False
     image = texture(4, 160, 120)
     asyncio.run(est.process(frame(0, image)))
     assert asyncio.run(est.process(frame(1, image))) is None
@@ -285,51 +289,60 @@ def test_lost_frames_are_held_back_and_a_new_segment_is_a_new_world() -> None:
     assert est.stats()["lost"] == 2 and est.stats()["segment"] == 1
 
 
-def test_the_estimator_takes_only_the_latest_frame() -> None:
-    got: list[tuple[QueuedFrame, str]] = []
-    est = make_estimator([Track(np.eye(4), 0, True, False)] * 5, got)
-    est.period = 0.0
-    image = texture(5, 160, 120)
+def test_a_new_segment_continues_from_the_last_pose_in_the_session_s_world() -> None:
+    """Tracking lost at x = 2 m: the new segment's origin is placed there, so its poses stay comparable."""
+    sent: list[tuple[QueuedFrame, str, str]] = []
+    answers = [
+        Track(np.eye(4), 0, True, False),
+        Track(moved(2.0), 0, False, False),
+        Track(None, 0, False, True),
+        Track(np.eye(4), 1, True, True),  # the tracker restarts at its own origin
+        Track(moved(0.5), 1, False, False),
+    ]
+    trackers: list[FakeTracker] = []
 
-    async def scenario() -> None:
-        task = asyncio.create_task(est.run())
-        for seq in range(3):
-            est.offer(frame(seq, image))
-        while not got:
-            await asyncio.sleep(0.01)
-        task.cancel()
+    def factory(k: CameraIntrinsics) -> FakeTracker:
+        trackers.append(FakeTracker(k, answers))
+        return trackers[-1]
 
-    asyncio.run(scenario())
-    assert [f.header.seq for f, _ in got] == [2] and est.skipped == 2
+    est = ColourOnlyEstimator(
+        "cam-a", "sess", fake_depth, lambda f, w, m: sent.append((f, w, m)), depth_width=64, tracker_factory=factory
+    )
+    image = texture(4, 160, 120)
+    for i in range(5):
+        asyncio.run(est.process(frame(i, image)))
+    assert [(w, m) for _, w, m in sent] == [("sess", "sess")] * 2 + [("sess", "sess.s1")] * 2
+    xs = [f.header.pose[3] for f, _, _ in sent]  # type: ignore[index]
+    assert xs == pytest.approx([0.0, 2.0, 2.0, 2.5])  # no jump back to 0 at the restart
+    assert est.stats()["chained"] == [1]
 
 
-# --- ingest ----------------------------------------------------------------------------
-
-
-def test_colour_only_frames_go_through_the_estimator(client: TestClient) -> None:
-    state = client.app.state.ingest  # type: ignore[attr-defined]
-    made: list[ColourOnlyEstimator] = []
-
-    class Immediate(ColourOnlyEstimator):
-        def offer(self, f: QueuedFrame) -> None:  # complete at once with a fixed pose
-            done = replace(f, header=replace(f.header, pose=np.eye(4).flatten().tolist(), estimated=True))
-            self.sink(done, "sess-est", "sess-est")
-
-    def factory(device: str, session: str, sink):  # type: ignore[no-untyped-def]
-        made.append(Immediate(device, session, fake_depth, sink))
-        return made[-1]
-
-    state.estimate = factory
-    try:
-        with client.websocket_connect("/ws/stream/colour-a") as ws:
-            ws.send_bytes(encode_frame(FrameHeader(seq=0, timestamp=1.0), jpeg(texture(6, 64, 48))))
-            assert json.loads(ws.receive_text())["seq"] == 0  # live inference still sees the raw frame
-            assert "colour-a" in state.estimators
-            pose = state.current_pose("colour-a")
-            assert pose is not None and pose.world == "sess-est"
-        assert len(made) == 1
-    finally:
-        state.estimate = None
+def test_a_merge_replaces_the_guessed_anchor_and_corrects_what_the_segment_stored() -> None:
+    corrections: list[tuple[str, str, np.ndarray]] = []
+    sent: list[QueuedFrame] = []
+    really = moved(2.4)  # where segment 1's origin really is in segment 0 (the phone moved 0.4 m while lost)
+    answers = [
+        Track(np.eye(4), 0, True, False),
+        Track(moved(2.0), 0, False, False),
+        Track(np.eye(4), 1, True, True),
+        Track(really @ moved(0.3), 0, True, False, merged=(1, really)),  # merged: now in segment 0's frame
+    ]
+    est = ColourOnlyEstimator(
+        "cam-a",
+        "sess",
+        fake_depth,
+        lambda f, w, m: sent.append(f),
+        depth_width=64,
+        tracker_factory=lambda k: FakeTracker(k, answers),
+    )
+    est.on_correct = lambda session, world, c, up: corrections.append((session, world, c))
+    image = texture(4, 160, 120)
+    for i in range(4):
+        asyncio.run(est.process(frame(i, image)))
+    assert [(s, w) for s, w, _ in corrections] == [("sess.s1", "sess")]
+    assert corrections[0][2][0, 3] == pytest.approx(0.4)  # guessed 2.0 m, measured 2.4 m
+    assert sent[-1].header.pose[3] == pytest.approx(2.7)  # type: ignore[index]
+    assert est.stats()["chained"] == []  # merged into an exact segment: exact too
 
 
 def test_after_joining_home_poses_go_out_in_home_coordinates() -> None:

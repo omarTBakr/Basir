@@ -38,6 +38,11 @@ from basir.spatial.locate3d import box_mask, mask_position
 logger = logging.getLogger("basir.memory.locator")
 
 W_SIMILARITY, W_DETECTION, W_RECENCY = 0.4, 0.4, 0.2
+# a search hit in a world the phone is not in now (a tracking segment never joined to the current one)
+LOST_TRACK = (
+    "The phone lost track of its position since this picture, so it cannot be pointed to from here. Tell the user to"
+    " look around: once the camera sees it again, ask again for directions."
+)
 RECENCY_TAU_S = 3600.0  # recency = exp(-age / tau): an hour-old sighting counts ~0.37
 OLDER_APART_S = 120.0  # older sightings shown only if this far apart in time from the ones kept
 MIN_SIMILARITY_RANGE = 0.05  # SigLIP cosines of the top keyframes differ by ~0.01: do not blow that up
@@ -226,12 +231,20 @@ class MemoryLocator:
         token = WORKER_CALLER.set(QUESTION)  # the GPU worker serves a question before guidance and keyframes
         try:
             result = await self._find(phrase, since_minutes, phrase_en, from_device, describe)
-            if result.status == "not_found" and self.remember_s > 0 and from_device is not None:
-                english = (phrase_en or phrase).strip().lower()
+            if from_device is None:
+                return result
+            if result.status == "not_found" and self.remember_s > 0:
                 current = self.poses.current_pose(from_device) if self.poses is not None else None
+                english = (phrase_en or phrase).strip().lower()
                 session = session_root(current.session) if current is not None else await self.scope(from_device)
-                earlier = await self._earlier(phrase, english, from_device, session) if session else None
+                world = current.world if current is not None else None
+                earlier = await self._earlier(phrase, english, from_device, session, world) if session else None
                 return earlier or result
+            top = result.sightings[0] if result.status == "found" and result.sightings else None
+            if top is not None and top.direction is None and top.world is not None and self.poses is not None:
+                current = self.poses.current_pose(from_device)  # read only when the answer cannot point
+                if current is not None and top.world != current.world:
+                    result = replace(result, message=f"{result.message} {LOST_TRACK}")
             return result
         finally:
             WORKER_CALLER.reset(token)
@@ -410,9 +423,12 @@ class MemoryLocator:
             phrase_en=places[0].label,
         )
 
-    async def _earlier(self, phrase: str, english: str, device: str, session: str) -> FindResult | None:
-        """Not seen in this session: the newest sighting from one of this phone's earlier sessions, told in words.
-        Its coordinates are not this session's, so no direction and no guidance (the user's choice, 2026-12-09)."""
+    async def _earlier(
+        self, phrase: str, english: str, device: str, session: str, world: str | None = None
+    ) -> FindResult | None:
+        """Not seen where the phone can point: the newest sighting from one of this phone's earlier sessions, or from
+        this session but in another world (a tracking segment never joined to the current one), told in words. Its
+        coordinates are not comparable, so no direction and no guidance (the user's choice, 2026-12-09)."""
         fetch = getattr(self.store, "remembered", None)
         if fetch is None:
             return None
@@ -423,9 +439,18 @@ class MemoryLocator:
         except Exception as e:
             logger.warning("Reading earlier sightings failed: %r", e)
             return None
-        earlier = next((r for r in seen if r.device == device and session_root(r.session) != session), None)
+        earlier = next(
+            (
+                r
+                for r in seen
+                if r.device == device
+                and (session_root(r.session) != session or (world is not None and r.world != world))
+            ),
+            None,
+        )
         if earlier is None:
             return None
+        this_session = session_root(earlier.session) == session
         age = describe_age(now - earlier.t_wall)
         sighting = Sighting(
             seen_seconds_ago=round(now - earlier.t_wall, 1),
@@ -436,14 +461,19 @@ class MemoryLocator:
             det_score=round(earlier.score, 3),
             box=[round(v, 1) for v in earlier.box],
         )  # no position, world or direction: guidance cannot start from it
-        logger.info("find %r: last seen %s in an earlier session (%s)", english, age, earlier.session)
+        where = "in this session" if this_session else "in an earlier session"
+        logger.info("find %r: last seen %s %s (%s)", english, age, where, earlier.session)
+        why = (
+            "but the phone lost track of its position since then, so it cannot be pointed to from here"
+            if this_session
+            else "so it cannot be pointed to from here (each session has its own map)"
+        )
         return FindResult(
             phrase=phrase,
             status="found",
             message=(
-                f"Last seen {age}, in an earlier session, so it cannot be pointed to from here (each session has its"
-                f" own map). Tell the user to look around: once the camera sees the {earlier.label} again, ask again"
-                " for directions."
+                f"Last seen {age}, {where}, {why}. Tell the user to look around: once the camera sees the"
+                f" {earlier.label} again, ask again for directions."
             ),
             sightings=[sighting],
             phrase_en=earlier.label,

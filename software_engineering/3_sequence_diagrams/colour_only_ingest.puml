@@ -23,16 +23,28 @@ loop at most ESTIMATE_HZ
   est -> trk : track(rgb, depth, timestamp)  (intrinsics: phone's, or 65° across the long side)
   trk -> trk : match the keyframe, the previous frame and the 2 keyframes\nnearest the predicted pose; best PnP (5 px)\nno pose for 3 s → new segment (a new number)
   trk --> est : Track(pose | None, segment, lost, merged)
-  opt merged = (old segment, T)
-    est -> maps : merge(device, <old segment>, <segment>, T)\nits voxels fold into the map, sent as an append
-    est ->> db : join_world(<old segment>, world = <segment>, T)\nits keyframes and sightings move with it
+  alt chained segments (ESTIMATE_CHAIN_SEGMENTS, default)
+    opt first frame of a new segment
+      est -> est : anchor[new] = anchor[before] · last pose there · pose⁻¹\n(a guess: the phone is assumed not to have moved while lost)
+    end
+    opt merged = (newer segment, T_into_newer)
+      est -> est : anchor[newer] = anchor[into] · T (measured)
+      est ->> db : join_world(<newer segment>, world = <session>, exact · guess⁻¹)\nits stored keyframes and sightings are corrected
+    end
+  else chaining off
+    opt merged = (old segment, T)
+      est -> maps : merge(device, <old segment>, <segment>, T)\nits voxels fold into the map, sent as an append
+      est ->> db : join_world(<old segment>, world = <segment>, T)\nits keyframes and sightings move with it
+    end
   end
-  est -> est : GravityUp[segment].add(pose, gravity)\nup = mean of R_world_cam·gravity, frozen when the 20-reading mean\nholds within 4° (or after 60 readings)
+  est -> est : GravityUp[session when chained, else segment].add(pose, gravity)\nup = mean of R_world_cam·gravity, frozen when the 20-reading mean\nholds within 4° (or after 60 readings)
   alt pose is None (lost)
     est -> est : count lost; hold the frame back
   else segment joined home
     est -> fan : header(pose = T_home_session @ pose, world = home, estimated)\nmemory session = <segment>.h
-  else not joined yet
+  else chained (not joined)
+    est -> fan : header(pose = anchor[segment] @ pose, world = <session>, estimated)\nmemory session = <segment>: one world for the whole session
+  else not joined yet (chaining off)
     est ->> rel : offer(device, segment, jpeg, K, pose)  (≤ every 2 s)
     est -> fan : header(pose, world = <segment>, up = gravity up\n(else -y of first camera), estimated)
   end

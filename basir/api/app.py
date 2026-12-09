@@ -67,6 +67,7 @@ def _colour_only_estimator(
     depth_width: int,
     hfov_deg: float,
     scales: DepthScales,
+    chain: bool = True,
 ) -> ColourOnlyEstimator:
     return ColourOnlyEstimator(
         device,
@@ -79,6 +80,7 @@ def _colour_only_estimator(
         relocalise=relocalise,
         depth_scale=scales.get(device) or 1.0,
         on_calibrated=lambda d, scale, distance: scales.set(d, scale, distance),
+        chain=chain,
     )
 
 
@@ -149,6 +151,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 depth_width=settings.estimate_depth_width,
                 hfov_deg=settings.estimate_hfov_deg,
                 scales=app.state.depth_scales,
+                chain=settings.estimate_chain_segments,
             )
         catalogue = None
         if memory is not None and settings.catalogue:

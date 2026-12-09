@@ -327,6 +327,7 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                     sink = functools.partial(_fan_out, state)
                     estimator = state.estimate(device, memory_session, sink)
                     estimator.on_merge = functools.partial(_merged, state, device)
+                    estimator.on_correct = functools.partial(_corrected, state, device)
                     state.estimators[device] = estimator
                     estimator_task = asyncio.create_task(estimator.run())
                 estimator.offer(frame)
@@ -376,6 +377,19 @@ def _merged(
     if store is None:
         return
     task = asyncio.create_task(store.join_world(source, device, into, up, transform))
+    _background.add(task)
+    task.add_done_callback(_joined)
+
+
+def _corrected(
+    state: IngestState, device: str, session: str, world: str, correction: Any, up: tuple[float, float, float]
+) -> None:
+    """A chained segment's guessed anchor was replaced by a merge's measurement: its stored keyframes and sightings
+    are moved by `correction` when read (docs/32). The live map keeps the guessed points."""
+    store = getattr(state.memory, "store", None)
+    if store is None:
+        return
+    task = asyncio.create_task(store.join_world(session, device, world, up, correction))
     _background.add(task)
     task.add_done_callback(_joined)
 

@@ -53,6 +53,10 @@ that place with where they stand.
   from one of **this phone's earlier sessions** is told in words: "last seen 2 hours ago, in an earlier session…
   look around". Its picture is shown, but with no position, no direction and no guidance. Once the camera sees the
   object again, the scan stores it in this session, and the next question points to it.
+- **Tracking drops** (2026-12-09). With chained segments ([32](32-colour-only.md)) the whole session is one world,
+  so a sighting from before a drop is pointed to after it. A sighting in a world the phone is not in (chaining off,
+  or a relocalised session) is told in words like an earlier session's ("…in this session, but the phone lost track
+  of its position since then…"), and a keyframe-search hit that cannot be pointed to says why in its message.
 - **Guidance corrects it.**
   - "Found it" (camera-confirmed) adds a sighting with `source = guidance`.
   - "It may have moved" marks the sightings within 0.75 m of the empty spot `stale`, so the next question searches

@@ -78,6 +78,7 @@ Only what the built phases use is configurable. Each later phase adds its own se
 | `MEMORY_IDLE_UNLOAD_S`, `MEMORY_WARM` | `0`, `true` | Free Grounding DINO + SAM 2 after this long idle (`0` = never); load and run them when the worker starts |
 | `DETECTOR_COMPILE` | `false` | `torch.compile` Grounding DINO (measured 1.11x and a recompile per phrase length: off) |
 | `ESTIMATE`, `ESTIMATE_HZ` | `true`, `4` | Colour-only phones: estimate depth and pose on the laptop, this many frames a second per phone ([32](32-colour-only.md)) |
+| `ESTIMATE_CHAIN_SEGMENTS` | `true` | Colour-only: a tracking restart continues from the last pose, so the session stays one world and directions survive a drop (approximate until a merge) ([32](32-colour-only.md)) |
 | `ESTIMATE_DEPTH_WIDTH`, `ESTIMATE_HFOV_DEG` | `256`, `65` | Columns of the estimated depth; field of view assumed without the phone's intrinsics |
 | `SEPARATE_SESSIONS` | `true` | Every phone session is independent: its own live map and world, its questions search only its own keyframes, no relocalisation; the Console still searches all ([35](35-separate-sessions.md)) |
 | `HOME_WORLD` | `home` | With `SEPARATE_SESSIONS=false`: the world colour-only sessions relocalise into (the first one claims it); empty = off |
