@@ -29,6 +29,7 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 | [33 Objects and Guide me tabs](33-objects-guide.md) | The background object catalogue (80 nouns, idle GPU only, merged by label and 3D position, mask thumbnails), the Objects tab, the Guide me tab and its API |
 | [35 Independent phone sessions](35-separate-sessions.md) | `SEPARATE_SESSIONS` (on): each phone session has its own live map, world and memory scope; a phone's questions search only its own session, the Console all; no relocalisation into a shared home |
 | [36 Pipelines](36-pipelines.md) | Why the Pipelines tab showed only Phase 0; the colour-only evaluation pipeline (TUM + the newest phone recording at 4 Hz, gate), run on the laptop or from the tab |
+| [37 Detector benchmark](37-detector-benchmark.md) | Eleven open-vocabulary detectors on 100 hand-checked frames (TUM + realme), scan and question jobs; OWLv2 base best for questions and near-best for the scan; the app is not switched yet |
 | [34 The phone page, decluttered](34-phone-ui.md) | The UI review (low vision, voice first): one primary action per screen, a Settings panel for language / voice / hands-free / record / technical status, Settings + Stop in the stream view, Arabic right-to-left, 48 px+ targets, "depth estimated by the laptop", the hidden full-screen guidance placeholder |
 | [24 Ask: voice and text, Arabic and English](24-ask-voice.md) | Speech to text (Whisper), Gemma 4 on llama.cpp with the `find_object` tool, text to speech, barge-in, the phone's hold-to-ask button, GPU memory |
 

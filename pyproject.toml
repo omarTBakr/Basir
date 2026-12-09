@@ -32,6 +32,11 @@ dependencies = [
 ]
 
 [dependency-groups]
+bench = [
+    "clip",
+    "timm>=1.0.32",
+    "ultralytics>=8.4.231",
+]
 dev = [
     "dvc>=3.67.1",
     "httpx2>=2.16.0",  # starlette.testclient imports it (plain httpx is its deprecated fallback)
@@ -74,6 +79,9 @@ python_version = "3.12"
 warn_unused_ignores = true
 warn_redundant_casts = true
 check_untyped_defs = true
+
+[tool.uv.sources]
+clip = { git = "https://github.com/ultralytics/CLIP.git", rev = "7ffa84b3bfa40c42ecc1c77147a855e69cb2dd40" }
 
 # Every third-party package imported by basir/, utilities/ and scripts/ ships type information
 # (py.typed or stubs; tqdm via types-tqdm), so no ignore_missing_imports is needed. Add an
