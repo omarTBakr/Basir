@@ -50,6 +50,7 @@ from basir.memory.catalogue import Catalogue, load_nouns
 from basir.memory.locator import MemoryLocator
 from basir.memory.relocaliser import Relocaliser
 from basir.memory.service import WorkerPerception, open_memory, perception_options
+from basir.memory.sightings import GuidanceOutcomes
 from basir.pipelines.airflow_client import credentials
 from basir.query.rerank import reranker_from
 from utilities.config import Settings, get_settings
@@ -124,6 +125,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 confident=settings.locate_confident,
                 reranker=reranker,
                 separate_sessions=settings.separate_sessions,
+                nouns=load_nouns(),
+                remember_s=settings.remember_max_age_s,
             )
             if reranker is not None:  # in the background: a missing llm container only means a cold first check
                 app.state.rerank_warm = asyncio.create_task(reranker.warm())
@@ -158,6 +161,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 merge_m=settings.catalogue_merge_m,
                 idle_s=settings.catalogue_idle_s,
                 idle_for=getattr(engine, "idle_for", None),
+                explore_s=settings.catalogue_explore_s,
             )
             catalogue.start()
         app.state.catalogue = catalogue
@@ -166,6 +170,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             guidance = GuidanceManager(
                 memory.perception, GuidanceOptions.from_settings(settings), route_for=routes.route_for
             )
+            guidance.on_outcome = GuidanceOutcomes(memory.store, app.state.ingest, load_nouns())
             app.state.ingest.guidance = guidance
             app.state.ask.guide = AskGuide(guidance, app.state.ingest)
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)

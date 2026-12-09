@@ -168,6 +168,22 @@ def choose(ranked: list[Candidate], extra: int = 2) -> list[Candidate]:
     return kept
 
 
+def _singular(word: str) -> str:
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith(("ches", "shes", "sses", "xes")):
+        return word[:-2]
+    if word.endswith("s") and not word.endswith("ss") and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def matching_labels(phrase: str, nouns: list[str]) -> list[str]:
+    """Catalogue labels the phrase names: every word of the label is in the phrase ("my car keys" -> "keys")."""
+    words = {_singular(w) for w in phrase.lower().replace("-", " ").split()}
+    return [n for n in nouns if n and all(_singular(w) in words for w in n.split())]
+
+
 class MemoryLocator:
     """`Locator` over the keyframe memory."""
 
@@ -182,8 +198,12 @@ class MemoryLocator:
         confident: float = 0.5,
         reranker: Any = None,
         separate_sessions: bool = False,
+        nouns: list[str] | None = None,
+        remember_s: float = 0.0,
     ) -> None:
         self.store = store
+        self.nouns = nouns or []  # the catalogue's labels: what a sighting can be remembered as
+        self.remember_s = remember_s  # answer from a sighting this recent before searching (0 = never)
         self.perception = perception
         self.top_k = top_k
         self.det_min = det_min
@@ -241,6 +261,10 @@ class MemoryLocator:
         since = now - since_minutes * 60 if since_minutes else None
 
         describe = describe or Description()
+        if self.remember_s > 0 and not (describe.attributes or describe.near):
+            remembered = await self._remembered(phrase, english, scope, from_device, now, since)
+            if remembered is not None:
+                return remembered
         described = describe.text(english) if describe else ""
         start = time.perf_counter()
         object_text = describe.text(english) if describe.attributes or describe.near else ""
@@ -324,6 +348,57 @@ class MemoryLocator:
             described=described,
             checked=checked,
             why=why,
+        )
+
+    async def _remembered(
+        self, phrase: str, english: str, scope: str | None, device: str | None, now: float, since: float | None
+    ) -> FindResult | None:
+        """The answer from where the object was last seen while exploring, in the phone's current world; None to
+        search the keyframes instead (no such sighting, no current pose, or the store keeps no sightings)."""
+        labels = list(dict.fromkeys([*matching_labels(english, self.nouns), english]))  # + guidance's own phrases
+        fetch = getattr(self.store, "remembered", None)
+        current = self.poses.current_pose(device) if self.poses is not None and device is not None else None
+        if fetch is None or current is None:
+            return None
+        oldest = now - self.remember_s if since is None else max(since, now - self.remember_s)
+        try:
+            seen = [r for r in await fetch(labels, scope, oldest) if r.world == current.world]
+        except Exception as e:  # no sightings table yet, a database hiccup: search as before
+            logger.warning("Reading remembered sightings failed: %r", e)
+            return None
+        places: list[Any] = []
+        for r in seen:  # newest first: the latest sighting of each place, up to three places
+            if all(float(np.linalg.norm(np.subtract(r.xyz, p.xyz))) > SAME_PLACE_M for p in places):
+                places.append(r)
+            if len(places) == 3:
+                break
+        if not places:
+            return None
+        sightings = []
+        for r in places:
+            d = directions(np.asarray(r.xyz), current.pose, current.up)
+            sightings.append(
+                Sighting(
+                    seen_seconds_ago=round(now - r.t_wall, 1),
+                    device=r.device,
+                    keyframe_id=r.keyframe_id or "",
+                    score=round(r.score, 3),
+                    seen=describe_age(now - r.t_wall),
+                    det_score=round(r.score, 3),
+                    box=[round(v, 1) for v in r.box],
+                    directions=d.text,
+                    position=[round(v, 3) for v in r.xyz],
+                    world=r.world,
+                    direction=d.as_dict(),
+                )
+            )
+        logger.info("find %r: remembered %d place(s), last seen %s", english, len(places), sightings[0].seen)
+        return FindResult(
+            phrase=phrase,
+            status="found",
+            message=f"Remembered from walking around: seen {sightings[0].seen} on {sightings[0].device}.",
+            sightings=sightings,
+            phrase_en=places[0].label,
         )
 
     async def _describe(

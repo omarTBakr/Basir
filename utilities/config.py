@@ -162,6 +162,14 @@ class Settings(BaseModel):
     catalogue_idle_s: float = Field(
         default=0.5, ge=0, description="The catalogue scans only after the GPU worker has been quiet this long"
     )
+    catalogue_explore_s: float = Field(
+        default=2.0, ge=0, description="While a phone streams, scan its newest keyframe this often (0 = only when idle)"
+    )
+    remember_max_age_s: float = Field(
+        default=6 * 3600.0,
+        ge=0,
+        description="A 'where is' question answers from a sighting this recent before searching (0 = never)",
+    )
     guidance: bool = Field(default=True, description="After a where-answer, guide the asking phone to the object")
     guidance_check_hz: float = Field(default=2.0, gt=0, le=10, description="Re-acquire / track checks per second")
     guidance_total_check_hz: float = Field(

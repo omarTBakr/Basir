@@ -102,6 +102,23 @@ class NewKeyframe:
 
 
 @dataclass(frozen=True)
+class Remembered:
+    """One stored sighting of an object, its position moved into its session's current world (docs/33)."""
+
+    id: int
+    label: str
+    world: str
+    xyz: tuple[float, float, float]
+    score: float
+    t_wall: float
+    device: str
+    session: str
+    keyframe_id: str | None
+    box: tuple[float, ...]
+    source: str
+
+
+@dataclass(frozen=True)
 class CatalogueObject:
     """One thing in the object catalogue: a label at a place in a world, with its best view (docs/33)."""
 
@@ -388,13 +405,15 @@ class MemoryStore:
 
     # --- the object catalogue (docs/33) ---------------------------------------------------
 
-    async def uncatalogued(self, limit: int) -> list[Keyframe]:
-        """Keyframes the catalogue has not scanned yet, oldest first."""
+    async def uncatalogued(self, limit: int, newest: bool = False) -> list[Keyframe]:
+        """Keyframes the catalogue has not scanned yet, oldest first (newest first while a phone explores)."""
+        order = "DESC" if newest else "ASC"
         async with self._pool.connection() as conn:
             rows = await (
                 await conn.execute(
                     "SELECT id, device, session, extract(epoch from t_wall), jpeg_path, width, height, pose,"
-                    " depth_path, intrinsics FROM keyframes WHERE catalogued_at IS NULL ORDER BY t_wall LIMIT %s",
+                    f" depth_path, intrinsics FROM keyframes WHERE catalogued_at IS NULL ORDER BY t_wall {order}"
+                    " LIMIT %s",
                     (limit,),
                 )
             ).fetchall()
@@ -474,6 +493,88 @@ class MemoryStore:
             cur = await conn.execute("DELETE FROM objects")
             await conn.execute("UPDATE keyframes SET catalogued_at = NULL")
         return int(cur.rowcount or 0)
+
+    async def add_sighting(
+        self,
+        session: str,
+        device: str,
+        label: str,
+        xyz: Sequence[float],
+        score: float,
+        t_wall: float,
+        keyframe_id: str | None = None,
+        box: Sequence[float] | None = None,
+        source: str = "explore",
+    ) -> None:
+        """Remember that `label` was at `xyz` (in `session`'s own coordinates) at `t_wall`."""
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO object_sightings (session, device, label, xyz, score, keyframe_id, box, t_wall, source)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    session,
+                    device,
+                    label,
+                    [float(v) for v in xyz],
+                    float(score),
+                    keyframe_id,
+                    [float(v) for v in box] if box is not None else None,
+                    datetime.fromtimestamp(t_wall, UTC),
+                    source,
+                ),
+            )
+
+    async def remembered(
+        self, labels: Sequence[str], root: str | None = None, since: float | None = None, limit: int = 50
+    ) -> list[Remembered]:
+        """Fresh (not stale) sightings of any of `labels`, newest first, within phone session `root` (and its
+        segments) when given; positions moved by the session's t_world_session into its world."""
+        sql = (
+            "SELECT s.id, s.label, coalesce(m.world, s.session), s.xyz, s.score, extract(epoch from s.t_wall),"
+            " s.device, s.session, s.keyframe_id::text, s.box, s.source, m.t_world_session"
+            " FROM object_sightings s LEFT JOIN memory_sessions m ON m.session = s.session"
+            " WHERE s.label = ANY(%s) AND NOT s.stale"
+        )
+        args: list[Any] = [list(labels)]
+        if root is not None:
+            sql += " AND (s.session = %s OR s.session LIKE %s)"
+            args += [root, f"{root}.%"]
+        if since is not None:
+            sql += " AND s.t_wall >= %s"
+            args.append(datetime.fromtimestamp(since, UTC))
+        sql += " ORDER BY s.t_wall DESC LIMIT %s"
+        args.append(limit)
+        async with self._pool.connection() as conn:
+            rows = await (await conn.execute(sql, args)).fetchall()
+        out = []
+        for r in rows:
+            xyz = np.asarray(r[3], dtype=np.float64)
+            if r[11] is not None:
+                t = np.asarray(r[11], dtype=np.float64).reshape(4, 4)
+                xyz = t[:3, :3] @ xyz + t[:3, 3]
+            out.append(
+                Remembered(
+                    int(r[0]),
+                    r[1],
+                    r[2],
+                    (float(xyz[0]), float(xyz[1]), float(xyz[2])),
+                    float(r[4]),
+                    float(r[5]),
+                    r[6],
+                    r[7],
+                    r[8],
+                    tuple(float(v) for v in (r[9] or [])),
+                    r[10],
+                )
+            )
+        return out
+
+    async def mark_stale(self, ids: Sequence[int]) -> None:
+        """Guidance went to these places and the object was not there."""
+        if not ids:
+            return
+        async with self._pool.connection() as conn:
+            await conn.execute("UPDATE object_sightings SET stale = true WHERE id = ANY(%s)", (list(ids),))
 
     async def session_transform(self, session: str) -> np.ndarray | None:
         """T_world_session of a relocalised session (docs/32), None = identity / not relocalised."""

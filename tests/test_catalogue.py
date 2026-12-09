@@ -107,6 +107,7 @@ class FakeStore:
         self.keyframe_dir = root
         self.saved: dict[str, CatalogueObject] = {}
         self.marked: list[str] = []
+        self.sightings: list[tuple[Any, ...]] = []
         depth = np.full((48, 64), 2.0, np.float32)
         self._depth = depth
         _, jpeg = cv2.imencode(".jpg", np.full((48, 64, 3), 128, np.uint8))
@@ -140,6 +141,9 @@ class FakeStore:
 
     async def mark_catalogued(self, keyframe_id: str) -> None:
         self.marked.append(keyframe_id)
+
+    async def add_sighting(self, *args: Any) -> None:
+        self.sightings.append(args)
 
 
 class FakePerception:
@@ -175,6 +179,30 @@ def test_a_scan_places_merges_and_marks(tmp_path: Path) -> None:
     second = asyncio.run(cat.scan(keyframe("k2", 200.0)))
     assert second[0].id == first[0].id and second[0].sightings == 2 and len(store.saved) == 1
     assert store.marked == ["k1", "k2"] and cat.scanned == 2
+    # every placed box is also remembered, in the session's own coordinates (the transform is applied on reading)
+    session, device, label, xyz, _score, t_wall, kid, _box = store.sightings[0]
+    assert (session, device, label, kid, t_wall) == ("sess", "cam", "mug", "k1", 100.0) and len(store.sightings) == 2
+    assert xyz[0] == pytest.approx(0.0, abs=0.3) and xyz[2] == pytest.approx(2.0, abs=0.1)
+
+
+def test_while_a_phone_explores_its_newest_keyframe_is_scanned_on_a_busy_worker(tmp_path: Path) -> None:
+    store = FakeStore(tmp_path)
+    asked: list[bool] = []
+
+    async def uncatalogued(limit: int, newest: bool = False) -> list[Keyframe]:
+        asked.append(newest)
+        return [keyframe("fresh", time.time())] if newest else []
+
+    store.uncatalogued = uncatalogued  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        cat = Catalogue(store, FakePerception(), ["mug"], idle_s=0.5, idle_for=lambda: 0.0, explore_s=0.05)
+        cat.start()
+        await asyncio.sleep(0.2)
+        await cat.stop()
+
+    asyncio.run(scenario())
+    assert asked and all(asked) and "fresh" in store.marked and store.sightings
 
 
 def test_the_scan_waits_for_an_idle_worker(tmp_path: Path) -> None:

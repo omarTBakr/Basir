@@ -62,3 +62,21 @@ CREATE TABLE IF NOT EXISTS objects (
 );
 CREATE INDEX IF NOT EXISTS objects_world_label ON objects (world, label);
 CREATE INDEX IF NOT EXISTS objects_last_seen ON objects (last_seen DESC);
+
+-- Every place an object was seen, newest kept (docs/33, "Remembered while exploring"). The position is in the
+-- session's own coordinates; its world comes from memory_sessions at read time, so a tracking segment that merges
+-- back later (t_world_session) still lands in the right place. `stale`: guidance went there and it was gone.
+CREATE TABLE IF NOT EXISTS object_sightings (
+    id          bigserial PRIMARY KEY,
+    session     text NOT NULL,
+    device      text NOT NULL,
+    label       text NOT NULL,
+    xyz         real[] NOT NULL,
+    score       real NOT NULL,
+    keyframe_id uuid REFERENCES keyframes ON DELETE CASCADE,
+    box         real[],
+    t_wall      timestamptz NOT NULL,
+    source      text NOT NULL DEFAULT 'explore',   -- explore (the scan while streaming) or guidance (found it)
+    stale       boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS object_sightings_label ON object_sightings (label, t_wall DESC);

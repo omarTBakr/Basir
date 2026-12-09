@@ -110,3 +110,22 @@ async def test_a_posed_session_records_its_world_and_up(store: MemoryStore) -> N
     assert await store.session_frame("phone_x") == SessionFrame("phone_x", (0.0, 1.0, 0.0))  # never seen: its own
     await store.delete_session("room")
     assert (await store.session_frame("room")).world == "room"
+
+
+async def test_sightings_are_read_in_their_sessions_current_world(store: MemoryStore) -> None:
+    now = time.time()
+    pose = [float(v) for v in np.eye(4).reshape(-1)]
+    await store.insert(NewKeyframe("p", "phone_p_1", now, 1.0, b"\xff\xd8", 640, 480, _unit(1), pose=pose))
+    await store.add_sighting("phone_p_1", "p", "keys", [0.0, 0.0, 2.0], 0.8, now - 60)
+    await store.add_sighting("phone_p_1.s1", "p", "keys", [1.0, 0.0, 0.0], 0.7, now - 10)
+    await store.add_sighting("phone_q_1", "q", "keys", [9.0, 0.0, 0.0], 0.9, now)  # another phone's session
+    await store.add_sighting("phone_p_1", "p", "cup", [5.0, 0.0, 0.0], 0.9, now)
+    shift = np.eye(4)
+    shift[0, 3] = 3.0
+    await store.join_world("phone_p_1.s1", "p", "phone_p_1", [0.0, -1.0, 0.0], shift)  # the segment merged back
+    got = await store.remembered(["keys"], "phone_p_1")
+    assert [(r.session, r.world) for r in got] == [("phone_p_1.s1", "phone_p_1"), ("phone_p_1", "phone_p_1")]
+    assert got[0].xyz == pytest.approx((4.0, 0.0, 0.0)) and got[1].xyz == pytest.approx((0.0, 0.0, 2.0))
+    assert [r.label for r in await store.remembered(["keys", "cup"], "phone_p_1", since=now - 30)] == ["cup", "keys"]
+    await store.mark_stale([got[0].id])
+    assert [r.session for r in await store.remembered(["keys"], "phone_p_1")] == ["phone_p_1"]

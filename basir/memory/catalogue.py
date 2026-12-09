@@ -8,6 +8,11 @@ and world only (one unplaced object per label and world). The best view gets a S
 
 The scan asks the GPU worker as `IDLE` (behind questions, guidance, estimation, live frames and keyframes) and only
 after the worker has been quiet for `idle_s`, so it never slows an answer.
+
+*Remembered while exploring*: a phone that streams keeps the worker busy, so the idle scan would wait until it
+stops. While keyframes are arriving, one fresh keyframe is scanned every `explore_s` seconds as `KEYFRAME` (newest
+first), and every placed box is also kept as a sighting (`object_sightings`, in the session's own coordinates), so
+"where is my X" can answer from where X was last seen, compared with where the phone is now.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ import numpy as np
 from prometheus_client import Counter, Gauge
 import yaml
 
-from basir.core.priority import IDLE, WORKER_CALLER
+from basir.core.priority import IDLE, KEYFRAME, WORKER_CALLER
 from basir.memory.store import CatalogueObject, Keyframe
 from basir.spatial.locate3d import box_mask, mask_position
 
@@ -35,6 +40,7 @@ logger = logging.getLogger("basir.memory.catalogue")
 
 NOUNS_FILE = Path(__file__).with_name("catalogue_nouns.yaml")
 THUMB_SIDE = 160
+EXPLORING_S = 20.0  # a keyframe this recent means a phone is walking around now
 
 CATALOGUE_KEYFRAMES = Counter("basir_catalogue_keyframes_total", "Keyframes the object catalogue has scanned")
 CATALOGUE_OBJECTS = Gauge("basir_catalogue_objects", "Objects in the catalogue (last count)")
@@ -146,12 +152,15 @@ class Catalogue:
         idle_s: float = 0.5,
         idle_for: Callable[[], float] | None = None,
         poll_s: float = 2.0,
+        explore_s: float = 0.0,
     ) -> None:
         self.store, self.perception = store, perception
         self.nouns, self.chunk = nouns, chunk
         self.min_score, self.merge_m, self.idle_s = min_score, merge_m, idle_s
         self.idle_for = idle_for or (lambda: float("inf"))
         self.poll_s = poll_s
+        self.explore_s = explore_s  # 0 = no scanning while the worker is busy
+        self._explored = 0.0
         self.scanned = 0
         self.last_error: str | None = None
         self._task: asyncio.Task[None] | None = None
@@ -171,7 +180,8 @@ class Catalogue:
         while True:
             try:
                 if self.idle_for() < self.idle_s:
-                    await asyncio.sleep(self.idle_s)
+                    if not await self._explore():
+                        await asyncio.sleep(self.idle_s)
                     continue
                 batch = await self.store.uncatalogued(1)
                 if not batch:
@@ -184,6 +194,21 @@ class Catalogue:
                 self.last_error = repr(e)
                 logger.warning("Catalogue scan failed: %r", e)
                 await asyncio.sleep(self.poll_s)
+
+    async def _explore(self) -> bool:
+        """While a phone streams: scan its newest keyframe, at most every `explore_s`; True if one was scanned."""
+        if self.explore_s <= 0 or time.monotonic() - self._explored < self.explore_s:
+            return False
+        self._explored = time.monotonic()
+        batch = await self.store.uncatalogued(1, newest=True)
+        if not batch or time.time() - batch[0].t_wall > EXPLORING_S:
+            return False
+        token = WORKER_CALLER.set(KEYFRAME)  # alongside the keyframes being stored, still behind live frames
+        try:
+            await self.scan(batch[0])
+        finally:
+            WORKER_CALLER.reset(token)
+        return True
 
     async def _frame(self, session: str) -> tuple[str, np.ndarray | None]:
         if session not in self._frames:
@@ -207,10 +232,13 @@ class Catalogue:
                 xyz = None
                 K, pose = kf.K, kf.pose_matrix
                 if depth is not None and K is not None and pose is not None:
-                    if transform is not None:
-                        pose = transform @ pose
                     position = mask_position(box_mask((kf.height, kf.width), b["box"]), depth, K, pose)
-                    xyz = tuple(float(v) for v in position.xyz) if position is not None else None
+                    if position is not None:
+                        local = np.asarray(position.xyz, dtype=np.float64)  # in the session's own coordinates
+                        await self._remember(kf, b, local)
+                        if transform is not None:
+                            local = transform[:3, :3] @ local + transform[:3, 3]
+                        xyz = tuple(float(v) for v in local)
                 seen = Seen(
                     b["label"],
                     float(b["score"]),
@@ -230,6 +258,16 @@ class Catalogue:
         self.scanned += 1
         CATALOGUE_KEYFRAMES.inc()
         return touched
+
+    async def _remember(self, kf: Keyframe, box: dict[str, Any], xyz: np.ndarray) -> None:
+        add = getattr(self.store, "add_sighting", None)
+        if add is None:
+            return
+        try:
+            label, score = box["label"], float(box["score"])
+            await add(kf.session, kf.device, label, xyz.tolist(), score, kf.t_wall, kf.id, box["box"])
+        except Exception as e:  # the catalogue itself still works without the history
+            logger.warning("Keeping a sighting of %s failed: %r", box["label"], e)
 
     async def _thumb(self, obj: CatalogueObject, kf: Keyframe, jpeg: bytes) -> CatalogueObject:
         try:

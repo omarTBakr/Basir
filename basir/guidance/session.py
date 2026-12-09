@@ -347,7 +347,11 @@ class GuidanceSession:
 
     def _next_target(self, now: float) -> list[dict[str, Any]]:
         self.stats.moved += 1
-        event: dict[str, Any] = {"type": "guide_moved", "phrase": self.phrase}
+        event: dict[str, Any] = {
+            "type": "guide_moved",
+            "phrase": self.phrase,
+            "position": [float(v) for v in self.target.xyz],  # where it was expected (a stale sighting now)
+        }
         events = [self._said(event, "moved", now, force=True)]
         self._missing = 0
         if self.index + 1 >= len(self.targets):

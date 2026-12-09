@@ -108,6 +108,8 @@ class GuidanceManager:
         self.options = options or GuidanceOptions()
         self.active: dict[str, _Active] = {}
         self.route_for = route_for  # device -> floor-path planner on its map (docs/32), or plain directions
+        # (device, phrase, kind "found" or "moved", world xyz, world): remember where the object is, or is no more
+        self.on_outcome: Callable[[str, str, str, list[float], str], None] | None = None
 
     def start(
         self, device: str, phrase: str, targets: list[Target], sink: Sink, say: Say | None = None, lang: str = "en"
@@ -214,6 +216,7 @@ class GuidanceManager:
                 checked = len(session.stats.checks)
                 for event in await session.step(frame, now):
                     await self._send(active, event)
+                    self._outcome(device, session, event, world)
                 _observe(session, checked)
         except asyncio.CancelledError:
             raise
@@ -225,6 +228,15 @@ class GuidanceManager:
             if self.active.get(device) is active:
                 del self.active[device]
                 self._share()
+
+    def _outcome(self, device: str, session: GuidanceSession, event: dict[str, Any], world: str) -> None:
+        kind = {"guide_found": "found", "guide_moved": "moved"}.get(event["type"])
+        if kind is None or self.on_outcome is None or event.get("position") is None:
+            return
+        try:
+            self.on_outcome(device, session.phrase, kind, list(event["position"]), world)
+        except Exception:  # remembering is a bonus: guidance carries on
+            logger.exception("Remembering the guidance outcome for %s failed", device)
 
     async def _send(self, active: _Active, event: dict[str, Any]) -> None:
         kind = event["type"]
