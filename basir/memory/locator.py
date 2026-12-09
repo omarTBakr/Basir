@@ -357,7 +357,7 @@ class MemoryLocator:
         search the keyframes instead (no such sighting, no current pose, or the store keeps no sightings)."""
         labels = list(dict.fromkeys([*matching_labels(english, self.nouns), english]))  # + guidance's own phrases
         fetch = getattr(self.store, "remembered", None)
-        current = self.poses.current_pose(device) if self.poses is not None and device is not None else None
+        current = self.poses.current_pose(device) if self.poses is not None else None  # None: the latest phone
         if fetch is None or current is None:
             return None
         oldest = now - self.remember_s if since is None else max(since, now - self.remember_s)

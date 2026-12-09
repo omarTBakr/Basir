@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Trigger a Basir pipeline (an Airflow DAG) through Airflow's REST API; the stack must be up.
-
-Prints the DAG run ID, its Airflow UI page and the MLflow parent run.
+"""Run a Basir pipeline. Phase 0 is an Airflow DAG triggered through Airflow's REST API (the stack must be up):
+prints the DAG run ID, its Airflow UI page and the MLflow parent run. The colour-only evaluation runs here on the
+laptop (it needs the GPU once per frame, which the Airflow container does not have) and logs the same kind of
+pipeline run, so both show in the Console's Pipelines tab.
 
     python scripts/run_pipeline.py phase0                          # fr1/desk + fr1/room
     python scripts/run_pipeline.py phase0 --datasets fr1/desk --wait
+    python scripts/run_pipeline.py colour_only                     # TUM desk + room and the newest phone recording
 """
 
 from __future__ import annotations
@@ -97,7 +99,8 @@ def _failure(client: AirflowClient, run_id: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("pipeline", choices=["phase0"])
+    parser.add_argument("pipeline", choices=["phase0", "colour_only"])
+    parser.add_argument("--phone", default=None, help="colour_only: a phone recording folder (default: the newest)")
     parser.add_argument("--datasets", nargs="+", default=list(DEFAULT_DATASETS), help="Preset keys or folders.")
     parser.add_argument("--every", type=int, default=15, help="Point cloud: use every Nth frame.")
     parser.add_argument("--pixel-stride", type=int, default=4, help="Point cloud: use every Nth pixel.")
@@ -106,6 +109,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-frames", type=int, default=None)
     parser.add_argument("--wait", action="store_true", help="Wait for the result; exit 1 if the pipeline fails.")
     args = parser.parse_args(argv)
+    if args.pipeline == "colour_only":
+        return colour_only(args)
 
     options = Phase0Params(
         datasets=args.datasets,
@@ -122,6 +127,25 @@ def main(argv: list[str] | None = None) -> int:
     except AirflowError as e:
         print(f"Airflow at {settings.airflow_url}: {e}", file=sys.stderr)
         return 1
+
+
+def colour_only(args: argparse.Namespace) -> int:
+    import json
+    import logging
+
+    from basir.pipelines.colour_only import DEFAULT_TUM, ColourOnlyParams, GateFailed, run_locally
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    tum = args.datasets if args.datasets != list(DEFAULT_DATASETS) else list(DEFAULT_TUM)
+    try:
+        results = run_locally(ColourOnlyParams(tum=tum, phone=args.phone))
+    except GateFailed as e:
+        print(f"FAILED    {e}")
+        return 1
+    for r in results.get("replays", []):
+        print(json.dumps(r))
+    print(f"PASS      run {results['parent_run_id']}")
+    return 0
 
 
 if __name__ == "__main__":

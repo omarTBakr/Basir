@@ -10,11 +10,12 @@ import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+import sys
 import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from basir.api.dag import NODE_H, NODE_W, status_class
@@ -158,7 +159,35 @@ async def pipelines_partial(request: Request) -> HTMLResponse:
     mlflow, airflow = await asyncio.gather(
         _mlflow(request.app.state.mlflow.pipelines), request.app.state.airflow.snapshot()
     )
-    return templates.TemplateResponse(request, "partials/pipelines.html", {"mlflow": mlflow, "airflow": airflow})
+    return templates.TemplateResponse(
+        request,
+        "partials/pipelines.html",
+        {"mlflow": mlflow, "airflow": airflow, "colour_only": colour_only_status(request.app)},
+    )
+
+
+def colour_only_status(app: Any) -> str:
+    run = getattr(app.state, "colour_only_run", None)
+    if run is None:
+        return ""
+    code = run.returncode
+    return "running…" if code is None else ("last run passed" if code == 0 else "last run failed: see its MLflow run")
+
+
+@router.post("/api/pipelines/colour_only/run", response_class=PlainTextResponse)
+async def run_colour_only(request: Request) -> str:
+    """Start the colour-only evaluation here (one at a time, never while a phone streams: it needs the GPU)."""
+    app = request.app
+    run = getattr(app.state, "colour_only_run", None)
+    if run is not None and run.returncode is None:
+        return "already running…"
+    if getattr(app.state.ingest, "estimators", None):
+        return "a phone is streaming in camera mode: try again when it stops"
+    script = Path(__file__).resolve().parent.parent.parent / "scripts" / "run_pipeline.py"
+    app.state.colour_only_run = await asyncio.create_subprocess_exec(
+        sys.executable, str(script), "colour_only", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+    )
+    return "running… (it shows below in a minute or two)"
 
 
 @router.get("/experiments")
