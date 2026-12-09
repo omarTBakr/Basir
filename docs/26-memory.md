@@ -53,6 +53,18 @@ dropped, error) and `basir_keyframes`.
 - The Devices tab has a **Memory** panel: keyframes per session, the latest thumbnails, and **Forget**, which
   deletes a session's rows and files.
 
+### Starting clean (`scripts/forget.py`, 2026-12-09)
+
+Stop the Console, then:
+- `uv run python scripts/forget.py` shows what would go: rows in `keyframes`, `detections`, `memory_sessions`,
+  `objects` and `object_sightings`, plus the files and MB under the keyframe folder;
+- `--yes` empties those tables in one transaction and deletes every file inside the keyframe folder (pictures,
+  depth, catalogue thumbnails). This cannot be undone.
+
+It refuses while the Console answers on port 18000. Recordings, the depth cache, phone calibration, pairing and MLflow
+are kept. First run, 2026-12-09: 2,189 keyframes, 3,898 objects, 741 sightings, 1,140 detections, 155 sessions and
+8,209 files (332 MB) deleted.
+
 ## 3. Answering
 
 `basir/memory/locator.py`, `MemoryLocator.find(phrase, since_minutes, phrase_en)`:

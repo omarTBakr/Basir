@@ -129,3 +129,12 @@ async def test_sightings_are_read_in_their_sessions_current_world(store: MemoryS
     assert [r.label for r in await store.remembered(["keys", "cup"], "phone_p_1", since=now - 30)] == ["cup", "keys"]
     await store.mark_stale([got[0].id])
     assert [r.session for r in await store.remembered(["keys"], "phone_p_1")] == ["phone_p_1"]
+
+
+async def test_forget_all_empties_every_memory_table(store: MemoryStore) -> None:
+    now = time.time()
+    await store.insert(NewKeyframe("p", "phone_p_1", now, 1.0, b"\xff\xd8", 640, 480, _unit(1)))
+    await store.add_sighting("phone_p_1", "p", "keys", [0.0, 0.0, 2.0], 0.8, now)
+    before = await store.forget_all()
+    assert before["keyframes"] == 1 and before["object_sightings"] == 1
+    assert set((await store.table_counts()).values()) == {0} and await store.count() == 0

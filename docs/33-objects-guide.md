@@ -42,6 +42,15 @@ that place with where they stand.
     phone is now ("seen 3 minutes ago, about 80° to your right"), and guidance starts;
   - the keyframe search runs as before when there is no such sighting, no current pose, or the question describes
     the object (colour, near something).
+- **Every identification stores a position** (2026-12-09). Besides the scan, when a question's keyframe search
+  finds the object, its placed point is stored too (`source = search`, label from the noun list, else the
+  question's English phrase). The next question answers from it with directions.
+- **Same session only** (the user's choice). Each phone session has its own coordinates, and a colour-only phone
+  cannot line up today's with yesterday's, so only sightings of the current session (and its merged segments) are
+  compared with where the phone is. If this session has neither a sighting nor a keyframe hit, the newest sighting
+  from one of **this phone's earlier sessions** is told in words: "last seen 2 hours ago, in an earlier session…
+  look around". Its picture is shown, but with no position, no direction and no guidance. Once the camera sees the
+  object again, the scan stores it in this session, and the next question points to it.
 - **Guidance corrects it.**
   - "Found it" (camera-confirmed) adds a sighting with `source = guidance`.
   - "It may have moved" marks the sightings within 0.75 m of the empty spot `stale`, so the next question searches

@@ -139,3 +139,57 @@ def test_guidance_keeps_a_found_object_and_forgets_an_empty_place() -> None:
     assert (session, device, label, kwargs["source"]) == ("phone_p_1", "phone", "keys", "guidance")
     assert xyz == pytest.approx([1.0, 0.0, 1.0])  # back into the session's own coordinates
     assert store.stale == [7]  # only the sighting at the empty place
+
+
+async def test_an_object_from_an_earlier_session_is_told_in_words_without_directions(tmp_path: Path) -> None:
+    """Each session has its own map: an older sighting is mentioned, never pointed to (the user's choice)."""
+    store = SightingStore(tmp_path, [seen("keys", (0.0, 0.0, 2.0), "phone_p_0", 7200)])
+    locator = MemoryLocator(
+        store, FakePerception({}), poses=Poses(here()), separate_sessions=True, nouns=["keys"], remember_s=3600
+    )
+    result = await locator.find("keys", phrase_en="my keys", from_device="phone")
+    assert store.searched  # this session was searched first
+    assert result.status == "found" and "earlier session" in result.message and result.phrase_en == "keys"
+    only = result.sightings[0]
+    assert only.position is None and only.world is None and only.direction is None and only.seen == "2 hours ago"
+    from basir.guidance.ask import targets_from
+
+    assert targets_from(result.sightings, "keys", "phone_p_1") == []  # guidance does not start
+    other_phone = SightingStore(tmp_path, [seen("keys", (0.0, 0.0, 2.0), "phone_p_0", 60)])
+    other_phone.seen = [r.__class__(**{**r.__dict__, "device": "other"}) for r in other_phone.seen]
+    locator.store = other_phone
+    assert (await locator.find("keys", phrase_en="keys", from_device="phone")).status == "not_found"
+
+
+class PlacingStore(SightingStore):
+    """Keyframes with depth, so the search places the object; records what it remembers."""
+
+    def __init__(self, root: Path, keyframes: list[Any]) -> None:
+        FakeStore.__init__(self, root, keyframes)
+        self.seen, self.asked, self.searched, self.added = [], [], False, []
+
+    async def count(self) -> int:
+        return len(self.keyframes)
+
+    async def nearest(self, *args: Any, **kwargs: Any) -> list[Any]:
+        return await FakeStore.nearest(self, *args, **kwargs)
+
+    async def add_sighting(self, *args: Any) -> None:
+        self.added.append(args)
+
+
+async def test_the_search_stores_where_it_found_the_object_in_session_coordinates(tmp_path: Path) -> None:
+    from tests.test_memory import _posed
+
+    store = PlacingStore(tmp_path, [_posed("a", time.time() - 60, session="phone_p_1")])
+    store.depths = {"a": 2.0}
+    shift = np.eye(4)
+    shift[1, 3] = 5.0
+    store.worlds, store.transforms = {"phone_p_1": "home"}, {"phone_p_1": shift}
+    locator = MemoryLocator(store, FakePerception({0: 0.9}), nouns=["keys"], remember_s=3600)
+    result = await locator.find("my car keys", phrase_en="my car keys")
+    position = result.sightings[0].position
+    assert result.status == "found" and position is not None and len(store.added) == 1
+    session, device, label, xyz, _score, _, keyframe, _box, source = store.added[0]
+    assert (session, device, label, keyframe, source) == ("phone_p_1", "sim", "keys", "a", "search")
+    assert np.allclose(np.add(xyz, [0.0, 5.0, 0.0]), position, atol=0.01)  # stored before t_world_session

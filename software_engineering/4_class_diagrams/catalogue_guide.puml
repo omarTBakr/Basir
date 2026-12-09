@@ -31,7 +31,7 @@ package basir.memory {
     +uncatalogued(limit, newest) / mark_catalogued(id)
     +add_sighting(...) / remembered(labels, root, since) / mark_stale(ids)
     +objects(world, label) / get_object(id) / save_object(o)
-    +clear_objects()
+    +clear_objects() / forget_all() / table_counts()
     +session_transform(session) / join_world(...)
     +nearest_views(embedding, world, k)
   }

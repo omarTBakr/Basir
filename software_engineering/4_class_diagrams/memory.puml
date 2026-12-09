@@ -74,6 +74,8 @@ package "basir.memory.locator" {
     nouns, remember_s (6 h)
     +find(phrase, since_minutes, phrase_en, from_device): FindResult
     -_remembered(...): FindResult?  (sightings in the current world first)
+    -_store_found(candidate)  (a search hit becomes a sighting)
+    -_earlier(...): FindResult?  (an earlier session, in words)
     -_place(candidate): position + world
   }
   class "rank() / pick() / choose()" as rank << (F,#dddddd) function >>

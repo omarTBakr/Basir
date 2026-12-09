@@ -487,6 +487,24 @@ class MemoryStore:
                 ),
             )
 
+    MEMORY_TABLES = ("object_sightings", "objects", "detections", "keyframes", "memory_sessions")
+
+    async def table_counts(self) -> dict[str, int]:
+        """Rows in each memory table."""
+        async with self._pool.connection() as conn:
+            return {
+                t: int((await (await conn.execute(f"SELECT count(*) FROM {t}")).fetchone() or (0,))[0])
+                for t in self.MEMORY_TABLES
+            }
+
+    async def forget_all(self) -> dict[str, int]:
+        """Empty every memory table in one transaction (start clean); returns the rows each held. The keyframe files
+        on disk are the caller's to remove (`scripts/forget.py`)."""
+        counts = await self.table_counts()
+        async with self._pool.connection() as conn, conn.transaction():
+            await conn.execute(f"TRUNCATE {', '.join(self.MEMORY_TABLES)} RESTART IDENTITY CASCADE")
+        return counts
+
     async def clear_objects(self) -> int:
         """Forget the catalogue (objects and the scanned marks), e.g. after changing the noun list."""
         async with self._pool.connection() as conn:

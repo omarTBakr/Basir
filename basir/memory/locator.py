@@ -225,7 +225,14 @@ class MemoryLocator:
     ) -> FindResult:
         token = WORKER_CALLER.set(QUESTION)  # the GPU worker serves a question before guidance and keyframes
         try:
-            return await self._find(phrase, since_minutes, phrase_en, from_device, describe)
+            result = await self._find(phrase, since_minutes, phrase_en, from_device, describe)
+            if result.status == "not_found" and self.remember_s > 0 and from_device is not None:
+                english = (phrase_en or phrase).strip().lower()
+                current = self.poses.current_pose(from_device) if self.poses is not None else None
+                session = session_root(current.session) if current is not None else await self.scope(from_device)
+                earlier = await self._earlier(phrase, english, from_device, session) if session else None
+                return earlier or result
+            return result
         finally:
             WORKER_CALLER.reset(token)
 
@@ -316,7 +323,9 @@ class MemoryLocator:
         if self.reranker is not None and (describe.attributes or describe.near):
             ranked, checked, why = await self._check(ranked, described, timings)
         current = self.poses.current_pose(from_device) if self.poses is not None else None
-        sightings = [self._sighting(c, now, current) for c in choose(ranked)]
+        chosen = choose(ranked)
+        await self._store_found(chosen[0], english)
+        sightings = [self._sighting(c, now, current) for c in chosen]
         _observe(timings)
         logger.info(
             "find %r: retrieve %.2f s, detect %.2f s (%d frames in %d stages, %d cached), place %.2f s (%d placed)%s",
@@ -399,6 +408,45 @@ class MemoryLocator:
             message=f"Remembered from walking around: seen {sightings[0].seen} on {sightings[0].device}.",
             sightings=sightings,
             phrase_en=places[0].label,
+        )
+
+    async def _earlier(self, phrase: str, english: str, device: str, session: str) -> FindResult | None:
+        """Not seen in this session: the newest sighting from one of this phone's earlier sessions, told in words.
+        Its coordinates are not this session's, so no direction and no guidance (the user's choice, 2026-12-09)."""
+        fetch = getattr(self.store, "remembered", None)
+        if fetch is None:
+            return None
+        labels = list(dict.fromkeys([*matching_labels(english, self.nouns), english]))
+        now = time.time()
+        try:
+            seen = await fetch(labels, None, None, 200)
+        except Exception as e:
+            logger.warning("Reading earlier sightings failed: %r", e)
+            return None
+        earlier = next((r for r in seen if r.device == device and session_root(r.session) != session), None)
+        if earlier is None:
+            return None
+        age = describe_age(now - earlier.t_wall)
+        sighting = Sighting(
+            seen_seconds_ago=round(now - earlier.t_wall, 1),
+            device=earlier.device,
+            keyframe_id=earlier.keyframe_id or "",
+            score=round(earlier.score, 3),
+            seen=age,
+            det_score=round(earlier.score, 3),
+            box=[round(v, 1) for v in earlier.box],
+        )  # no position, world or direction: guidance cannot start from it
+        logger.info("find %r: last seen %s in an earlier session (%s)", english, age, earlier.session)
+        return FindResult(
+            phrase=phrase,
+            status="found",
+            message=(
+                f"Last seen {age}, in an earlier session, so it cannot be pointed to from here (each session has its"
+                f" own map). Tell the user to look around: once the camera sees the {earlier.label} again, ask again"
+                " for directions."
+            ),
+            sightings=[sighting],
+            phrase_en=earlier.label,
         )
 
     async def _describe(
@@ -515,6 +563,24 @@ class MemoryLocator:
                 continue
             c.position, c.world = position.xyz, frames[kf.session].world
             timings.placed += 1
+
+    async def _store_found(self, c: Candidate, english: str) -> None:
+        """Keep where the search found it, as a sighting in its session's own coordinates (docs/33), so the next
+        question answers from it with directions."""
+        add = getattr(self.store, "add_sighting", None)
+        if add is None or c.position is None or c.det_score < self.det_min:
+            return
+        kf = c.keyframe
+        local = np.asarray(c.position, dtype=np.float64)
+        try:
+            transform = await self.store.session_transform(kf.session)
+            if transform is not None:  # stored in session coordinates; read back through t_world_session
+                inv = np.linalg.inv(transform)
+                local = inv[:3, :3] @ local + inv[:3, 3]
+            label = (matching_labels(english, self.nouns) or [english])[0]
+            await add(kf.session, kf.device, label, local.tolist(), c.det_score, kf.t_wall, kf.id, c.box, "search")
+        except Exception as e:  # remembering is a bonus: the answer still goes out
+            logger.warning("Storing the found %s failed: %r", english, e)
 
     @staticmethod
     def _sighting(c: Candidate, now: float, current: CurrentPose | None) -> Sighting:
