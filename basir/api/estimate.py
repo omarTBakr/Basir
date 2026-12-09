@@ -60,8 +60,11 @@ def needs_estimate(frame: QueuedFrame) -> bool:
 
 
 def guess_intrinsics(width: int, height: int, hfov_deg: float) -> CameraIntrinsics:
-    """Pinhole intrinsics from a horizontal field of view, principal point in the centre."""
-    f = width / 2 / math.tan(math.radians(hfov_deg) / 2)
+    """Pinhole intrinsics from the field of view across the image's long side, principal point in the centre.
+
+    A phone camera's field of view is quoted for its landscape (long) side; a portrait frame's 640 px are its short
+    side, so spreading 65 degrees over them gave a focal length 1.3x too short and broke PnP (docs/32)."""
+    f = max(width, height) / 2 / math.tan(math.radians(hfov_deg) / 2)
     return CameraIntrinsics(fx=f, fy=f, cx=width / 2, cy=height / 2, width=width, height=height)
 
 
@@ -297,4 +300,4 @@ class ColourOnlyEstimator:
         ):
             self.tracker = self.tracker_factory(k)  # features on the full colour image, depth read at its own size
         depth_m = np.frombuffer(depth_raw, "<u2").reshape(h, w).astype(np.float32) * float(depth_header["scale"])
-        return self.tracker.track(rgb, depth_m), k
+        return self.tracker.track(rgb, depth_m, frame.header.timestamp), k

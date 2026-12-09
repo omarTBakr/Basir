@@ -54,6 +54,14 @@ def test_guessed_intrinsics_follow_the_field_of_view() -> None:
     assert k.fx == pytest.approx(320.0) and (k.cx, k.cy) == (320, 240)
 
 
+def test_a_portrait_frame_spreads_the_field_of_view_over_its_long_side() -> None:
+    """The realme sends 640x853 portrait frames: 65 degrees across 640 px made the focal length 1.3x too short."""
+    portrait, landscape = guess_intrinsics(640, 853, 65.0), guess_intrinsics(853, 640, 65.0)
+    assert portrait.fx == pytest.approx(landscape.fx) and portrait.fx == pytest.approx(
+        853 / 2 / np.tan(np.radians(32.5))
+    )
+
+
 def test_phone_intrinsics_are_scaled_to_the_jpeg() -> None:
     k = colour_intrinsics({"fx": 500, "fy": 500, "cx": 320, "cy": 240, "width": 640, "height": 480}, 320, 240, 65)
     assert (k.fx, k.width) == (250, 320) and k.cx == pytest.approx(160, abs=0.5)
@@ -80,6 +88,8 @@ def test_encoded_depth_decodes_unchanged() -> None:
 
 
 # --- tracker ---------------------------------------------------------------------------
+
+LOST_FRAMES = 13  # FeatureTracker starts a new segment after 3 s without a pose; frames are 0.25 s apart
 
 
 def shifted_view(base: np.ndarray, dx_px: float) -> np.ndarray:
@@ -142,15 +152,51 @@ def test_a_new_segment_merges_back_once_two_keyframes_agree() -> None:
     for dx in range(0, 301, 20):
         tracker.track(view(dx), depth)
     blank = np.zeros((k.height, k.width, 3), np.uint8)
-    for _ in range(3):
+    for _ in range(LOST_FRAMES):  # no pose for 3 s at 4 Hz
         tracker.track(blank, depth)
     restart = tracker.track(view(700), depth)  # far from anything seen: a new origin
     assert restart.segment == 1 and restart.pose is not None and np.allclose(restart.pose, np.eye(4))
     last = restart
+    merged = []
     for dx in range(680, 199, -20):  # walk back over the first segment's wall
         last = tracker.track(view(dx), depth)
+        if last.merged is not None:
+            merged.append(last.merged)
     assert tracker.merges == 1 and last.segment == 0 and last.pose is not None
     assert last.pose[0, 3] == pytest.approx(200 * 0.002, abs=0.03)
+    assert merged and merged[0][0] == 1  # the frame that merged says which segment and by what transform
+    # segment 1's origin (dx 700) lies at x = 1.4 m in segment 0's frame
+    assert merged[0][1][0, 3] == pytest.approx(700 * 0.002, abs=0.05)
+
+
+def test_a_short_loss_keeps_the_segment_and_a_long_one_starts_a_new_one() -> None:
+    """Tracking is lost by time (3 s without a pose), not after three bad frames: a plain wall for a second or two
+    no longer splits the walk."""
+    k, view, depth = wide_wall()
+    tracker = FeatureTracker(k, loop_closure=False)
+    t = 0.0
+    for dx in range(0, 101, 20):
+        tracker.track(view(dx), depth, t)
+        t += 0.25
+    blank = np.zeros((k.height, k.width, 3), np.uint8)
+    for _ in range(8):  # 2 s of nothing
+        assert tracker.track(blank, depth, t).segment == 0
+        t += 0.25
+    back = tracker.track(view(100), depth, t)
+    assert back.pose is not None and back.segment == 0 and not back.lost
+    for _ in range(13):  # 3.25 s of nothing
+        last = tracker.track(blank, depth, t)
+        t += 0.25
+    assert last.segment == 1
+
+
+def test_a_fast_turn_tracks_against_the_previous_frame() -> None:
+    """Each frame is also matched against the last tracked frame, not only the keyframe further back."""
+    k, view, depth = wide_wall()
+    tracker = FeatureTracker(k, loop_closure=False, kf_move_m=10.0, kf_turn_deg=90.0, kf_min_inliers=0)
+    poses = [tracker.track(view(dx), depth) for dx in range(0, 361, 40)]  # never a new keyframe after the first
+    assert all(p.pose is not None and not p.lost for p in poses)  # 360 px from the keyframe: no overlap left
+    assert poses[-1].pose is not None and poses[-1].pose[0, 3] == pytest.approx(360 * 0.002, abs=0.03)
 
 
 def test_without_loop_closure_a_loss_starts_a_segment_for_good() -> None:
@@ -158,7 +204,7 @@ def test_without_loop_closure_a_loss_starts_a_segment_for_good() -> None:
     tracker = FeatureTracker(k, loop_closure=False)
     for dx in range(0, 301, 20):
         tracker.track(view(dx), depth)
-    for _ in range(3):
+    for _ in range(LOST_FRAMES):  # no pose for 3 s at 4 Hz
         tracker.track(np.zeros((k.height, k.width, 3), np.uint8), depth)
     last = tracker.track(view(700), depth)
     for dx in range(680, 199, -20):
@@ -175,7 +221,7 @@ class FakeTracker:
         self.intrinsics = k
         self.seen: list[tuple[int, int]] = []
 
-    def track(self, rgb: np.ndarray, depth_m: np.ndarray) -> Track:
+    def track(self, rgb: np.ndarray, depth_m: np.ndarray, t: float | None = None) -> Track:
         assert rgb.shape[:2] == (self.k.height, self.k.width)  # full colour; depth at its own (smaller) size
         self.seen.append(depth_m.shape)
         answer = self.answers.pop(0)
@@ -468,3 +514,26 @@ def test_a_new_depth_scale_restarts_tracking_without_merging_back() -> None:
     for dx in range(280, 0, -20):  # back over the old wall: it must not merge into the old-scale segment
         last = tracker.track(view(dx), depth * 0.8)
     assert last.segment == 1 and tracker.merges == 0
+
+
+def test_offline_replay_reports_tracking_of_a_recording(tmp_path: Any) -> None:
+    from basir.core.types import Frame
+    from basir.estimate.offline import at_rate, cached_depths, replay
+
+    assert at_rate([0.0, 0.1, 0.2, 0.26, 0.5, 0.52, 0.8], 4.0) == [0, 3, 5, 6]  # at least 0.25 s apart
+    k, view, depth = wide_wall()
+    frames = [Frame(id=i, timestamp=i * 0.25, rgb=view(i * 20), intrinsics=k) for i in range(12)]
+    calls = []
+
+    def model(rgb: np.ndarray, width: int) -> np.ndarray:
+        calls.append(width)
+        return np.full((rgb.shape[0] * width // rgb.shape[1], width), 0.5, np.float32)
+
+    cache = tmp_path / "seq.npz"
+    depths = cached_depths(frames, cache, model)
+    assert len(calls) == 12 and len(cached_depths(frames, cache, model)) == 12 and len(calls) == 12  # cached
+    report = replay("seq", frames, depths, 4.0, intrinsics=k)
+    assert report.tracked == 12 and report.segments == 1 and report.longest_track == 12
+    assert report.summary()["tracked_share"] == 1.0
+    report.write_csv(tmp_path / "out.csv")
+    assert len((tmp_path / "out.csv").read_text().splitlines()) == 13

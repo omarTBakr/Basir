@@ -11,14 +11,18 @@ Two things keep a long walk in one frame of reference (docs/32, "Loop closure"):
   agrees (PnP with >= `loop_min_inliers`), the pose snaps to it: the drift built up since then is dropped.
 - *Re-joining*: while lost, each frame is matched against the segment's stored keyframes near the last pose, so
   walking back into a seen place continues the same segment instead of starting a new one.
-- *Merging*: after a new segment did start, its keyframes are matched against the earlier segment's keyframes
-  (nearest the place tracking was lost first). Once two of them agree on the same transform (20 cm, 5 degrees), the
-  new segment is moved into the earlier one's frame and tracking carries on there under the earlier segment number.
+- *Merging*: after a new segment did start, its keyframes are matched against the earlier segments' keyframes
+  (the last four lost ones, each nearest the place it was lost). Once two of them agree on the same transform
+  (20 cm, 5 degrees), the new segment is moved into the earlier one's frame and tracking carries on there under the
+  earlier segment number; the frame that merged reports it (`Track.merged`) so the live map can fold its points in.
 
-A failed alignment, or a jump no hand-held phone makes between two frames, counts as lost: after `lost_after` of
-those in a row with no re-join, the tracker starts a new *segment* with its own origin (positions from two segments
-cannot be compared until relocalisation joins them). Poses are world-from-camera, OpenCV camera axes (x right,
-y down, z forward), the world being the segment's first camera.
+Each frame is matched against the current keyframe, the previous tracked frame (a fast turn leaves little overlap
+with a keyframe 10 degrees back) and the two keyframes nearest the pose a constant-velocity model predicts; the best
+PnP wins. A frame far less sharp than the recent ones (motion blur, Laplacian variance) is skipped: no pose, not a
+failure. A failed alignment, or a jump no hand-held phone makes between two frames, counts as lost: once no frame
+has had a pose for `lost_after_s` seconds and re-joining failed, the tracker starts a new *segment* with its own
+origin (positions from two segments cannot be compared until a merge or relocalisation joins them). Poses are
+world-from-camera, OpenCV camera axes (x right, y down, z forward), the world being the segment's first camera.
 """
 
 from __future__ import annotations
@@ -41,6 +45,8 @@ class Track:
     segment: int  # 0 for the first, +1 after every reset
     keyframe: bool  # this frame became the new keyframe
     lost: bool  # the alignment failed (the pose is None or a new segment just started)
+    blurred: bool = False  # skipped as motion-blurred: no pose, but not a failure either
+    merged: tuple[int, np.ndarray] | None = None  # (segment folded in, T_now_from_that_segment) on a merge
 
 
 @dataclass
@@ -69,14 +75,20 @@ class FeatureTracker:
         kf_turn_deg: float = 10.0,
         min_inliers: int = 25,
         kf_min_inliers: int = 120,
+        kf_quality: int = 40,
         max_step_m: float = 0.5,
         max_step_deg: float = 45.0,
-        lost_after: int = 3,
-        features: int = 1500,
+        lost_after_s: float = 3.0,
+        period_s: float = 0.25,
+        features: int = 2000,
+        fast_threshold: int = 12,
+        ratio: float = 0.75,
+        blur_ratio: float = 0.0,  # 0 = off: on the realme walk and TUM it skipped more good frames than bad
+        reproj_px: float = 5.0,
         depth_range_m: tuple[float, float] = (0.1, 8.0),
         loop_closure: bool = True,
         loop_snap: bool = True,
-        loop_min_inliers: int = 45,
+        loop_min_inliers: int = 30,
         loop_radius_m: float = 3.0,
         loop_skip: int = 5,
         loop_candidates: int = 8,
@@ -88,9 +100,10 @@ class FeatureTracker:
         self._cv2 = cv2
         self.intrinsics = intrinsics
         self.kf_move_m, self.kf_turn_deg = kf_move_m, kf_turn_deg
-        self.min_inliers, self.kf_min_inliers = min_inliers, kf_min_inliers
+        self.min_inliers, self.kf_min_inliers, self.kf_quality = min_inliers, kf_min_inliers, kf_quality
         self.max_step_m, self.max_step_deg = max_step_m, max_step_deg
-        self.lost_after = lost_after
+        self.lost_after_s, self.period_s = lost_after_s, period_s
+        self.ratio, self.blur_ratio, self.reproj_px = ratio, blur_ratio, reproj_px
         self.depth_range_m = depth_range_m
         self.loop_closure, self.loop_snap = loop_closure, loop_snap
         self.loop_min_inliers, self.loop_radius_m = loop_min_inliers, loop_radius_m
@@ -98,11 +111,10 @@ class FeatureTracker:
         self.keep_keyframes = keep_keyframes
         self.closures = self.rejoins = self.merges = 0
         self._map: list[_Keyframe] = []  # the segment's keyframes, oldest first
-        self._base: list[_Keyframe] = []  # the earlier segment's keyframes, while a newer one has not merged yet
-        self._base_segment = 0
-        self._lost_at = np.eye(4)  # the last pose in the earlier segment's frame
-        self._guesses: list[tuple[np.ndarray, int]] = []  # (T_base_segment, new keyframe index)
-        self._orb = cv2.ORB_create(features)  # type: ignore[attr-defined]  # missing from the cv2 stubs
+        # earlier segments not merged yet, newest last: (segment, keyframes, last pose there)
+        self._bases: list[tuple[int, list[_Keyframe], np.ndarray]] = []
+        self._guesses: list[tuple[int, np.ndarray, int]] = []  # (base segment, T_base_segment, new keyframe index)
+        self._orb = cv2.ORB_create(features, fastThreshold=fast_threshold)  # type: ignore[attr-defined]
         self._matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
         self.segment = 0
         self.frames = 0
@@ -110,12 +122,28 @@ class FeatureTracker:
         self.last_inliers = 0
         self.why_lost = ""  # the last failed frame's reason, for the log
         self._kf: _Keyframe | None = None
+        self._prev: _Keyframe | None = None  # the last tracked frame, lifted: matched too, for fast turns
         self._last_pose = np.eye(4)
+        self._velocity = np.eye(4)  # last frame-to-frame motion, for the predicted pose
+        self._now = 0.0
+        self._last_ok = 0.0  # time of the last frame with a pose
+        self._sharpness: list[float] = []  # recent sharp frames' Laplacian variance
+        self._merged: tuple[int, np.ndarray] | None = None  # set on the frame a merge happened
 
-    def _features(self, rgb: np.ndarray) -> tuple[list[object], np.ndarray | None]:
-        gray = self._cv2.cvtColor(rgb, self._cv2.COLOR_RGB2GRAY)
+    def _features(self, gray: np.ndarray) -> tuple[list[object], np.ndarray | None]:
         keypoints, descriptors = self._orb.detectAndCompute(gray, None)
         return list(keypoints), descriptors
+
+    def _blurred(self, gray: np.ndarray) -> bool:
+        """A frame far less sharp than the recent ones (a fast turn smears it): skip it, it would only fail."""
+        cv2 = self._cv2
+        small = cv2.resize(gray, (gray.shape[1] // 2, gray.shape[0] // 2), interpolation=cv2.INTER_AREA)
+        sharp = float(cv2.Laplacian(small, cv2.CV_32F).var())
+        recent = self._sharpness
+        blurred = len(recent) >= 5 and 1.0 < sharp < self.blur_ratio * float(np.median(recent))  # 0: dark or blank
+        if not blurred:
+            self._sharpness = [*recent, sharp][-15:]
+        return blurred
 
     def _lift(
         self, keypoints: list[object], descriptors: np.ndarray, depth_m: np.ndarray
@@ -134,6 +162,13 @@ class FeatureTracker:
         y = (uv[ok, 1] - k.cy) / k.fy * z[ok]
         return np.stack([x, y, z[ok]], axis=1), descriptors[ok]
 
+    def _remember(
+        self, keypoints: list[object], descriptors: np.ndarray, depth_m: np.ndarray, pose: np.ndarray
+    ) -> None:
+        """Keep this tracked frame to match the next one against (not a keyframe: not stored in the map)."""
+        lifted = self._lift(keypoints, descriptors, depth_m)
+        self._prev = None if lifted is None else _Keyframe(lifted[0], lifted[1], pose, -1)
+
     def _keyframe(
         self, keypoints: list[object], descriptors: np.ndarray, depth_m: np.ndarray, pose: np.ndarray
     ) -> bool:
@@ -142,6 +177,7 @@ class FeatureTracker:
             return False
         index = self._map[-1].index + 1 if self._map else 0
         self._kf = _Keyframe(lifted[0], lifted[1], pose, index)
+        self._prev = self._kf
         self._map.append(self._kf)
         if len(self._map) > self.keep_keyframes:  # keep the first ones (the origin) and the most recent
             del self._map[self.keep_keyframes // 4]
@@ -154,14 +190,21 @@ class FeatureTracker:
         cv2 = self._cv2
         k = self.intrinsics
         pairs = self._matcher.knnMatch(kf.descriptors, descriptors, k=2)
-        good = [m[0] for m in pairs if len(m) == 2 and m[0].distance < 0.75 * m[1].distance]
+        good = [m[0] for m in pairs if len(m) == 2 and m[0].distance < self.ratio * m[1].distance]
         if len(good) < min_inliers:
             self.why_lost = f"{len(good)} feature matches"
             return None
         obj = kf.points[[m.queryIdx for m in good]]
         img = np.array([keypoints[m.trainIdx].pt for m in good], np.float64)  # type: ignore[attr-defined]
         ok, rvec, tvec, inliers = cv2.solvePnPRansac(
-            obj, img, k.K, None, iterationsCount=200, reprojectionError=3.0, confidence=0.999, flags=cv2.SOLVEPNP_EPNP
+            obj,
+            img,
+            k.K,
+            None,
+            iterationsCount=200,
+            reprojectionError=self.reproj_px,
+            confidence=0.999,
+            flags=cv2.SOLVEPNP_EPNP,
         )
         if not ok or inliers is None or len(inliers) < min_inliers:
             self.why_lost = f"pose check: {0 if inliers is None else len(inliers)} inliers"
@@ -197,55 +240,77 @@ class FeatureTracker:
             return None
         return best[0]
 
-    def _try_merge(self, keypoints: list[object], descriptors: np.ndarray, pose: np.ndarray, index: int) -> None:
-        """Match a new segment's keyframe against the earlier segment; merge once two guesses agree."""
-        if not self._base:
-            return
-        dist = [float(np.linalg.norm(kf.pose[:3, 3] - self._lost_at[:3, 3])) for kf in self._base]
-        near = [self._base[i] for i in np.argsort(dist)[: self.loop_candidates]]
-        spread = self._base[index % len(self._base) :: max(1, len(self._base) // self.loop_candidates)]
+    def _best(
+        self, keyframes: list[_Keyframe], keypoints: list[object], descriptors: np.ndarray, min_inliers: int
+    ) -> tuple[np.ndarray, int] | None:
+        """The pose from whichever of `keyframes` aligns with the most inliers, or None."""
         best: tuple[np.ndarray, int] | None = None
-        for kf in {id(k): k for k in [*near, *spread[: self.loop_candidates]]}.values():
-            found = self._align(kf, keypoints, descriptors, self.loop_min_inliers)
-            if found is not None and (best is None or found[1] > best[1]):
+        why = ""
+        for kf in {id(k): k for k in keyframes}.values():
+            found = self._align(kf, keypoints, descriptors, min_inliers)
+            if found is None:
+                why = why or self.why_lost
+            elif best is None or found[1] > best[1]:
                 best = found
-        if best is None:
-            return
-        guess = best[0] @ np.linalg.inv(pose)  # base-from-segment
-        for other, i in self._guesses:
-            d = np.linalg.inv(other) @ guess
-            if i != index and np.linalg.norm(d[:3, 3]) <= 0.2 and rotation_deg(d) <= 5.0:
-                for kf in self._map:
-                    kf.pose = guess @ kf.pose
-                self._map = [*self._base, *self._map][-self.keep_keyframes :]
-                for n, kf in enumerate(self._map):
-                    kf.index = n
-                self._last_pose = guess @ self._last_pose
-                self.segment, self._base, self._guesses = self._base_segment, [], []
-                self.merges += 1
-                return
-        self._guesses = [*self._guesses, (guess, index)][-8:]
+        if best is None and why:
+            self.why_lost = why  # the first candidate's (the current keyframe's) reason
+        return best
+
+    def _try_merge(self, keypoints: list[object], descriptors: np.ndarray, pose: np.ndarray, index: int) -> None:
+        """Match a new segment's keyframe against the earlier segments; merge once two guesses agree."""
+        why = self.why_lost
+        for segment, base, lost_at in reversed(self._bases):
+            dist = [float(np.linalg.norm(kf.pose[:3, 3] - lost_at[:3, 3])) for kf in base]
+            near = [base[i] for i in np.argsort(dist)[: self.loop_candidates]]
+            spread = base[index % len(base) :: max(1, len(base) // self.loop_candidates)]
+            best = self._best([*near, *spread[: self.loop_candidates]], keypoints, descriptors, self.loop_min_inliers)
+            if best is None:
+                continue
+            guess = best[0] @ np.linalg.inv(pose)  # base-from-segment
+            for seg, other, i in self._guesses:
+                d = np.linalg.inv(other) @ guess
+                if seg == segment and i != index and np.linalg.norm(d[:3, 3]) <= 0.2 and rotation_deg(d) <= 5.0:
+                    self._merge(segment, base, guess)
+                    self.why_lost = why
+                    return
+            self._guesses = [*self._guesses, (segment, guess, index)][-12:]
+        self.why_lost = why
+
+    def _merge(self, segment: int, base: list[_Keyframe], guess: np.ndarray) -> None:
+        """Move the current segment into earlier segment `segment`'s frame and carry on there."""
+        for kf in self._map:
+            kf.pose = guess @ kf.pose
+        if self._prev is not None and all(self._prev is not kf for kf in self._map):
+            self._prev.pose = guess @ self._prev.pose
+        self._map = [*base, *self._map][-self.keep_keyframes :]
+        for n, kf in enumerate(self._map):
+            kf.index = n
+        self._last_pose = guess @ self._last_pose
+        self._merged = (self.segment, guess)
+        self.segment = segment
+        self._bases = [b for b in self._bases if b[0] != segment]
+        self._guesses = [g for g in self._guesses if g[0] != segment]
+        self.merges += 1
 
     def _rejoin(self, keypoints: list[object], descriptors: np.ndarray | None) -> np.ndarray | None:
         """While lost: this frame's pose from a stored keyframe near the last pose, or None."""
         if descriptors is None or len(keypoints) < self.loop_min_inliers:
             return None
-        best: tuple[np.ndarray, int] | None = None
-        for kf in self._near(self._last_pose, 0):
-            found = self._align(kf, keypoints, descriptors, self.loop_min_inliers)
-            if found is not None and (best is None or found[1] > best[1]):
-                best = found
+        why = self.why_lost
+        best = self._best(self._near(self._last_pose, 0), keypoints, descriptors, self.loop_min_inliers)
+        self.why_lost = why
         return None if best is None else best[0]
 
     def _start(self, keypoints: list[object], descriptors: np.ndarray | None, depth_m: np.ndarray) -> Track:
-        if self.loop_closure and self._map and not self._base:  # keep the earlier segment to merge back into
-            self._base, self._base_segment, self._lost_at = self._map, self.segment - 1, self._last_pose
-            self._guesses = []
-        self._map = []
+        if self.loop_closure and self._map:  # keep the lost segment to merge back into
+            self._bases = [*self._bases, (self.segment - 1, self._map, self._last_pose)][-4:]
+        self._map, self._prev = [], None
+        self._velocity = np.eye(4)
         if descriptors is None or not self._keyframe(keypoints, descriptors, depth_m, np.eye(4)):
             self._kf = None
             return Track(None, self.segment, keyframe=False, lost=True)
         self._last_pose = np.eye(4)
+        self._last_ok = self._now
         self.failures = 0
         return Track(np.eye(4), self.segment, keyframe=True, lost=self.frames > 1)
 
@@ -254,11 +319,10 @@ class FeatureTracker:
             pose = self._rejoin(keypoints, descriptors)
             if pose is not None and descriptors is not None and self._keyframe(keypoints, descriptors, depth_m, pose):
                 self.rejoins += 1
-                self.failures = 0
-                self._last_pose = pose
+                self._last_pose, self._last_ok, self._velocity = pose, self._now, np.eye(4)
                 return Track(pose, self.segment, keyframe=True, lost=False)
         self.failures += 1
-        if self.failures >= self.lost_after:
+        if self._now - self._last_ok >= self.lost_after_s:
             self.segment += 1
             return self._start(keypoints, descriptors, depth_m)
         return Track(None, self.segment, keyframe=False, lost=True)
@@ -267,37 +331,49 @@ class FeatureTracker:
         """Start a new segment on the next frame and never merge back (the depth scale changed: old keyframes'
         3D points no longer match the new depth)."""
         self.segment += 1
-        self._kf = None
-        self._map, self._base, self._guesses = [], [], []
+        self._kf, self._prev = None, None
+        self._map, self._bases, self._guesses = [], [], []
         self.failures = 0
         self.why_lost = "calibrated: new depth scale"
 
-    def track(self, rgb: np.ndarray, depth_m: np.ndarray) -> Track:
+    def track(self, rgb: np.ndarray, depth_m: np.ndarray, t: float | None = None) -> Track:
+        """Align one frame. `t` (seconds) times the loss rule; without it frames are `period_s` apart."""
         k = self.intrinsics
         if rgb.shape[:2] != (k.height, k.width):
             raise ValueError("colour must match the tracker's intrinsics size")
         self.frames += 1
-        keypoints, descriptors = self._features(rgb)
+        self._now = t if t is not None else self.frames * self.period_s
+        self._merged = None
+        gray = self._cv2.cvtColor(rgb, self._cv2.COLOR_RGB2GRAY)
+        if self._kf is not None and self._blurred(gray):
+            self.why_lost = "motion blur"
+            return Track(None, self.segment, keyframe=False, lost=False, blurred=True)
+        keypoints, descriptors = self._features(gray)
         if self._kf is None:
             return self._start(keypoints, descriptors, depth_m)
         if descriptors is None or len(keypoints) < self.min_inliers:
             self.why_lost = f"{len(keypoints)} features (blur, dark or a plain wall)"
             return self._fail(keypoints, descriptors, depth_m)
         kf = self._kf
-        found = self._align(kf, keypoints, descriptors, self.min_inliers)
+        predicted = self._last_pose @ self._velocity
+        candidates = [kf] + ([self._prev] if self._prev is not None and self._prev is not kf else [])
+        candidates += [c for c in self._near(predicted, 0)[:2] if c is not kf]
+        found = self._best(candidates, keypoints, descriptors, self.min_inliers)
         if found is None:
             return self._fail(keypoints, descriptors, depth_m)
         pose, inliers = found
+        gap = max(1.0, (self._now - self._last_ok) / self.period_s)  # frames since the last pose (blur skips)
         step = np.linalg.inv(self._last_pose) @ pose
-        if np.linalg.norm(step[:3, 3]) > self.max_step_m or rotation_deg(step) > self.max_step_deg:
+        if np.linalg.norm(step[:3, 3]) > self.max_step_m * gap or rotation_deg(step) > self.max_step_deg * gap:
             self.why_lost = f"jump of {np.linalg.norm(step[:3, 3]):.2f} m / {rotation_deg(step):.0f} deg"
             return self._fail(keypoints, descriptors, depth_m)
         self.failures = 0
         self.last_inliers = inliers
-        self._last_pose = pose
+        self._velocity = step if gap <= 1.5 else np.eye(4)
+        self._last_pose, self._last_ok = pose, self._now
         kf_from_cam = np.linalg.inv(kf.pose) @ pose
         moved = np.linalg.norm(kf_from_cam[:3, 3]) > self.kf_move_m or rotation_deg(kf_from_cam) > self.kf_turn_deg
-        if moved or inliers < self.kf_min_inliers:
+        if (moved or inliers < self.kf_min_inliers) and inliers >= self.kf_quality:
             if self.loop_closure and self.loop_snap:
                 closed = self._close_loop(keypoints, descriptors, pose)
                 if closed is not None:
@@ -305,9 +381,10 @@ class FeatureTracker:
                     pose = closed
             if self._keyframe(keypoints, descriptors, depth_m, pose):
                 self._last_pose = pose
-                if self._base:
+                if self._bases:
                     assert self._kf is not None
                     self._try_merge(keypoints, descriptors, pose, self._kf.index)
                     pose = self._last_pose  # in the earlier segment's frame once merged
-                return Track(pose, self.segment, keyframe=True, lost=False)
+                return Track(pose, self.segment, keyframe=True, lost=False, merged=self._merged)
+        self._remember(keypoints, descriptors, depth_m, pose)
         return Track(pose, self.segment, keyframe=False, lost=False)

@@ -173,7 +173,7 @@ def run_tracker(name: str, frames: list[Frame], depths: list[np.ndarray], intr: 
     t0 = time.perf_counter()
     for i, (f, d) in enumerate(zip(frames, depths, strict=True)):
         small_d = cv2.resize(d, (dw, dh), interpolation=cv2.INTER_NEAREST)
-        tr = tracker.track(f.rgb, small_d)
+        tr = tracker.track(f.rgb, small_d, f.timestamp)
         if tr.pose is not None:
             poses[i], segments[i] = tr.pose, tr.segment
     ms = 1000 * (time.perf_counter() - t0) / len(frames)

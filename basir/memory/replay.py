@@ -211,7 +211,7 @@ async def feed_colour_only(
         if depth_scale != 1.0:
             depth_m = depth_m * depth_scale
             raw, meta = encode_depth(depth_m.astype(np.float32))
-        track = tracker.track(frame.rgb, depth_m.astype(np.float32))
+        track = tracker.track(frame.rgb, depth_m.astype(np.float32), frame.timestamp)
         if track.pose is None or track.segment != 0 or frame.pose is None:
             continue
         kept.append((frame, jpeg, raw, meta, track.pose))

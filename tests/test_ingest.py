@@ -186,7 +186,7 @@ def test_calibration_measures_while_the_stream_keeps_receiving(client: TestClien
         def __init__(self, k) -> None:  # type: ignore[no-untyped-def]
             self.intrinsics, self.segment, self.restarts = k, 0, 0
 
-        def track(self, rgb, depth_m):  # type: ignore[no-untyped-def]
+        def track(self, rgb, depth_m, t=None):  # type: ignore[no-untyped-def]
             return Track(np.eye(4), self.segment, True, False)
 
         def restart(self) -> None:
