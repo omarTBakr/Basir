@@ -104,7 +104,9 @@ class Settings(BaseModel):
 
     # Keyframe memory (Phase 1): what the camera saw, searchable by text
     perception_model: str = Field(
-        default="siglip", pattern="^(siglip|stub)$", description="siglip: SigLIP 2 + Grounding DINO + SAM 2; stub: none"
+        default="siglip",
+        pattern="^(siglip|stub)$",
+        description="siglip: SigLIP 2 + Grounding DINO + OWLv2 + SAM 2; stub: none",
     )
     memory_db_url: str | None = Field(
         default=None, description="Postgres with pgvector (blank = the stack's, database basir, from env/stack.env)"
@@ -130,7 +132,9 @@ class Settings(BaseModel):
     memory_idle_unload_s: float = Field(
         default=0.0, ge=0, description="Free Grounding DINO and SAM 2 after this long without a question (0 = never)"
     )
-    memory_warm: bool = Field(default=True, description="Load and run Grounding DINO and SAM 2 when the worker starts")
+    memory_warm: bool = Field(
+        default=True, description="Load and run Grounding DINO, OWLv2 and SAM 2 when the worker starts"
+    )
     detector_compile: bool = Field(default=False, description="torch.compile Grounding DINO (compiled while warming)")
     estimate: bool = Field(
         default=True, description="Colour-only phones: estimate depth, pose and intrinsics on the laptop (docs/32)"
@@ -154,8 +158,12 @@ class Settings(BaseModel):
     catalogue: bool = Field(
         default=True, description="Scan keyframes for household objects while the GPU is idle (Objects tab, docs/33)"
     )
-    catalogue_chunk: int = Field(default=16, ge=1, le=24, description="Nouns per Grounding DINO prompt")
-    catalogue_min_score: float = Field(default=0.35, gt=0, lt=1, description="Catalogue boxes below this are dropped")
+    catalogue_chunk: int = Field(
+        default=128, ge=1, le=256, description="Nouns per OWLv2 pass (the scan's detector reads them all at once)"
+    )
+    catalogue_min_score: float = Field(
+        default=0.25, gt=0, lt=1, description="Catalogue boxes below this are dropped (OWLv2 scale, docs/37)"
+    )
     catalogue_merge_m: float = Field(
         default=0.5, gt=0, description="Same label, same world, this close: one object in the catalogue"
     )

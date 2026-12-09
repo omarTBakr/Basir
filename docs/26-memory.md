@@ -99,11 +99,12 @@ loaded through `transformers` at pinned revisions:
 |---|---|---|---|
 | `google/siglip2-base-patch16-256` | image and text embeddings, 768-d | at start, fp16 | 0.77 GB |
 | `IDEA-Research/grounding-dino-tiny` | open-vocabulary boxes | at start (warmed), bf16, frames at 480 px | 0.36 GB |
+| `google/owlv2-base-patch16-ensemble` | the catalogue scan only: 80 nouns in one pass ([37](37-detector-benchmark.md)) | at start (warmed), bf16 | 0.32 GB |
 | `facebook/sam2.1-hiera-tiny` | mask from a box | at start (warmed) | 0.13 GB |
 
 Since 2026-12-07 Grounding DINO and SAM 2 are loaded and run once when the worker starts, and stay resident
 (`MEMORY_IDLE_UNLOAD_S=0`): loading them at the first question cost ~20 s, again after every 10 idle minutes
-([28](28-latency.md)). Peak with all three: **1.64 GB allocated**, and the
+([28](28-latency.md)). Peak with all three: **1.64 GB allocated** (1.88 GB with OWLv2 for the scan since 2026-12-09, so about 7.6 of 8 GB in all), and the
 worker process takes 1.9 GB. With Gemma (4.1 GB) and Whisper (1.2 GB) the GPU sits at **7.35 of 8 GB**.
 
 That leaves no room for anything else. **Ollama must not hold models** while Basir runs: it reloads them on every

@@ -16,7 +16,7 @@ import pytest
 
 from basir.api.tabs import tab
 from basir.memory.catalogue import Catalogue, Seen, _distinct, chunks, load_nouns, merge, thumbnail
-from basir.memory.models import match_noun
+from basir.memory.models import nms, prompt
 from basir.memory.store import CatalogueObject, Keyframe, SessionFrame
 from basir.spatial.directions import CurrentPose
 
@@ -54,11 +54,15 @@ def test_the_noun_list_loads_and_chunks() -> None:
     assert all(len(p) <= 16 for p in parts) and sum(len(p) for p in parts) == len(nouns)
 
 
-def test_a_detector_span_maps_to_a_noun() -> None:
-    nouns = ["mug", "water bottle", "bottle", "keys"]
-    assert match_noun("mug", nouns) == "mug"
-    assert match_noun("water bottle bottle", nouns) == "water bottle"  # the longest noun inside it
-    assert match_noun("chair", nouns) is None
+def test_overlapping_boxes_of_one_noun_keep_the_best_and_other_nouns_stay() -> None:
+    boxes = [
+        {"box": [0, 0, 10, 10], "score": 0.3, "label": "mug"},
+        {"box": [1, 1, 10, 10], "score": 0.5, "label": "mug"},  # overlaps the first: it wins
+        {"box": [0, 0, 10, 10], "score": 0.2, "label": "cup"},  # same place, another noun: kept
+        {"box": [50, 50, 60, 60], "score": 0.25, "label": "mug"},  # another mug elsewhere: kept
+    ]
+    assert [(b["label"], b["score"]) for b in nms(boxes)] == [("mug", 0.5), ("mug", 0.25), ("cup", 0.2)]
+    assert prompt(" Water Bottle. ") == "a photo of a water bottle"
 
 
 def test_a_nearby_sighting_merges_and_a_better_view_replaces_the_thumbnail() -> None:

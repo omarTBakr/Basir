@@ -1,5 +1,5 @@
 # Household nouns the Objects tab's background catalogue looks for in every keyframe (docs/33).
-# Grounding DINO reads about 20 short nouns per prompt, so they are sent in chunks of CATALOGUE_CHUNK.
+# OWLv2 reads the whole list in one pass (CATALOGUE_CHUNK nouns at most per pass).
 # Keep each a short English noun phrase; Arabic questions are translated before they reach the catalogue.
 nouns:
   # carried every day

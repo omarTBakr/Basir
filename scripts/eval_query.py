@@ -37,6 +37,7 @@ import statistics
 import sys
 import time
 from typing import Any
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -227,8 +228,44 @@ def parse_matches(parsed: dict[str, Any] | None, q: dict[str, Any]) -> bool:
     return noun_ok and word_set(got) == word_set(want) and got.near == want.near and got.place == want.place
 
 
+def draw_miss(
+    folder: Path,
+    pass_name: str,
+    q: dict[str, Any],
+    kf: Keyframe,
+    box: list[float],
+    verdict: str,
+    labels: Labels,
+    memory: Any,
+) -> None:
+    """The keyframe of a wrong answer: the answer's box in red, the target's labelled boxes on that frame in green."""
+    image = cv2.imread(str(memory.store.path(kf)))
+    if image is None:
+        return
+    ts = labels.frame_of(kf)
+    for t, b in labels.instances.get(q["target"], []):
+        if t == ts:
+            cv2.rectangle(image, *_corners(b), (60, 200, 60), 2)
+    cv2.rectangle(image, *_corners(box), (40, 40, 230), 2)
+    cv2.putText(image, f"{pass_name}: {verdict}", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+    folder.mkdir(parents=True, exist_ok=True)
+    name = "".join(c if c.isascii() and c.isalnum() else "_" for c in q["q"]).strip("_")
+    name = f"{name[:40]}_{zlib.crc32(q['q'].encode()):08x}"  # Arabic queries have no ASCII letters
+    cv2.imwrite(str(folder / f"{pass_name}_{name}.jpg"), image)
+
+
+def _corners(b: list[float]) -> tuple[tuple[int, int], tuple[int, int]]:
+    return (round(b[0]), round(b[1])), (round(b[2]), round(b[3]))
+
+
 async def ask(
-    pass_name: str, q: dict[str, Any], memory: Any, labels: Labels, settings: Any, llm: LLMClient
+    pass_name: str,
+    q: dict[str, Any],
+    memory: Any,
+    labels: Labels,
+    settings: Any,
+    llm: LLMClient,
+    misses: Path | None = None,
 ) -> tuple[Outcome, FindResult | None, LocateTimings]:
     reranker = reranker_from(settings) if pass_name in ("full", "e2e") else None
     locator = MemoryLocator(
@@ -262,6 +299,8 @@ async def ask(
     if result.status == "found":
         kf = await memory.store.get(result.sightings[0].keyframe_id)
         verdict = labels.judge(kf, result.sightings[0].box, q["target"], q.get("distractor"))
+        if misses is not None and verdict != "right":
+            draw_miss(misses, pass_name, q, kf, result.sightings[0].box, verdict, labels, memory)
     outcome = Outcome(
         q["q"],
         q["type"],
@@ -324,7 +363,7 @@ async def run(args: argparse.Namespace) -> int:
             for q in queries:
                 line = []
                 for p in passes:
-                    o, _, _ = await ask(p, q, memory, labels, settings, llm)
+                    o, _, _ = await ask(p, q, memory, labels, settings, llm, out / "misses")
                     outcomes.append(o)
                     line.append(f"{p} {o.verdict}{' (' + o.rerank + ')' if o.rerank else ''}")
                     if p == "full":

@@ -1,8 +1,8 @@
 # 37 Detector benchmark
 
 Which open-vocabulary detector should replace Grounding DINO tiny? Measured on 2026-12-09 on the RTX 4060 laptop with
-Gemma and the speech service loaded, the Console stopped. **The app still uses Grounding DINO tiny: a switch needs the
-user's OK.**
+Gemma and the speech service loaded, the Console stopped. **Outcome (the user's choice): the catalogue scan uses OWLv2
+base; questions and guidance keep Grounding DINO tiny** (see "The switch" below).
 
 ## Two jobs
 
@@ -85,7 +85,24 @@ question job only.
   can). The labels draft came from five of the candidates, which can favour them slightly; every frame was then
   corrected by eye.
 
-## Not done yet
+## The switch
 
-The end-to-end check (`eval_spatial.py`, `eval_query.py` with the detector swapped) needs the detector wired into
-`basir/vision`; it is part of the switch and waits for the user's choice.
+The user first chose OWLv2 for everything. The end-to-end question test (`scripts/eval_query.py
+eval/phase5/tum_queries.yaml`, 14 described questions on TUM, Gemma parsing and picture check) then gave:
+
+| Detector for questions | Cut-off | hybrid | e2e |
+|---|---|---|---|
+| Grounding DINO tiny | 0.35 | 93 % | 93 % |
+| OWLv2 base | 0.2 | 64 % | 57 % |
+| OWLv2 base | 0.3 | 64 % | 71 % |
+
+The instance labels of that set are Grounding DINO's own boxes, so two OWLv2 answers (the light blue book, at the
+edge of a frame Grounding DINO never boxed it on) were right but scored "unlabelled": about 79 % in truth. The other
+misses are real: the wrong book for "thick" and "dark blue", the office chair for "with the teddy bear" and "next to
+the window", the white book itself for "next to the white book". Phase 5's description ranking (weights, the picture
+check's margin) was tuned with Grounding DINO's boxes and scores, and 14 questions are too few to re-tune it
+without overfitting. `eval_query.py` now saves a picture of every miss (`reports/eval_query/<set>/misses/`).
+
+So the user chose a split: OWLv2 base for the catalogue scan (`detect_nouns`, `CATALOGUE_MIN_SCORE` 0.25 picked on
+these labels: the same wrong-box rate as Grounding DINO at 0.35 with 2.4× the objects), Grounding DINO tiny for
+questions and guidance (`detect`, unchanged). Both stay resident: the worker's peak goes from 1.64 to 1.88 GB.

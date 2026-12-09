@@ -57,6 +57,14 @@ def test_the_detector_finds_a_monitor_and_sam_masks_it(model, frames: list[bytes
     assert all(b["score"] < 0.35 for boxes in model.detect(frames[:4], "elephant") for b in boxes)
 
 
+def test_the_scan_finds_desk_objects_in_one_pass(model, frames: list[bytes]) -> None:  # type: ignore[no-untyped-def]
+    """OWLv2 (the catalogue's detector) labels its boxes with the asked nouns; nothing for an absent one."""
+    nouns = ["monitor", "keyboard", "chair", "elephant"]
+    found = [b for jpeg in frames[:10] for b in model.detect_nouns(jpeg, nouns) if b["score"] >= 0.25]
+    labels = {b["label"] for b in found}
+    assert labels <= set(nouns) and "elephant" not in labels and len(labels & {"monitor", "keyboard", "chair"}) >= 2
+
+
 def test_the_teddy_bears_mask_lands_within_30_cm_of_its_label(model) -> None:  # type: ignore[no-untyped-def]
     """Detect, mask and back-project the bear on one fr1_room frame; compare with eval/phase3's label."""
     from basir.ingest.sources.tum import TUMDatasetSource
@@ -79,7 +87,7 @@ def test_the_teddy_bears_mask_lands_within_30_cm_of_its_label(model) -> None:  #
 def test_warm_loads_the_question_time_models(model) -> None:  # type: ignore[no-untyped-def]
     model.warm()
     assert model._dino is not None and model._sam is not None
-    assert model.memory["dino_gb"] > 0 and model.memory["sam_gb"] > 0
+    assert model.memory["dino_gb"] > 0 and model.memory["sam_gb"] > 0 and model.memory["owlv2_gb"] > 0
 
 
 def test_guidance_reacquires_the_laptop_on_a_live_desk_frame_and_tracks_it(model) -> None:  # type: ignore[no-untyped-def]

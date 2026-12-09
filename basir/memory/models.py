@@ -2,10 +2,14 @@
 
 - SigLIP 2 (base/256, 768-d): image and text embeddings in one space; multilingual text, so
   Arabic phrases work. Loaded at start and kept resident (~0.4 GB fp16).
-- Grounding DINO tiny: open-vocabulary boxes for an English phrase, at question time only.
+- Grounding DINO tiny: open-vocabulary boxes for an English phrase (questions and guidance).
+- OWLv2 base: the catalogue's whole noun list in one pass (the background scan that stores object positions).
+  The detector benchmark (docs/37) found it far better for the scan (AP50 0.60 against 0.23, ~70 ms against
+  470 ms); for described questions the end-to-end test stayed better with Grounding DINO (93 % against ~79 %), so
+  the two are split (the user's choice, 2026-12-09).
 - SAM 2.1 tiny: an instance mask from the winning box, at question time only.
 
-Grounding DINO and SAM 2 are loaded and run once by `warm()` when the worker starts, and stay resident
+Grounding DINO, OWLv2 and SAM 2 are loaded and run once by `warm()` when the worker starts, and stay resident
 (`idle_unload_s` = 0, the default; a positive value frees them after that long without a question).
 Loading them at the first question cost ~20 s. Every model is pinned to a Hugging Face revision.
 """
@@ -24,6 +28,7 @@ logger = logging.getLogger("basir.memory.models")
 
 SIGLIP = ("google/siglip2-base-patch16-256", "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab")
 DINO = ("IDEA-Research/grounding-dino-tiny", "a2bb814dd30d776dcf7e30523b00659f4f141c71")
+OWLV2 = ("google/owlv2-base-patch16-ensemble", "cfd3195ba4ea9592eec887ded089f4c08eff231d")
 SAM = ("facebook/sam2.1-hiera-tiny", "de431c4043854a71d8101e17995dfe596bf101a5")
 TEXT_LENGTH = 64  # SigLIP 2 was trained with text padded to 64 tokens
 DETECTOR_NAME = "grounding-dino-tiny"
@@ -32,13 +37,30 @@ DETECTOR_NAME = "grounding-dino-tiny"
 DETECT_SIZE = {"shortest_edge": 480, "longest_edge": 800}
 
 
-def match_noun(label: str, nouns: list[str]) -> str | None:
-    """The noun a Grounding DINO text span stands for: exact, else the longest noun inside it or containing it."""
-    label = label.strip().lower()
-    if label in nouns:
-        return label
-    hits = [n for n in nouns if n in label or (label and label in n)]
-    return max(hits, key=len) if hits else None
+NOUN_FLOOR = 0.1  # OWLv2 boxes kept by detect_nouns; the catalogue applies CATALOGUE_MIN_SCORE (OWLv2 scale)
+NMS_IOU = 0.5  # OWLv2 returns overlapping boxes for one object: keep the best of each label's overlaps
+
+
+def prompt(word: str) -> str:
+    """OWLv2's text query for a noun phrase (the CLIP-style template the benchmark used)."""
+    return f"a photo of a {word.strip().lower().rstrip('.')}"
+
+
+def iou(a: list[float], b: list[float]) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def nms(boxes: list[dict[str, Any]], overlap: float = NMS_IOU) -> list[dict[str, Any]]:
+    """Best first; a box overlapping a better box of the same label by `overlap` or more is dropped."""
+    kept: list[dict[str, Any]] = []
+    for b in sorted(boxes, key=lambda b: -b["score"]):
+        if all(k.get("label") != b.get("label") or iou(k["box"], b["box"]) < overlap for k in kept):
+            kept.append(b)
+    return kept
 
 
 def decode_rgb(jpeg: bytes) -> np.ndarray:
@@ -67,6 +89,7 @@ class PerceptionModel:
         self.siglip_processor = AutoProcessor.from_pretrained(name, revision=revision)
         self.siglip = AutoModel.from_pretrained(name, revision=revision, torch_dtype=self.dtype).to(device).eval()
         self._dino: Any = None
+        self._owlv2: Any = None
         self._sam: Any = None
         self._depth: Any = None  # basir.estimate.depth.MetricDepth, loaded by the first colour-only phone
         self._last_query = 0.0
@@ -135,34 +158,39 @@ class PerceptionModel:
                 out.append([{"box": box, "score": score} for score, box in pairs[:5]])
         return out
 
-    def detect_nouns(self, jpeg: bytes, nouns: list[str], box_threshold: float = 0.3) -> list[dict[str, Any]]:
+    def detect_nouns(self, jpeg: bytes, nouns: list[str], box_threshold: float = NOUN_FLOOR) -> list[dict[str, Any]]:
         """Boxes for any of `nouns` in one image (the catalogue, docs/33): [{"box", "score", "label"}, ...].
 
-        One prompt "keys. mug. ..." (Grounding DINO reads ~20 short nouns at once); a box's label is the noun its
-        text span matched, or dropped when it matches none of them."""
-        processor, model = self._load_dino()
-        text = ". ".join(n.strip().lower() for n in nouns) + "."
-        image = decode_rgb(jpeg)
+        OWLv2 reads any number of queries in one pass; each box carries the noun of its best query."""
+        return self._owlv2_boxes([decode_rgb(jpeg)], nouns, box_threshold)[0]
+
+    def _owlv2_boxes(self, images: list[np.ndarray], words: list[str], threshold: float) -> list[list[dict[str, Any]]]:
+        processor, model = self._load_owlv2()
         with self.torch.inference_mode():
-            inputs = processor(images=[image], text=[text], size=DETECT_SIZE, return_tensors="pt").to(self.device)
+            inputs = processor(text=[[prompt(w) for w in words]] * len(images), images=images, return_tensors="pt")
+            inputs = inputs.to(self.device)
             inputs["pixel_values"] = inputs["pixel_values"].to(self.detector_dtype)
             outputs = model(**inputs)
-            result = processor.post_process_grounded_object_detection(
-                outputs,
-                inputs["input_ids"],
-                threshold=box_threshold,
-                text_threshold=box_threshold,
-                target_sizes=[image.shape[:2]],
-            )[0]
-        labels = result.get("text_labels", result.get("labels", []))
+            # OWLv2 pads each image to a square at the bottom and right: boxes come back in that square
+            sides = [(max(img.shape[:2]),) * 2 for img in images]
+            results = processor.post_process_grounded_object_detection(outputs, threshold=threshold, target_sizes=sides)
         out = []
-        for box, score, label in zip(result["boxes"], result["scores"], labels, strict=True):
-            noun = match_noun(str(label), nouns)
-            if noun is not None:
-                out.append(
-                    {"box": [round(float(v), 1) for v in box.tolist()], "score": round(float(score), 4), "label": noun}
-                )
-        return sorted(out, key=lambda d: -d["score"])
+        for image, result in zip(images, results, strict=True):
+            h, w = image.shape[:2]
+            found = []
+            for box, score, label in zip(result["boxes"], result["scores"], result["labels"], strict=True):
+                x0, y0, x1, y1 = (float(v) for v in box.tolist())
+                x0, y0, x1, y1 = max(0.0, x0), max(0.0, y0), min(float(w), x1), min(float(h), y1)
+                if x1 > x0 and y1 > y0:
+                    found.append(
+                        {
+                            "box": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)],
+                            "score": round(float(score), 4),
+                            "label": words[int(label)].strip().lower(),
+                        }
+                    )
+            out.append(nms(found))
+        return out
 
     def segment(self, jpeg: bytes, box: list[float], points: list[list[float]] | None = None) -> bytes:
         """The instance mask inside `box` as a PNG (0/255, the image's size); `points` are extra positive clicks."""
@@ -202,6 +230,20 @@ class PerceptionModel:
             logger.info("Loaded %s (%.2f GB)", name, self.memory["dino_gb"])
         return self._dino
 
+    def _load_owlv2(self) -> tuple[Any, Any]:
+        if self._owlv2 is None:
+            from transformers import Owlv2ForObjectDetection, Owlv2Processor
+
+            name, revision = OWLV2
+            before = self._allocated_gb()
+            processor = Owlv2Processor.from_pretrained(name, revision=revision)
+            model = Owlv2ForObjectDetection.from_pretrained(name, revision=revision, dtype=self.detector_dtype)
+            model = model.to(self.device).eval()  # type: ignore[arg-type]
+            self._owlv2 = (processor, model)
+            self.memory["owlv2_gb"] = self._allocated_gb() - before
+            logger.info("Loaded %s (%.2f GB)", name, self.memory["owlv2_gb"])
+        return self._owlv2
+
     def _load_sam(self) -> tuple[Any, Any]:
         self._last_query = time.monotonic()
         if self._sam is None:
@@ -218,11 +260,12 @@ class PerceptionModel:
         return self._sam
 
     def warm(self) -> None:
-        """Load Grounding DINO and SAM 2 and run each once, so no question pays for loading or first calls."""
+        """Load Grounding DINO, OWLv2 and SAM 2 and run each once, so no question or scan pays for loading."""
         ok, jpeg = cv2.imencode(".jpg", np.full((480, 640, 3), 127, np.uint8))
         if not ok:
             raise ValueError("could not encode the warm-up image")
         self.detect([jpeg.tobytes()], "chair")
+        self.detect_nouns(jpeg.tobytes(), ["chair", "cup"])
         self.segment(jpeg.tobytes(), [100.0, 100.0, 300.0, 300.0])
 
     def estimate_depth(self, jpeg: bytes, width: int) -> tuple[bytes, dict[str, float]]:

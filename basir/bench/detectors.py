@@ -20,7 +20,19 @@ from typing import Any
 import numpy as np
 
 from basir.bench.scoring import Box, iou
-from basir.memory.models import DETECT_SIZE, match_noun
+
+# The Grounding DINO settings the benchmark ran with (the app keeps its own copies in basir.memory.models)
+DETECT_SIZE = {"shortest_edge": 480, "longest_edge": 800}
+
+
+def match_noun(label: str, nouns: list[str]) -> str | None:
+    """The noun a Grounding DINO text span stands for: exact, else the longest noun inside it or containing it."""
+    label = label.strip().lower()
+    if label in nouns:
+        return label
+    hits = [n for n in nouns if n in label or (label and label in n)]
+    return max(hits, key=len) if hits else None
+
 
 LOW_THRESHOLD = 0.05  # keep weak boxes too: the score cut-off is chosen afterwards, per model
 NMS_IOU = 0.5

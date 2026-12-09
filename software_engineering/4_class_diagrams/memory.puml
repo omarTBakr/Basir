@@ -87,10 +87,11 @@ package "basir.memory.locator" {
 package "basir.memory.models (GPU worker process)" {
   class PerceptionModel {
     siglip (resident, fp16)
-    dino, sam (warmed at start, resident;\n  idle_unload_s > 0 frees them)
+    dino (questions), owlv2 (the scan), sam\n  (warmed at start, resident; idle_unload_s > 0 frees dino + sam)
     +warm()
     +embed_images / embed_text
-    +detect(jpegs, phrase): boxes
+    +detect(jpegs, phrase): boxes (Grounding DINO)
+    +detect_nouns(jpeg, nouns): labelled boxes (OWLv2, one pass)
     +segment(jpeg, box): mask PNG
     +idle()
   }

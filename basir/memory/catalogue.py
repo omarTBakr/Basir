@@ -1,7 +1,7 @@
 """The object catalogue: what is in the home, found in the background while the GPU is idle (docs/33).
 
-Every stored keyframe is scanned once for a household noun list (`catalogue_nouns.yaml`, in chunks Grounding DINO
-can read). Each box gets a 3D point (the keyframe's depth, pose and its session's world transform), and boxes are
+Every stored keyframe is scanned once for a household noun list (`catalogue_nouns.yaml`, in one OWLv2
+pass). Each box gets a 3D point (the keyframe's depth, pose and its session's world transform), and boxes are
 merged into objects: the same label in the same world within `merge_m` is one object, whose sightings count, last
 seen time and best view (highest score) are updated. A box from a keyframe without depth or pose is merged by label
 and world only (one unplaced object per label and world). The best view gets a SAM 2 mask thumbnail.
@@ -146,8 +146,8 @@ class Catalogue:
         perception: Any,
         nouns: list[str],
         *,
-        chunk: int = 16,
-        min_score: float = 0.35,
+        chunk: int = 128,
+        min_score: float = 0.25,
         merge_m: float = 0.5,
         idle_s: float = 0.5,
         idle_for: Callable[[], float] | None = None,

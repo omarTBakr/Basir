@@ -6,7 +6,9 @@ and a way to send a phone to any of it from the Console.
 ## The catalogue (`basir/memory/catalogue.py`)
 
 - **What it looks for:** `basir/memory/catalogue_nouns.yaml`, 80 household nouns (keys, wallet, glasses, mug,
-  charger, remote control, …), sent to Grounding DINO in prompts of `CATALOGUE_CHUNK` (16) nouns. A new worker
+  charger, remote control, …), sent to OWLv2 base in one pass (since 2026-12-09; Grounding DINO before, in prompts of 16 nouns). The
+  detector benchmark ([37](37-detector-benchmark.md)) found it finds about 2.5× as many objects as Grounding DINO
+  tiny did on the scan, in ~70 ms instead of 470 ms; questions and guidance keep Grounding DINO. A new worker
   request, `detect_nouns`, returns each box with the noun it matched.
 - **When:** only while the GPU is idle.
   - Requests run as the new lowest priority `IDLE` (after questions, guidance, estimation, live frames and keyframes).
@@ -84,8 +86,8 @@ that place with where they stand.
 | Setting | Default | Meaning |
 |---|---|---|
 | `CATALOGUE` | `true` | Run the background scan |
-| `CATALOGUE_CHUNK` | `16` | Nouns per prompt |
-| `CATALOGUE_MIN_SCORE` | `0.35` | Detector score a catalogue box needs |
+| `CATALOGUE_CHUNK` | `128` | Nouns per OWLv2 pass |
+| `CATALOGUE_MIN_SCORE` | `0.25` | OWLv2 score a catalogue box needs (same wrong-box rate as Grounding DINO at 0.35, 2.4× the objects) |
 | `CATALOGUE_MERGE_M` | `0.5` | Same label and world this close: one object |
 | `CATALOGUE_IDLE_S` | `0.5` | Quiet time on the GPU worker before each scan |
 | `CATALOGUE_EXPLORE_S` | `2.0` | While a phone streams, scan its newest keyframe this often (0 = only when idle) |

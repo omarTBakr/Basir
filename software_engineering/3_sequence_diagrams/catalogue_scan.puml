@@ -17,10 +17,10 @@ loop forever
     cat -> cat : sleep
   else idle
     cat -> db : uncatalogued(1)  (oldest first)
-    loop noun chunks of 16
+    loop noun chunks of 128 (one OWLv2 pass for the 80 nouns)
       cat -> gpu : detect_nouns(jpeg, nouns)  (IDLE: behind every other caller)
     end
-    cat -> cat : drop < min score; one box per label and spot
+    cat -> cat : drop < min score (0.25); one box per label and spot
     loop each box
       cat -> db : depth, session_frame, session_transform
       cat -> l3d : 3D point (central half of the box), in the session's coordinates
