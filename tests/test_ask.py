@@ -16,9 +16,9 @@ from basir.ask.language import answer_language, pick_lang, script_lang, with_ans
 from basir.ask.llm import Finished, TextDelta, ToolCall
 from basir.ask.prompts import system_prompt
 from basir.ask.sentences import SentenceBuffer
-from basir.ask.session import LOOKING
+from basir.ask.session import FOLLOW_UP, LOOKING
 from basir.ask.speech import SpokenAudio
-from basir.ask.tools import FindResult, Sighting, asks_where, run_tool
+from basir.ask.tools import FindResult, Sighting, asks_location, asks_where, run_tool
 
 pytestmark = pytest.mark.anyio  # async tests run on AnyIO's pytest plugin (installed with anyio)
 
@@ -548,6 +548,82 @@ async def test_a_where_question_must_call_the_tool_and_small_talk_need_not() -> 
     await session.ask("Thank you!")
     await session.wait()
     assert llm.choices == ["required", "auto", "auto"]  # only the first round of a where-question
+
+
+# Direction phrasings that matched nothing before 2026-12-10, so the model answered without searching.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Can you give me directions for my lamp?",
+        "how do I get to the door",
+        "which way is the bed",
+        "Take me to the chair",
+        "guide me to the lamp",
+        "How can I get back to the sofa?",
+        "Show me the way to the kitchen",
+        "can you find my keys",
+        "help me find my phone",
+        "Is there a chair around here?",
+        "lead me to the bed",
+        "what's the path to the desk",
+        "how do I get there?",
+        "كيف أروح للباب",
+        "ودّيني عند الكرسي",
+        "الباب منين",
+        "خدني للسرير",
+        "دلني على المفاتيح",
+        "ازاي اوصل للمكتب",
+        "تلاقي الريموت؟",
+        "لفين الشنطة",
+        "الطريق للمطبخ",
+    ],
+)
+def test_asking_the_way_counts_as_locating(text: str) -> None:
+    assert asks_location(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["how are you", "Can you hear me?", "tell me a joke", "is there anything else", "كيف حالك", "I want to sleep"],
+)
+def test_small_talk_is_not_locating(text: str) -> None:
+    assert not asks_location(text)
+
+
+async def test_asking_for_directions_must_search_again() -> None:
+    llm = ScriptedLLM(
+        [ToolCall("c1", "find_object", '{"phrase": "lamp", "phrase_en": "lamp"}'), Finished("tool_calls")],
+        [TextDelta("It is two metres to your right."), Finished("stop")],
+    )
+    session, _ = _session(llm)
+    await session.ask("Can you give me directions for my lamp?")
+    await session.wait()
+    assert llm.choices[0] == "required"
+
+
+async def test_a_follow_up_that_names_no_object_means_the_last_one() -> None:
+    llm = ScriptedLLM(
+        [ToolCall("c1", "find_object", '{"phrase": "mug", "phrase_en": "mug"}'), Finished("tool_calls")],
+        [TextDelta("Seen 5 seconds ago."), Finished("stop")],
+        [ToolCall("c2", "find_object", '{"phrase": "mug", "phrase_en": "mug"}'), Finished("tool_calls")],
+        [TextDelta("Two metres ahead."), Finished("stop")],
+    )
+    sent: list[Any] = []
+
+    async def send(event: Any) -> None:
+        sent.append(event)
+
+    session = AskSession(llm, FoundLocator(), send)
+    first = "Where is my mug?"
+    await session.ask(first)
+    await session.wait()
+    assert FOLLOW_UP["en"].split("{")[0] not in llm.calls[0][0][-1]["content"]  # nothing searched before
+    await session.ask("how do I get there?")
+    await session.wait()
+    question = llm.calls[2][0][-1]["content"]
+    assert "how do I get there?" in question and "the mug from before" in question
+    assert llm.choices[2] == "required"
+    assert session.history[-2]["content"] == "how do I get there?"  # the hint is not kept in the history
 
 
 # --- guidance hooks (Phase 4) -------------------------------------------------------------------

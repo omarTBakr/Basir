@@ -80,6 +80,25 @@ async def test_gemma_calls_find_object_and_answers_in_the_question_language(
     assert answer and answer_language(answer) == lang, answer
 
 
+# Direction phrasings: before 2026-12-10 none of these forced the search, and Gemma answered
+# "I do not have directions for the lamp" without calling the tool.
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Can you give me directions for my lamp?",
+        "How do I get to the door?",
+        "Take me to the chair.",
+        "كيف أروح للباب؟",
+        "ودّيني عند الكرسي",
+        "الريموت منين؟",
+    ],
+)
+async def test_gemma_searches_when_asked_the_way(llm: LLMClient, question: str) -> None:
+    events = await _ask(llm, question)
+    tools = [e for e in events if e["type"] == "tool"]
+    assert tools and tools[0]["name"] == "find_object", events
+
+
 @pytest.mark.parametrize(
     ("text", "lang", "words"),
     [

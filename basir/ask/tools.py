@@ -74,21 +74,38 @@ FIND_OBJECT = {
 
 TOOLS = [FIND_OBJECT]
 
-# "Where is …?" / "have you seen …?" in English and Arabic (MSA, Egyptian, Levantine, Gulf). For these
-# the first LLM round must call find_object: Gemma 4 E4B otherwise answered «وين الكرسي؟» with
+# Questions that ask to locate something or be led to it, in English and Arabic (MSA, Egyptian, Levantine,
+# Gulf): "where is …?", "have you seen …?", and also directions, the way, "take me to …", "can you find …".
+# For these the first LLM round must call find_object: Gemma 4 E4B otherwise answered «وين الكرسي؟» with
 # "I'll look for the chair now" (or asked for the English name) instead of calling it, in about half of
-# Arabic questions (2026-12-07, 12 of 24); with the call required, 24 of 24 searched.
+# Arabic questions (2026-12-07, 12 of 24); with the call required, 24 of 24 searched. On the 2026-12-10 walk
+# "Can you give me directions for my lamp?" matched nothing, so the call was optional and Gemma answered
+# "I do not have directions for the lamp" from the history without searching.
+_LOCATE_EN = (
+    r"where('s| is| are| did| was| were)?|have you seen|did you see|seen my|find my|look for|locate"
+    r"|directions?|which way|the way( back)? to|path to|route to|navigate|lead the way"
+    r"|how (do|can|could|would|should) (i|we) (get|go|reach|walk|find)|how to (get|go|reach|find)"
+    r"|(take|lead|guide|bring|walk|get|point|show|direct) (me|us)"
+    r"|(can|could|would|will) you (find|spot|see|show)|help me find"
+    r"|(is|are) there (an?|any) [\w\s]{1,30}(here|around|nearby|in (the|this) room)"
+)
+_LOCATE_AR = (
+    r"وين|فين|أين|اين|وينه|وينها|فينه|فينها|شفت|شفتي|شايف|رأيت|لقيت|دور|دوّر|دوري|ابحث|أبحث|ابحثي"
+    r"|منين|مكان|مكانه|مكانها|طريق|الطريق|اتجاه|الاتجاه|أروح|اروح|نروح|أوصل|اوصل|نوصل|أوصله|اوصله|أوصلها"
+    r"|ودّيني|وديني|ودني|خذني|خدني|دلّني|دلني|دليني|وصّلني|وصلني|وجهني|وجّهني|تلاقي|تلاقيه|تلاقيها|لاقي|لاقيلي"
+)
 _WHERE = re.compile(
-    r"\b(where('s| is| are| did| was| were)?|have you seen|did you see|seen my|find my|look for|locate)\b"
-    r"|(^|\s)(وين|فين|أين|اين|وينه|وينها|فينه|فينها|شفت|شفتي|شايف|رأيت|لقيت"
-    r"|دور|دوّر|دوري|ابحث|أبحث|ابحثي)(\s|$|[؟?])",
+    rf"\b({_LOCATE_EN})\b|(^|\s)(ل?({_LOCATE_AR}))(\s|$|[؟?،,.])",  # ل: «لفين», «لوين»
     re.IGNORECASE,
 )
 
 
-def asks_where(text: str) -> bool:
-    """True when the question asks where something is or whether it was seen."""
+def asks_location(text: str) -> bool:
+    """True when the question asks where something is, whether it was seen, or the way to it."""
     return bool(_WHERE.search(text or ""))
+
+
+asks_where = asks_location  # the older name
 
 
 def describe_age(seconds: float) -> str:

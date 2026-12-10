@@ -41,7 +41,7 @@ W_SIMILARITY, W_DETECTION, W_RECENCY = 0.4, 0.4, 0.2
 # a search hit in a world the phone is not in now (a tracking segment never joined to the current one)
 LOST_TRACK = (
     "The phone lost track of its position since this picture, so it cannot be pointed to from here. Tell the user to"
-    " look around: once the camera sees it again, ask again for directions."
+    " look around with the phone: once the camera has seen it again, you can give directions to it."
 )
 # the direction to it crosses a tracking drop whose anchor was guessed (docs/32): said, not hidden (user, 2026-12-10)
 ROUGH = "rough: the phone lost track of its position after seeing it, so this may be off"
@@ -506,8 +506,8 @@ class MemoryLocator:
             phrase=phrase,
             status="found",
             message=(
-                f"Last seen {age}, {where}, {why}. Tell the user to look around: once the camera sees the"
-                f" {earlier.label} again, ask again for directions."
+                f"Last seen {age}, {where}, {why}. Tell the user to look around with the phone: once the camera"
+                f" has seen the {earlier.label} again, you can give directions and the arrows will lead the way."
             ),
             sightings=[sighting],
             phrase_en=earlier.label,

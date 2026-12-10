@@ -46,7 +46,7 @@ from basir.ask.llm import Finished, LLMClient, LLMError, TextDelta, ToolCall
 from basir.ask.prompts import system_prompt
 from basir.ask.sentences import SentenceBuffer
 from basir.ask.speech import SpeechUnavailable, SpokenAudio
-from basir.ask.tools import TOOLS, FindResult, Locator, Sighting, asks_where, run_tool
+from basir.ask.tools import TOOLS, FindResult, Locator, Sighting, asks_location, run_tool
 from utilities.tracing import observe
 
 logger = logging.getLogger("basir.ask")
@@ -62,15 +62,21 @@ def _no_trace(kind: str, **data: Any) -> None:
 MAX_TOOL_ROUNDS = 2  # find_object, then the answer; a model that keeps calling tools is cut off
 # Spoken while the memory search runs (~1.5 s), so the user hears Basir about a second after asking.
 LOOKING = {"en": "Let me look.", "ar": "لحظة، أبحث."}
+# Added to a locating question once an object was searched for, so "how do I get there?" or «ودّيني هناك»
+# searches for the object of the earlier answer instead of a movement word ("get-to", 2026-12-10 walk).
+FOLLOW_UP = {
+    "en": "(If this question names no object, it means the {obj} from before.)",
+    "ar": "(إذا لم يذكر هذا السؤال شيئاً، فالمقصود: {obj} من السؤال السابق.)",
+}
 
 
 class Filler(str):
     """A spoken-only sentence: not part of the answer text, the history or the answer-audio timing."""
 
 
-def _phrase(arguments: str) -> str:
+def _phrase(arguments: str, key: str = "phrase") -> str:
     try:
-        value = json.loads(arguments or "{}").get("phrase", "")
+        value = json.loads(arguments or "{}").get(key, "")
     except (ValueError, AttributeError):
         return ""
     return value if isinstance(value, str) else ""
@@ -141,6 +147,7 @@ class AskSession:
         self.history: list[dict[str, Any]] = []
         self.trace: Trace = trace or _no_trace
         self.answer_so_far = ""  # of the latest turn: what an echo would repeat
+        self.last_object = ""  # English name of the latest object searched for (FOLLOW_UP)
         self._turn_ended: float | None = None  # perf_counter when the latest turn's audio was all sent
         self._turn: asyncio.Task[None] | None = None
         self.turn_lang = self.default_lang
@@ -237,15 +244,18 @@ class AskSession:
 
     async def _answer(self, text: str, lang: str, sentences: asyncio.Queue[str | None], started: float) -> str:
         """Run the LLM (and its tool calls) and feed finished sentences to the speaker; return the answer."""
+        where = asks_location(text)
+        question = text
+        if where and self.last_object:
+            question = f"{text}\n{FOLLOW_UP.get(lang, FOLLOW_UP['en']).format(obj=self.last_object)}"
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt(lang)},
             *self.history,
-            {"role": "user", "content": with_answer_line(text, lang)},
+            {"role": "user", "content": with_answer_line(question, lang)},
         ]
         buffer = SentenceBuffer()
         answer = ""
         first_token = True
-        where = asks_where(text)
         looking = self.speaking and where  # a where-question will search: say so before the LLM even starts
         if looking:
             sentences.put_nowait(Filler(LOOKING.get(lang, LOOKING["en"])))
@@ -258,7 +268,8 @@ class AskSession:
                 tools=[str(t["function"]["name"]) for t in tools or []],  # type: ignore[index]
                 messages=[dict(m) for m in messages],
             )
-            # A where-question must search: Gemma otherwise sometimes only says it will.
+            # A locating question (where, seen, directions, take me to) must search: Gemma otherwise
+            # sometimes only says it will, or answers from the history.
             choice = "required" if round_ == 0 and tools and where else "auto"
             async for event in self.llm.stream(messages, tools, choice):
                 if isinstance(event, TextDelta):
@@ -298,6 +309,8 @@ class AskSession:
                 ASK_TOOL_CALLS.labels(call.name, result.status).inc()
                 self.trace("tool", name=call.name, arguments=call.arguments, result=asdict(result))
                 await self.send({"type": "tool", "name": call.name, "phrase": result.phrase, "status": result.status})
+                if result.status in ("found", "not_found"):
+                    self.last_object = result.phrase_en or _phrase(call.arguments, "phrase_en") or self.last_object
                 if result.status == "found" and result.sightings:
                     await self._show_sighting(result)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result.to_json()})
