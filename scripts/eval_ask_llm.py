@@ -32,7 +32,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from basir.ask import LLMClient
+from basir.ask import ChatLLM, ClaudeClient, LLMClient
 from basir.ask.language import answer_language
 from basir.ask.session import AskSession
 from basir.ask.tools import Description, FindResult, Sighting
@@ -159,7 +159,7 @@ class ScriptedRoom:
         return FindResult(phrase, "found", message, [sighting], phrase_en=name)
 
 
-async def ask(llm: LLMClient, questions: list[str]) -> tuple[list[dict[str, Any]], ScriptedRoom, list[float]]:
+async def ask(llm: ChatLLM, questions: list[str]) -> tuple[list[dict[str, Any]], ScriptedRoom, list[float]]:
     room = ScriptedRoom()
     answers: list[dict[str, Any]] = []
     seconds: list[float] = []
@@ -172,6 +172,8 @@ async def ask(llm: LLMClient, questions: list[str]) -> tuple[list[dict[str, Any]
     session = AskSession(llm, room, send, mode="text")
     for q in questions:
         sent.clear()
+        if isinstance(llm, ClaudeClient):
+            llm.last_usage = {}
         start = time.perf_counter()
         await session.ask(q)
         await asyncio.wait_for(session.wait(), 180)
@@ -200,8 +202,33 @@ def score(case: Case, answer: dict[str, Any], asked: list[str]) -> dict[str, Any
     return {"tool_ok": tool_ok, "object_ok": object_ok, "lang_ok": lang_ok, "side_ok": side_ok, "invented": invented}
 
 
-async def run(url: str, model: str, repeats: int) -> dict[str, Any]:
-    llm = LLMClient(url, model, timeout_s=180)
+# US$ per million tokens for Claude Sonnet 5.5: input, output, cache read, cache write (5-minute TTL)
+PRICES = {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.50}
+
+
+class Metered(ClaudeClient):
+    """ClaudeClient that adds up every call's usage (one question can take two calls: search, then answer)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.total: dict[str, int] = dict.fromkeys(PRICES, 0)
+
+    async def stream(self, *args: Any, **kwargs: Any) -> Any:
+        async for event in super().stream(*args, **kwargs):
+            yield event
+        for k, v in self.last_usage.items():
+            self.total[k] += v
+
+
+async def run(url: str, model: str, repeats: int, provider: str = "local") -> dict[str, Any]:
+    llm: ChatLLM
+    if provider == "anthropic":
+        settings = get_settings()
+        key = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else ""
+        llm = Metered(key, model, settings.llm_max_tokens, 180)
+        url = "anthropic"
+    else:
+        llm = LLMClient(url, model, timeout_s=180)
     if not await llm.health():
         raise SystemExit(f"no LLM at {url}")
     rows: list[dict[str, Any]] = []
@@ -238,6 +265,10 @@ async def run(url: str, model: str, repeats: int) -> dict[str, Any]:
         "seconds_p90": sorted(r["seconds"] for r in rows)[int(0.9 * (len(rows) - 1))],
         "answers": float(len(rows)),
     }
+    if isinstance(llm, Metered):
+        summary |= {f"tokens_{k}": float(v) for k, v in llm.total.items()}
+        summary["usd"] = sum(llm.total[k] * PRICES[k] for k in PRICES) / 1e6
+        summary["usd_per_answer"] = summary["usd"] / len(rows)
     return {"model": model, "url": url, "summary": summary, "rows": rows}
 
 
@@ -262,11 +293,13 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     settings = get_settings()
     p.add_argument("--url", default=settings.llm_url)
-    p.add_argument("--model", default=settings.llm_model)
+    p.add_argument("--model", help="default: LLM_MODEL, or ANTHROPIC_MODEL with --provider anthropic")
+    p.add_argument("--provider", choices=["local", "anthropic"], default="local")
     p.add_argument("--repeats", type=int, default=1)
     p.add_argument("--mlflow", action="store_true", help=f"log to MLflow experiment {EXPERIMENT}")
     args = p.parse_args(argv)
-    result = asyncio.run(run(args.url, args.model, args.repeats))
+    args.model = args.model or (settings.anthropic_model if args.provider == "anthropic" else settings.llm_model)
+    result = asyncio.run(run(args.url, args.model, args.repeats, args.provider))
     print(json.dumps(result["summary"], indent=2))
     print(f"answers: {write_report(result)}")
     if args.mlflow:

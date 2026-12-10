@@ -18,9 +18,9 @@ from __future__ import annotations
 from functools import lru_cache
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from utilities.utility import parse_env_file
 
@@ -91,6 +91,11 @@ class Settings(BaseModel):
     token_ttl_days: float = Field(default=30.0, gt=0, description="A paired phone's token stops working after this")
 
     # Ask: the LLM (llama.cpp, Gemma 4) and the speech service, both in the stack's `voice` profile
+    llm_provider: Literal["local", "anthropic"] = Field(
+        default="local", description="Who answers Ask: the local llama.cpp server, or Claude through the Anthropic API"
+    )
+    anthropic_api_key: SecretStr | None = Field(default=None, description="Anthropic API key (llm_provider=anthropic)")
+    anthropic_model: str = Field(default="claude-sonnet-5-5", description="Claude model for Ask (llm_provider=anthropic)")
     llm_url: str = Field(default="http://127.0.0.1:18085", description="llama.cpp server (OpenAI-compatible API)")
     llm_model: str = Field(default="gemma-4-e4b", description="Model name sent to the LLM server (its alias)")
     llm_max_tokens: int = Field(default=400, ge=16, description="Longest answer, in tokens")

@@ -14,8 +14,11 @@ The voice loop, sentence buffer and answer-language line are ported from noteboo
 (docs/24-ask-voice.md says what came from where).
 """
 
+from typing import Any
+
+from basir.ask.claude import ClaudeClient
 from basir.ask.language import LANGS, answer_language, script_lang
-from basir.ask.llm import LLMClient, LLMError
+from basir.ask.llm import ChatLLM, LLMClient, LLMError
 from basir.ask.session import AskSession
 from basir.ask.speech import SpeechClient, SpeechUnavailable
 from basir.ask.tools import FindResult, Locator, NoMemoryYet
@@ -23,6 +26,8 @@ from basir.ask.tools import FindResult, Locator, NoMemoryYet
 __all__ = [
     "LANGS",
     "AskSession",
+    "ChatLLM",
+    "ClaudeClient",
     "FindResult",
     "LLMClient",
     "LLMError",
@@ -31,5 +36,20 @@ __all__ = [
     "SpeechClient",
     "SpeechUnavailable",
     "answer_language",
+    "make_llm",
     "script_lang",
 ]
+
+
+def make_llm(settings: Any, **overrides: Any) -> ChatLLM:
+    """The Ask LLM `settings.llm_provider` names: Claude (anthropic) or the local llama.cpp server.
+
+    `overrides`: max_tokens, timeout_s (both) and temperature (llama.cpp only; Claude Sonnet 5.5 refuses it).
+    """
+    max_tokens = overrides.get("max_tokens", settings.llm_max_tokens)
+    timeout_s = overrides.get("timeout_s", settings.llm_timeout_s)
+    if settings.llm_provider == "anthropic":
+        key = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else ""
+        return ClaudeClient(key, settings.anthropic_model, max_tokens, timeout_s)
+    extra = {"temperature": overrides["temperature"]} if "temperature" in overrides else {}
+    return LLMClient(settings.llm_url, settings.llm_model, max_tokens, timeout_s, **extra)

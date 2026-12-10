@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 import json
 import logging
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -41,6 +41,18 @@ class Finished:
 
 
 StreamEvent = TextDelta | ToolCall | Finished
+
+
+class ChatLLM(Protocol):
+    """What `AskSession` needs from an LLM: `LLMClient` (llama.cpp) or `basir.ask.claude.ClaudeClient`."""
+
+    model: str
+
+    async def health(self) -> bool: ...
+
+    def stream(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, tool_choice: str = "auto"
+    ) -> AsyncIterator[StreamEvent]: ...
 
 
 class LLMClient:

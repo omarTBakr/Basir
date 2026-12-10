@@ -42,7 +42,7 @@ from typing import Any, Protocol
 
 from basir.api.metrics import ASK_ANSWER_AUDIO, ASK_FIRST_AUDIO, ASK_FIRST_TOKEN, ASK_QUESTIONS, ASK_TOOL_CALLS
 from basir.ask.language import LANGS, pick_lang, script_lang, with_answer_line
-from basir.ask.llm import Finished, LLMClient, LLMError, TextDelta, ToolCall
+from basir.ask.llm import ChatLLM, Finished, LLMError, TextDelta, ToolCall
 from basir.ask.prompts import served_prompt
 from basir.ask.sentences import SentenceBuffer
 from basir.ask.speech import SpeechUnavailable, SpokenAudio
@@ -117,7 +117,7 @@ class Guide(Protocol):
 class AskSession:
     def __init__(
         self,
-        llm: LLMClient,
+        llm: ChatLLM,
         locator: Locator,
         send: Send,
         speaker: Speaker | None = None,

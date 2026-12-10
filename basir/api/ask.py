@@ -41,7 +41,7 @@ from basir.api.ingest import POLICY_VIOLATION, TRY_AGAIN_LATER, _authenticate, _
 from basir.api.middleware import get_request_id
 from basir.api.protocol import valid_device_id
 from basir.api.ui import templates
-from basir.ask import AskSession, LLMClient, Locator, NoMemoryYet, SpeechClient, SpeechUnavailable
+from basir.ask import AskSession, ChatLLM, Locator, NoMemoryYet, SpeechClient, SpeechUnavailable, make_llm
 from basir.ask.monitor import AskMonitor, Conversation, attach_log_handler, wav_bytes
 from basir.ask.speech import Transcript
 from utilities.config import Settings
@@ -59,7 +59,7 @@ phone_router = APIRouter()
 class AskServices:
     """What every Ask session shares; one per Console (`app.state.ask`)."""
 
-    llm: LLMClient
+    llm: ChatLLM
     speech: SpeechClient
     locator: Locator
     settings: Settings
@@ -75,7 +75,7 @@ class AskServices:
     @classmethod
     def from_settings(cls, settings: Settings, locator: Locator | None = None, sighting_url: Any = None) -> AskServices:
         return cls(
-            llm=LLMClient(settings.llm_url, settings.llm_model, settings.llm_max_tokens, settings.llm_timeout_s),
+            llm=make_llm(settings),
             speech=SpeechClient(settings.speech_url),
             locator=locator or NoMemoryYet(),
             settings=settings,
