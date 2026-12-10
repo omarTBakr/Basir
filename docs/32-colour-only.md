@@ -328,8 +328,8 @@ The user recorded a live walk (`datasets/phone_phone-uomc_20261210-090931`, 149 
   on the 2026-12-09 recording at frame 328.97, 40 inliers). The step check also grew with the gap (a 6 s gap allowed
   a 12 m jump). Now a pose more than 4 m from the keyframe it matched is refused, a re-join further than 1.5 m from
   where tracking was lost is refused, the gap allowance is capped at 4 steps, and a merge that would move a segment
-  more than 5 m is not applied to what it stored. Replayed, the older walk stays within 2.2 m. The blown-up rows of
-  the 04:03 session (s7, s8) and of the 2026-12-09 replay (s1) are still in the database.
+  more than 5 m is not applied to what it stored. Replayed, the older walk stays within 2.2 m. The blown-up rows of the 04:03 session (s7, s8) and of the 2026-12-09 replay (s1), 173 sightings and 20 keyframes,
+  were deleted.
 - **The live map.** It was live, but in colour-only mode it looked frozen: the camera marker moved only when a
   keyframe was fused, nothing was fused while lost, a voxel needed two hits (estimated depth rarely hits a 2 cm voxel
   twice), and a merge's correction never reached the map, so corrected segments stayed doubled. Now the camera
