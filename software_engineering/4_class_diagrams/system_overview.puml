@@ -1,102 +1,113 @@
 @startuml
 !include ../_style.iuml
-title Whole system — packages and main classes
+title Whole system (as built, 2026-12-10) — packages and main classes
+left to right direction
 
-package "basir.api (built: see api_console)" {
-  class "Console + phone listener" as Server
-  class "Console UI\n(FastAPI + HTMX, tabs)" as GradioUI
-  class "Batcher → GPU worker" as Batcher
-  class "MapManager" as MapManager
+package "basir.api (Console, phone listener)" {
+  class IngestState
+  class ColourOnlyEstimator
+  class Batcher
+  class "GPU worker\n(ProcessBackend)" as Worker
+  class MapManager
+  class AskServices
+  class "embed proxies\n(MLflow, Airflow, Langfuse)" as Embed
+  class "Dashboards\n(Grafana panels, LangfuseSnapshot)" as Dash
 }
-package "basir.pipelines (built: see pipelines)" {
-  class "Phase 0 DAG on Airflow" as Pipeline
+package "basir.ask" {
+  class AskSession
+  class LLMClient
+  class SpeechClient
+  class "tools\n(find_object, asks_location,\nnames_no_object)" as Tools
+  class "prompts\n(served_prompt)" as Prompts
+  class AskMonitor
 }
-package "basir.ingest" {
-  interface FrameSource
-  class KeyframeSelector
-}
-package "basir.perception" {
-  interface Detector
-  interface Segmenter
-  interface Embedder
-  interface DepthProvider
-  interface Captioner
-}
-package "basir.spatial" {
-  interface LocalizationProvider
-  class OccupancyMap
+package "basir.estimate" {
+  class FeatureTracker
+  class MetricDepth
+  class "imu\n(camera_turn, level)" as Imu
 }
 package "basir.memory" {
-  class "MemoryStore\n(Postgres + pgvector)" as MemoryStore
+  class MemoryStore
   class KeyframeStore
-}
-package "basir.query" {
-  class QueryEngine
-  class Locator
-  class QueryParser
-  class Retriever
-  class Reranker
-  class DirectionsPlanner
-}
-package "basir.guidance" {
-  class GuidanceLoop
-  class Reacquirer
-  class Tracker
-}
-package "basir.estimate (built: see colour_only)" {
-  class "MetricDepth\n(DAv2 Base)" as MetricDepth
-  class FeatureTracker
-}
-package "catalogue + relocalisation (built: see catalogue_guide)" {
+  class MemoryLocator
   class Catalogue
   class Relocaliser
-  class "navigation\n(FloorGrid, A*)" as Navigation
+}
+package "basir.spatial" {
+  class VoxelMap
+  class FloorGrid
+  class "directions\n(describe)" as Directions
+  class CurrentPose
+}
+package "basir.guidance" {
+  class GuidanceManager
+  class GuidanceSession
+  class Reacquirer
+  class Tracker
+  class AskGuide
+}
+package "basir.query" {
+  class Reranker
+}
+package "basir.ingest" {
+  class SessionRecorder
+}
+package "basir.pipelines + dags" {
+  class "Airflow DAGs\n(phase0, colour_only)" as Dags
+  class AirflowClient
+}
+package "utilities" {
+  class Settings
+  class "tracing\n(Prompt, get_prompt,\ngeneration, observe)" as Tracing
+  class "experiment\n(MLflow runs)" as Experiment
 }
 package "basir.core" {
   class Frame
-  class Keyframe
-  class Sighting
   class Pose
-  class geometry <<module>>
+  class PriorityLock
+  class "geometry" as Geometry <<module>>
 }
 
-Server --> Batcher
-Server --> MapManager
-Server --> QueryEngine
-Server --> GuidanceLoop
-Server --> FeatureTracker : colour-only phones
-Server ..> MetricDepth : GPU worker, ESTIMATE
-FeatureTracker ..> Relocaliser : join home
+IngestState --> ColourOnlyEstimator : colour-only phones
+IngestState --> Batcher
+IngestState --> MapManager
+IngestState --> SessionRecorder : Record
+Batcher --> Worker
+ColourOnlyEstimator --> FeatureTracker
+ColourOnlyEstimator ..> MetricDepth : via the worker
+ColourOnlyEstimator ..> Imu : gyro anchors
+ColourOnlyEstimator ..> MemoryStore : join_world
+Worker ..> KeyframeStore
+Worker ..> Catalogue : idle GPU
+Worker --> PriorityLock
+MapManager --> VoxelMap : per segment
+AskServices ..> AskSession : creates
+AskSession --> LLMClient
+AskSession --> SpeechClient
+AskSession --> Tools
+AskSession --> Prompts
+AskSession --> AskMonitor
+AskSession ..> Tracing : generation
+Prompts ..> Tracing : get_prompt
+AskSession --> AskGuide
+Tools --> MemoryLocator
+MemoryLocator --> MemoryStore
+MemoryLocator ..> Directions
+MemoryLocator ..> CurrentPose
+MemoryLocator --> Reranker : picture check
+AskGuide --> GuidanceManager
+GuidanceManager --> GuidanceSession
+GuidanceSession --> Reacquirer
+GuidanceSession --> Tracker
+GuidanceSession ..> FloorGrid : A*
 Relocaliser --> MemoryStore
-Catalogue --> MemoryStore : objects (idle GPU)
-GuidanceLoop ..> Navigation : floor path
-GradioUI ..> Server : uses
-GradioUI ..> Pipeline : Pipelines tab (Airflow REST)
-Batcher ..> Embedder : Phase 1: SigLIP 2 (stub model today)
-MapManager --> OccupancyMap : live voxel map
-Pipeline --> FrameSource
-Pipeline --> KeyframeSelector
-Pipeline --> Embedder
-Pipeline --> DepthProvider
-Pipeline --> LocalizationProvider
-Pipeline --> MemoryStore
-Pipeline --> KeyframeStore
-QueryEngine --> Locator
-Locator --> Retriever
-Locator --> Detector : query time only
-Locator --> Segmenter : SAM 2 box prompt
-QueryEngine --> QueryParser
-QueryEngine --> Reranker
-QueryEngine --> DirectionsPlanner
-Retriever --> MemoryStore
-GuidanceLoop --> DirectionsPlanner
-GuidanceLoop --> Reacquirer
-GuidanceLoop --> Tracker
-DirectionsPlanner ..> OccupancyMap : L3 (later)
+Dags --> Experiment
+AirflowClient ..> Dags : trigger runs
+Embed ..> Settings
+Dash ..> Tracing : Langfuse REST
 
-note bottom of geometry
-  Every package uses basir.core
-  (types + geometry). Arrows to it
-  are left out to keep the picture readable.
+note bottom of Geometry
+  Every package uses basir.core (Frame, Pose, geometry)
+  and utilities.Settings; those arrows are left out.
 end note
 @enduml

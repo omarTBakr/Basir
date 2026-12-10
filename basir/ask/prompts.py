@@ -3,9 +3,17 @@
 Spoken answers are short and plain: they are read aloud by a TTS voice, so no markdown, lists
 or emoji. Basir only knows where something is through the `find_object` tool; the prompt says
 so, which keeps the model from inventing a place.
+
+These texts are also the versions in Langfuse (prompts `ask-system-en`, `ask-system-ar`):
+`scripts/langfuse_prompts.py` pushes them, and `served_prompt` serves the version labelled
+production there, falling back to these texts when Langfuse is off or down (docs/06).
 """
 
 from __future__ import annotations
+
+from utilities.tracing import Prompt, get_prompt
+
+PROMPT_NAMES = {"en": "ask-system-en", "ar": "ask-system-ar"}
 
 SYSTEM = {
     "en": "\n".join(
@@ -64,4 +72,11 @@ SYSTEM = {
 
 
 def system_prompt(lang: str) -> str:
+    """The code's text (what `scripts/langfuse_prompts.py` pushes)."""
     return SYSTEM.get(lang, SYSTEM["en"])
+
+
+def served_prompt(lang: str) -> Prompt:
+    """The system prompt a turn uses: Langfuse's production version, else the code's text."""
+    lang = lang if lang in SYSTEM else "en"
+    return get_prompt(PROMPT_NAMES[lang], system_prompt(lang))

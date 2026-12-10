@@ -73,7 +73,7 @@ A pipeline run is one **parent** run with one nested **child** run per step. The
 
 `dag.json` has the shape `{"nodes": [{"id", "activity", "dataset"}], "edges": [{"source", "target"}]}`; `dag.mmd` is the same DAG as a Mermaid flowchart. See [Pipelines](07-pipelines.md).
 
-## Langfuse tracing
+## Langfuse tracing and prompt versions
 
 ```python
 from utilities.tracing import observe, flush
@@ -88,4 +88,38 @@ def retrieve(text): ...
 - **`APP_ENV`** is sent as the trace environment; `LANGFUSE_BASE_URL` picks the server (default: Langfuse Cloud).
 - Short-lived scripts call `flush()` before exiting.
 
-`uv run python scripts/check_env.py --langfuse` checks the keys and sends one smoke trace, `basir.smoke`. The first real traces come with the query path in a later phase.
+`uv run python scripts/check_env.py --langfuse` checks the keys and sends one smoke trace, `basir.smoke`.
+
+### Self-hosted in the stack
+
+```bash
+scripts/stack.sh up --langfuse     # web + worker, ClickHouse, Redis, MinIO; UI on http://127.0.0.1:13001
+```
+
+- Langfuse 4.76 runs in the stack's `langfuse` profile (`Docker/langfuse/compose.yml`). Its metadata goes into
+  the stack's Postgres (database `langfuse`); traces go into ClickHouse. Telemetry is off and no port leaves
+  127.0.0.1, so nothing leaves the laptop.
+- The first `up --langfuse` generates every secret, the admin password (user `admin@basir.local`) and the
+  project's API keys into `env/stack.env`, and copies the keys and `LANGFUSE_BASE_URL=http://127.0.0.1:13001`
+  into `env/.env` when those are blank. Restart the Console to start tracing.
+- ClickHouse is capped at 2 GB; the whole profile uses about 2–3 GB of RAM while it runs.
+
+### Versioned prompts
+
+The Ask system prompts live in Langfuse as `ask-system-en` and `ask-system-ar`:
+
+- **Serving.** Each turn asks for the version labelled `production` (`served_prompt` → `get_prompt`), cached for
+  60 s. Langfuse off, down, or without the prompt: the text in `basir/ask/prompts.py` answers, so the Console
+  never depends on Langfuse.
+- **Linking.** Each LLM round is a Langfuse generation linked to the prompt version it used, so Langfuse's
+  prompt page shows the traces, latency and token counts of every version side by side.
+- **Pushing.** `uv run python scripts/langfuse_prompts.py` pushes the code's text as a new `production`
+  version when it differs (the commit message names the git commit); `--list` shows the versions, the labels
+  and whether production equals the code; `--dry-run` says what it would push.
+- **Editing in Langfuse.** A version written in the Langfuse UI and given the `production` label serves within
+  a minute, which is the quick way to try a prompt on the phone. Copy it back into `prompts.py` to keep it: the
+  code stays the reviewed copy, and the Dashboards page says when production differs from it.
+
+The Console's **Dashboards** page has a "Prompts and traces" section: Langfuse's status, a table of the prompt
+versions (serving version, labels, whether it equals the code), and the Langfuse UI framed through a loopback
+proxy on `LANGFUSE_EMBED_PORT` (18004), like MLflow and Airflow.

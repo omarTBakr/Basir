@@ -1,0 +1,71 @@
+@startuml
+!include ../_style.iuml
+title User stories — Basir (whole system): every epic and its stories, with status (2026-12-10)
+skinparam card {
+  FontSize 11
+}
+skinparam card<<done>> {
+  BackgroundColor #DFF0D8
+}
+skinparam card<<doing>> {
+  BackgroundColor #FCF3CF
+}
+skinparam card<<todo>> {
+  BackgroundColor #EEEEEE
+}
+
+rectangle "Epic 1 — Building the memory" as E1 {
+  card "US-1.1 Basir remembers without being asked" as US11 <<done>>
+  card "US-1.2 Searchable keyframes (SigLIP 2 + pgvector)" as US12 <<done>>
+  card "US-1.3 Ready for 3D (pose + depth kept)" as US13 <<done>>
+  card "US-1.4 My data, my retention" as US14 <<todo>>
+}
+rectangle "Epic 2 — Finding objects" as E2 {
+  card "US-2.0 Ask by voice, Arabic or English" as US20 <<done>>
+  card "US-2.1 When did I last see it? (L1)" as US21 <<done>>
+  card "US-2.2 Where is it from here? (L2 directions;\n«directions to / take me to» also search)" as US22 <<doing>>
+  card "US-2.3 Describe it the way I talk" as US23 <<doing>>
+  card "US-2.4 Honest answers (rough, lost, earlier session)" as US24 <<doing>>
+}
+rectangle "Epic 3 — Guidance and re-acquisition" as E3 {
+  card "US-3.1 Directions follow me as I move" as US31 <<doing>>
+  card "US-3.2 «Found it!» with the object highlighted" as US32 <<doing>>
+  card "US-3.3 Moved objects are noticed" as US33 <<doing>>
+}
+rectangle "Epic 4 — Phone app" as E4 {
+  card "US-4.1 Record a session" as US41 <<done>>
+  card "US-4.2 Stream live to the laptop" as US42 <<done>>
+  card "US-4.3 Ask and see the answer on the phone" as US43 <<doing>>
+}
+rectangle "Epic 5 — Evaluation and development" as E5 {
+  card "US-5.1 Replay datasets as if live" as US51 <<done>>
+  card "US-5.2 Geometry tested first" as US52 <<done>>
+  card "US-5.3 Measure every phase\n(MLflow runs, Langfuse traces + prompt versions)" as US53 <<doing>>
+  card "US-5.4 Runs on my laptop" as US54 <<done>>
+}
+rectangle "Epic 6 — Robot integration (later)" as E6 {
+  card "US-6.1 «Robot, find my bottle»" as US61 <<todo>>
+  card "US-6.2 Paths, not straight lines (L3)" as US62 <<todo>>
+}
+rectangle "Epic 7 — Colour-only phones, catalogue, Guide me" as E7 {
+  card "US-7.1 A phone without depth still builds the memory" as US71 <<doing>>
+  card "US-7.2 Old positions stay valid next time" as US72 <<doing>>
+  card "US-7.3 A path around the furniture" as US73 <<doing>>
+  card "US-7.4 See everything Basir has noticed" as US74 <<done>>
+  card "US-7.5 Send a phone to an object" as US75 <<done>>
+}
+
+E1 -[hidden]right- E2
+E2 -[hidden]right- E3
+E4 -[hidden]right- E5
+E5 -[hidden]right- E6
+E1 -[hidden]down- E4
+E4 -[hidden]down- E7
+
+legend right
+  |<back:#DFF0D8>      </back>| built |
+  |<back:#FCF3CF>      </back>| built in part / being checked on the phone |
+  |<back:#EEEEEE>      </back>| to do |
+  Acceptance criteria: one diagram per epic (01_… to 07_…).
+endlegend
+@enduml

@@ -9,7 +9,7 @@ design plan, plus the deployment decision taken since: a realme phone running AR
 
 ## Implementation status (living section, updated as work lands)
 
-_Last updated: 2026-12-08._ ✅ built on [`phase_0`](https://github.com/omarTBakr/Basir/tree/phase_0) · 🔄 being built on a work branch · ⏳ designed, not built.
+_Last updated: 2026-12-10._ ✅ built on [`phase_0`](https://github.com/omarTBakr/Basir/tree/phase_0) · 🔄 being built on a work branch · ⏳ designed, not built.
 
 | Area | Diagrams | Status |
 |---|---|---|
@@ -34,11 +34,14 @@ _Last updated: 2026-12-08._ ✅ built on [`phase_0`](https://github.com/omarTBak
 | Phone page decluttered (docs/34) | [04_phone_app](1_user_stories/04_phone_app.png) | 🔄 merged into `colour_only` from `phone_ui` (2026-12-08): one primary action per screen, Settings panel, Arabic RTL, 48 px+ targets, the guidance view; [docs/34](../docs/34-phone-ui.md) |
 | Independent phone sessions (docs/35) | [query_where_is](3_sequence_diagrams/query_where_is.png), [colour_only_ingest](3_sequence_diagrams/colour_only_ingest.png) | 🔄 on `colour_only` (2026-12-08): `SEPARATE_SESSIONS` on by default: a phone's questions search only its own session (current, else latest; segments included), the Console searches all; the live map restarts on a new session or segment; no relocalisation into `HOME_WORLD`; [docs/35](../docs/35-separate-sessions.md) |
 | Detector benchmark (docs/37) | [bench_detectors](3_sequence_diagrams/bench_detectors.png) | ✅ 2026-12-09 on `colour_only`: 11 candidates on 579 hand-checked boxes (100 frames, TUM + realme); scan: OmDet-Turbo AP50 0.63, OWLv2 0.60 vs Grounding DINO tiny 0.23 (470 → ~70 ms); question: OWLv2 0.66 vs 0.53; the catalogue scan uses OWLv2 since 2026-12-09 (questions keep Grounding DINO: end-to-end 93 % vs ~79 % with OWLv2); [docs/37](../docs/37-detector-benchmark.md) |
+| Roadmap DAG | [phases_dag](0_roadmap/phases_dag.png), [se_workflow_dag](0_roadmap/se_workflow_dag.png) | ✅ 2026-12-10: phases and side tracks with the dependencies PLAN.md states, coloured by status; how one change lands (plan → code + tests → checks → diagrams → docs → push) |
+| Locating trigger (docs/24) | [ask_voice](3_sequence_diagrams/ask_voice.png), [ask](4_class_diagrams/ask.png) | ✅ 2026-12-10 on `colour_only`: «Can you give me directions for my lamp?» got "I do not have directions" without a search; `asks_location` now also covers directions, the way, take/guide me, can you find (English + Arabic) and forces the find_object call; a follow-up that names no object gets the last object as a hint; live Gemma on 6 direction questions: 0/6 searched before, 6/6 now |
+| Langfuse: Ask traces and versioned prompts (docs/06) | [local_stack](5_deployment_diagrams/local_stack.png), [whole_system (deployment)](5_deployment_diagrams/whole_system.png), [ask](4_class_diagrams/ask.png) | ✅ 2026-12-10 on `colour_only`: self-hosted in the stack (`scripts/stack.sh up --langfuse`, 127.0.0.1:13001, db `langfuse` in the stack's Postgres); prompts `ask-system-en` / `ask-system-ar` served from the `production` label (60 s cache, the code's text when Langfuse is off or down); every LLM round is a generation linked to its prompt version; `scripts/langfuse_prompts.py` pushes or lists versions; the Console's Dashboards page shows Langfuse's status, the prompt versions and the framed UI |
 | Robot integration | [06_robot_integration](1_user_stories/06_robot_integration.png) | ⏳ Phase 7 |
 
 ## Observability
 
-Two tools, two questions. **MLflow** answers "did this change make Basir better?": one run per script or evaluation, with params, metrics and artifacts (`utilities/experiment.py`). **Langfuse** answers "what happened in this one request?": a trace per query with each step, LLM/VLM calls, latency and cost (`utilities/tracing.py`, off until keys are set).
+Two tools, two questions. **MLflow** answers "did this change make Basir better?": one run per script or evaluation, with params, metrics and artifacts (`utilities/experiment.py`). **Langfuse** (self-hosted, `scripts/stack.sh up --langfuse`) answers "what happened in this one request?": a trace per Ask turn with each LLM round linked to the prompt version it used, and it versions the Ask system prompts (`utilities/tracing.py`, `scripts/langfuse_prompts.py`; off until keys are set).
 
 ## Rendering
 
@@ -52,10 +55,18 @@ PlantUML jar (1.2026.9, checked against its published SHA-256) into `.tools/`, w
 gitignored, so nothing is installed outside the repository. Set `PLANTUML_JAR` to use a
 different jar. `_style.iuml` holds the shared look.
 
+## 0. Roadmap — `0_roadmap/`
+
+| Scope | Diagram |
+| --- | --- |
+| **Phases DAG**: every phase and side track, its status, and what it needs | [phases_dag](0_roadmap/phases_dag.png) |
+| **Software-engineering DAG**: how one change lands | [se_workflow_dag](0_roadmap/se_workflow_dag.png) |
+
 ## 1. User stories — `1_user_stories/`
 
 | Epic | Diagram |
 | --- | --- |
+| **Whole system**: every epic and story, with status | [whole_system](1_user_stories/whole_system.png) |
 | Building the spatial memory | [01_memory_building](1_user_stories/01_memory_building.png) |
 | Asking "where is my ...?" (L1 temporal, L2 relative) | [02_finding_objects](1_user_stories/02_finding_objects.png) |
 | Guidance, re-acquisition, moved objects | [03_guidance_and_reacquisition](1_user_stories/03_guidance_and_reacquisition.png) |
@@ -119,4 +130,5 @@ different jar. `_style.iuml` holds the shared look.
 
 | Scope | Diagram |
 | --- | --- |
-| The laptop (Console, phone listener, GPU worker), the Docker stack (Postgres, MLflow, Airflow, statsd-exporter, Prometheus, Grafana, exporters; llm and speech in the `voice` profile), mounts and volumes, phones over Wi-Fi | [local_stack](5_deployment_diagrams/local_stack.png) |
+| **Whole system**: where every part runs (phones, the Console process and its models, the stack by role) | [whole_system](5_deployment_diagrams/whole_system.png) |
+| The laptop (Console, phone listener, GPU worker), the Docker stack (Postgres, MLflow, Airflow, statsd-exporter, Prometheus, Grafana, exporters; llm and speech in the `voice` profile, Langfuse in the `langfuse` profile), mounts and volumes, phones over Wi-Fi | [local_stack](5_deployment_diagrams/local_stack.png) |

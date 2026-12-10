@@ -21,6 +21,8 @@ from fastapi.templating import Jinja2Templates
 from basir.api.dag import NODE_H, NODE_W, status_class
 from basir.api.grafana import DASHBOARDS, PANELS, dashboard_url, panel_url
 from basir.api.ingest import IngestState
+from basir.api.langfuse_view import langfuse_url
+from basir.api.langfuse_view import snapshot as langfuse_snapshot
 from basir.api.mlflow_view import MLflowSnapshot
 from basir.api.services import ServiceStatus, gpu_utilization, probe, scrape_status
 from basir.api.tabs import grouped, tab
@@ -129,6 +131,7 @@ async def status_partial(request: Request) -> HTMLResponse:
         probe("Prometheus", settings.prometheus_url, "/-/ready"),
         probe("LLM", settings.llm_url, "/health"),
         probe("Speech", settings.speech_url, "/health"),
+        probe("Langfuse", langfuse_url(settings), "/api/public/health"),
     )
     gpu = await gpu_utilization(settings.prometheus_url)
     return templates.TemplateResponse(request, "partials/status.html", {"checks": checks, "gpu": gpu})
@@ -212,13 +215,22 @@ async def dashboards_page(request: Request) -> HTMLResponse:
         probe("Prometheus", settings.prometheus_url, "/-/ready"),
         scrape_status(settings.prometheus_url),
     )
+    langfuse = await langfuse_snapshot(settings)
     # `{theme}` is filled in by the page script with the current light/dark theme.
     panels = [(p, panel_url(settings.grafana_url, p, "{theme}")) for p in PANELS]
     dashboards = [(d, dashboard_url(settings.grafana_url, d.uid, "{theme}")) for d in DASHBOARDS]
     return templates.TemplateResponse(
         request,
         "dashboards.html",
-        {"page": "dashboards", "title": "Dashboards", "services": services, "panels": panels, "dashboards": dashboards},
+        {
+            "page": "dashboards",
+            "title": "Dashboards",
+            "services": services,
+            "panels": panels,
+            "dashboards": dashboards,
+            "langfuse": langfuse,
+            "langfuse_embed": f"http://127.0.0.1:{settings.langfuse_embed_port}/",
+        },
     )
 
 

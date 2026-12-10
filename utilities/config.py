@@ -70,6 +70,7 @@ class Settings(BaseModel):
     ingest_tls: bool = Field(default=True, description="HTTPS on the phone listener (phone browsers need it)")
     mlflow_embed_port: int = Field(default=18002, description="Loopback port that frames the MLflow UI")
     airflow_embed_port: int = Field(default=18003, description="Loopback port that frames the Airflow UI")
+    langfuse_embed_port: int = Field(default=18004, description="Loopback port that frames the Langfuse UI")
     view_max_fps: float = Field(default=15.0, gt=0, description="Most frames/s sent to a Live view")
     map_voxel_m: float = Field(default=0.02, gt=0, description="Live map voxel size in metres")
     map_keyframe_m: float = Field(default=0.05, ge=0, description="Move this far to fuse a new keyframe")

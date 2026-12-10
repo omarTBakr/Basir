@@ -43,11 +43,11 @@ from typing import Any, Protocol
 from basir.api.metrics import ASK_ANSWER_AUDIO, ASK_FIRST_AUDIO, ASK_FIRST_TOKEN, ASK_QUESTIONS, ASK_TOOL_CALLS
 from basir.ask.language import LANGS, pick_lang, script_lang, with_answer_line
 from basir.ask.llm import Finished, LLMClient, LLMError, TextDelta, ToolCall
-from basir.ask.prompts import system_prompt
+from basir.ask.prompts import served_prompt
 from basir.ask.sentences import SentenceBuffer
 from basir.ask.speech import SpeechUnavailable, SpokenAudio
 from basir.ask.tools import TOOLS, FindResult, Locator, Sighting, asks_location, run_tool
-from utilities.tracing import observe
+from utilities.tracing import generation, observe
 
 logger = logging.getLogger("basir.ask")
 
@@ -248,8 +248,9 @@ class AskSession:
         question = text
         if where and self.last_object:
             question = f"{text}\n{FOLLOW_UP.get(lang, FOLLOW_UP['en']).format(obj=self.last_object)}"
+        prompt = await asyncio.to_thread(served_prompt, lang)  # Langfuse's production version, or the code's
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt(lang)},
+            {"role": "system", "content": prompt.text},
             *self.history,
             {"role": "user", "content": with_answer_line(question, lang)},
         ]
@@ -265,28 +266,40 @@ class AskSession:
             self.trace(
                 "llm_request",
                 round=round_,
+                prompt=prompt.label,
                 tools=[str(t["function"]["name"]) for t in tools or []],  # type: ignore[index]
                 messages=[dict(m) for m in messages],
             )
             # A locating question (where, seen, directions, take me to) must search: Gemma otherwise
             # sometimes only says it will, or answers from the history.
             choice = "required" if round_ == 0 and tools and where else "auto"
-            async for event in self.llm.stream(messages, tools, choice):
-                if isinstance(event, TextDelta):
-                    if first_token:
-                        ASK_FIRST_TOKEN.observe(time.perf_counter() - started)
-                        self.trace("first_token")
-                        first_token = False
-                    answer += event.text
-                    self.answer_so_far = answer
-                    self.trace("delta", text=event.text)
-                    await self.send({"type": "delta", "text": event.text})
-                    for sentence in buffer.feed(event.text):
-                        sentences.put_nowait(sentence)
-                elif isinstance(event, ToolCall):
-                    calls.append(event)
-                elif isinstance(event, Finished) and event.reason == "length":
-                    logger.info("Ask answer hit the token cap")
+            said = len(answer)
+            with generation(
+                f"ask.llm.{round_}",
+                model=getattr(self.llm, "model", "llm"),
+                prompt=prompt,
+                input=[dict(m) for m in messages],
+                params={"tool_choice": choice},
+            ) as recorded:
+                async for event in self.llm.stream(messages, tools, choice):
+                    if isinstance(event, TextDelta):
+                        if first_token:
+                            ASK_FIRST_TOKEN.observe(time.perf_counter() - started)
+                            self.trace("first_token")
+                            first_token = False
+                        answer += event.text
+                        self.answer_so_far = answer
+                        self.trace("delta", text=event.text)
+                        await self.send({"type": "delta", "text": event.text})
+                        for sentence in buffer.feed(event.text):
+                            sentences.put_nowait(sentence)
+                    elif isinstance(event, ToolCall):
+                        calls.append(event)
+                    elif isinstance(event, Finished) and event.reason == "length":
+                        logger.info("Ask answer hit the token cap")
+                if recorded is not None:
+                    tool_calls = [{"name": c.name, "arguments": c.arguments} for c in calls]
+                    recorded.update(output={"text": answer[said:], "tool_calls": tool_calls})
             if not calls:
                 break
             messages.append(

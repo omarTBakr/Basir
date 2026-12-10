@@ -33,8 +33,17 @@ SERVICES = {
     "grafana",
 }
 VOICE_SERVICES = {"llm", "speech"}  # profile `voice`: scripts/stack.sh up --voice
+# profile `langfuse`: scripts/stack.sh up --langfuse (all in Docker/langfuse/compose.yml)
+LANGFUSE_SERVICES = {
+    "langfuse-db",
+    "langfuse-web",
+    "langfuse-worker",
+    "langfuse-clickhouse",
+    "langfuse-minio",
+    "langfuse-redis",
+}
 # Compose folders: the five airflow-* services share Docker/airflow/compose.yml.
-FOLDERS = SERVICES - {s for s in SERVICES if s.startswith("airflow-")} | {"airflow"} | VOICE_SERVICES
+FOLDERS = SERVICES - {s for s in SERVICES if s.startswith("airflow-")} | {"airflow", "langfuse"} | VOICE_SERVICES
 ONE_SHOT = {"airflow-init"}  # runs `airflow db migrate` and exits; the others wait for it
 DASHBOARDS = {
     "host": "basir-host",
@@ -74,6 +83,21 @@ def compose_config() -> dict[str, Any]:
 def voice_config() -> dict[str, Any]:
     """The stack as `scripts/stack.sh up --voice` starts it."""
     return _compose_config("--profile", "voice")
+
+
+def test_langfuse_profile_stays_on_loopback_and_uses_the_stack_postgres() -> None:
+    config = _compose_config("--profile", "langfuse")
+    assert set(config["services"]) == SERVICES | LANGFUSE_SERVICES
+    published = {
+        name: {(p["host_ip"], p["published"]) for p in service.get("ports", [])}
+        for name, service in config["services"].items()
+        if name in LANGFUSE_SERVICES
+    }
+    assert published["langfuse-web"] == {("127.0.0.1", "13001")}
+    assert not any(published[name] for name in LANGFUSE_SERVICES - {"langfuse-web"})  # no host ports
+    web = config["services"]["langfuse-web"]["environment"]
+    assert web["DATABASE_URL"].endswith("@postgres:5432/langfuse") and web["TELEMETRY_ENABLED"] == "false"
+    assert "--maxmemory-policy noeviction" in " ".join(config["services"]["langfuse-redis"]["command"])
 
 
 def test_compose_defines_every_service(compose_config: dict[str, Any]) -> None:
@@ -150,7 +174,7 @@ def test_airflow_runs_basir_steps_with_host_paths(compose_config: dict[str, Any]
 
 def test_postgres_creates_the_airflow_and_memory_databases() -> None:
     script = (DOCKER / "postgres" / "init-databases.sh").read_text()
-    assert "for db in mlflow airflow basir; do" in script and "temporal" not in script
+    assert "for db in mlflow airflow basir langfuse; do" in script and "temporal" not in script
 
 
 def test_postgres_stays_on_alpine_with_a_pinned_pgvector(compose_config: dict[str, Any]) -> None:

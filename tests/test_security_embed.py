@@ -146,3 +146,20 @@ def test_body_limit(proxy: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     assert proxy.post("/x", content=b"x" * 11).status_code == 413
     assert proxy.post("/x", content=iter([b"x" * 6, b"x" * 6])).status_code == 413  # chunked, no length
     assert proxy.post("/x", content=b"x" * 10).status_code == 200
+
+
+def test_a_sign_in_answer_points_back_into_the_proxy() -> None:
+    """Langfuse's NextAuth answers a sign-in with {"url": NEXTAUTH_URL}; the frame must stay on the proxy."""
+    upstream = "http://127.0.0.1:13001"
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = httpx.ByteStream(b'{"url":"http://127.0.0.1:13001/project/basir"}')
+        return httpx.Response(200, stream=body, headers={"content-type": "application/json"})
+
+    app = create_proxy_app(upstream, console_port=18000, transport=httpx.MockTransport(answer))
+    with TestClient(app, base_url="http://127.0.0.1:18004") as client:
+        signed = client.post("/api/auth/callback/credentials", data={"x": "1"})
+        assert signed.json() == {"url": "http://127.0.0.1:18004/project/basir"}
+        assert "frame-ancestors http://127.0.0.1:18000" in signed.headers["content-security-policy"]
+        other = client.get("/api/public/prompts")  # outside api/auth/: passed through untouched
+        assert other.json() == {"url": "http://127.0.0.1:13001/project/basir"}

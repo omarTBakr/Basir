@@ -35,6 +35,33 @@
 <iframe class="dashboard" id="dash-{{ d.uid }}" data-src="{{ url }}" title="{{ d.title }} dashboard" {% if not loop.first %}hidden{% endif %}></iframe>
 {% endfor %}
 
+<h2>Prompts and traces <span class="muted">Langfuse</span></h2>
+<ul class="services">
+  <li>{{ badge("up" if langfuse.up else "down", "ok" if langfuse.up else "failed") }} <strong>Langfuse</strong>
+    <span class="muted">{{ langfuse.url }} · {{ langfuse.detail }}</span>
+    {% if langfuse.up %}<a href="{{ langfuse.url }}" target="_blank" rel="noopener">Open ↗</a>{% endif %}</li>
+</ul>
+{% if langfuse.up %}
+<table class="table">
+  <thead><tr><th>Prompt</th><th>Serving</th><th>Versions</th><th>Labels</th><th>Same as the code</th><th>Updated</th></tr></thead>
+  <tbody>
+  {% for p in langfuse.prompts %}
+  <tr>
+    <td>{{ p.name }}</td>
+    <td>{% if p.serving %}v{{ p.serving }}{% else %}<span class="muted">the code (not pushed)</span>{% endif %}</td>
+    <td>{{ p.versions }}</td>
+    <td>{{ p.labels | join(", ") }}</td>
+    <td>{% if p.serving %}{{ "yes" if p.same_as_code else "no: edited in Langfuse" }}{% else %}—{% endif %}</td>
+    <td class="muted">{{ p.updated }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="muted">Push the code's prompts as new versions with <code>uv run python scripts/langfuse_prompts.py</code>.
+  A version promoted to <em>production</em> in Langfuse serves within a minute; every Ask turn's trace names the version it used.</p>
+<iframe class="langfuse" id="langfuse-ui" src="{{ langfuse_embed }}" title="Langfuse UI" loading="lazy"></iframe>
+{% endif %}
+
 <script>
   // Point every Grafana frame at the current theme; re-point on toggle.
   function themeFrames(theme) {

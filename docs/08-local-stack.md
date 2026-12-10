@@ -1,12 +1,13 @@
 # Local stack
 
-One Docker Compose project runs the services around Basir: experiment tracking (MLflow), pipeline orchestration (Apache Airflow), monitoring (Prometheus, Grafana and exporters) and, in the `voice` profile, the [Ask](24-ask-voice.md) feature's LLM and speech services. Everything binds to `127.0.0.1`, images are pinned, every long-running container has a healthcheck, and data lives in named volumes (MLflow artifacts stay on the host, in `mlartifacts/`).
+One Docker Compose project runs the services around Basir: experiment tracking (MLflow), pipeline orchestration (Apache Airflow), monitoring (Prometheus, Grafana and exporters) and, in the `voice` profile, the [Ask](24-ask-voice.md) feature's LLM and speech services, and in the `langfuse` profile, [Langfuse](06-experiment-tracking.md#self-hosted-in-the-stack) (Ask traces and versioned prompts). Everything binds to `127.0.0.1`, images are pinned, every long-running container has a healthcheck, and data lives in named volumes (MLflow artifacts stay on the host, in `mlartifacts/`).
 
 ## Commands
 
 ```bash
 scripts/stack.sh up             # build, start, wait until every container is healthy (up to 20 min), print the URLs
 scripts/stack.sh up --voice     # also llm (llama.cpp, Gemma 4) and speech (Whisper + TTS), on the GPU
+scripts/stack.sh up --langfuse  # also Langfuse (UI :13001); the flags combine
 scripts/stack.sh status         # containers, URLs and Prometheus target health
 scripts/stack.sh logs mlflow    # follow one or more services' logs (all without a name)
 scripts/stack.sh down           # stop (voice services too); volumes are kept
@@ -60,6 +61,7 @@ env/
 | postgres-exporter | `127.0.0.1:19187` | Postgres metrics |
 | statsd-exporter | `127.0.0.1:19102` | Airflow's StatsD metrics (UDP 9125 inside the network) as Prometheus metrics |
 | **llm** (`--voice`) | http://127.0.0.1:18085 | llama.cpp server (`server-cuda12-b11749`) with Gemma 4 E4B Q4_0 (`ggml-org/gemma-4-E4B-it-GGUF`), OpenAI-compatible API with tool calls; model in the `llm-models` volume (4.6 GB on first start) |
+| **langfuse-web / -worker** (`--langfuse`) | http://127.0.0.1:13001 | Langfuse 4.76 with ClickHouse (2 GB cap), Redis (noeviction) and MinIO, none on a host port; database `langfuse` in the stack's Postgres ([06](06-experiment-tracking.md#self-hosted-in-the-stack)) |
 | **speech** (`--voice`) | http://127.0.0.1:18090 | Whisper large-v3-turbo speech to text and tiny-voca / Piper text to speech, Arabic and English ([speech/](../speech/README.md)); models in the `speech-models` volume (about 2 GB) |
 
 ### Prometheus targets

@@ -34,7 +34,37 @@ def test_unreachable_services_are_shown_not_raised(client: TestClient) -> None:
     pipelines = client.get("/partials/pipelines")
     assert pipelines.status_code == 200 and "Airflow not reachable" in pipelines.text
     dashboards = client.get("/dashboards").text
-    assert "Grafana not reachable" in dashboards and dashboards.count('badge failed">down') == 3
+    assert "Grafana not reachable" in dashboards and dashboards.count('badge failed">down') == 4  # + Langfuse
+    assert "no keys in env/.env" in dashboards
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_the_langfuse_section_lists_prompt_versions(anyio_backend: str) -> None:
+    import httpx
+
+    from basir.api.langfuse_view import snapshot
+    from basir.ask.prompts import SYSTEM
+    from utilities.config import Settings
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/health"):
+            return httpx.Response(200, json={"status": "OK"})
+        if path == "/api/public/v2/prompts":
+            name = request.url.params["name"]
+            if name == "ask-system-ar":
+                return httpx.Response(200, json={"data": []})
+            return httpx.Response(200, json={"data": [{"name": name, "versions": [1, 2], "labels": ["production"]}]})
+        assert request.url.params["label"] == "production"
+        return httpx.Response(200, json={"version": 2, "prompt": SYSTEM["en"]})
+
+    settings = Settings(langfuse_public_key="pk", langfuse_secret_key="sk", langfuse_base_url="http://lf")
+    view = await snapshot(settings, httpx.MockTransport(answer))
+    assert view.up and [p.name for p in view.prompts] == ["ask-system-en", "ask-system-ar"]
+    en, ar = view.prompts
+    assert (en.serving, en.versions, en.same_as_code) == (2, 2, True)
+    assert ar.serving is None  # not pushed yet: the code's text serves
 
 
 def test_experiments_partial_summarises_the_store(client: TestClient, tmp_path: Path) -> None:

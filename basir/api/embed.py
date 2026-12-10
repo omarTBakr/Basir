@@ -18,6 +18,9 @@ Security:
 - Redirects: `Location` is rewritten to a path on the proxy itself; a redirect to any other
   origin becomes `/`.
 - Request bodies over MAX_BODY_BYTES are refused (413).
+- Sign-in answers (`api/auth/*` JSON, Langfuse's NextAuth): the upstream's own origin in the body becomes
+  the proxy's, because NextAuth answers a sign-in with `{"url": "<NEXTAUTH_URL>"}` and the page then
+  navigates there, which would leave the frame for a page that refuses to be framed.
 """
 
 from __future__ import annotations
@@ -63,6 +66,8 @@ DROPPED_REQUEST = HOP_BY_HOP | {
     "content-length",
 }
 DROPPED_RESPONSE = HOP_BY_HOP | {"x-frame-options", "content-length"}
+AUTH_PREFIX = "api/auth/"  # NextAuth (Langfuse): JSON answers name NEXTAUTH_URL, rewritten to the proxy
+MAX_REWRITE_BYTES = 64 * 2**10
 
 
 def frame_ancestors(console_port: int) -> str:
@@ -159,6 +164,8 @@ def create_proxy_app(
             answer = await client.send(outgoing, stream=True)
         except (httpx.HTTPError, httpx.InvalidURL) as e:  # InvalidURL: an unparsable upstream Location
             return Response(f"{upstream} is not reachable ({type(e).__name__})", status_code=502)
+        if path.lstrip("/").startswith(AUTH_PREFIX) and "json" in answer.headers.get("content-type", ""):
+            return await _rewritten_auth(answer, upstream, str(request.base_url).rstrip("/"), ancestors)
         response = StreamingResponse(
             answer.aiter_raw(), status_code=answer.status_code, background=BackgroundTask(answer.aclose)
         )
@@ -169,3 +176,20 @@ def create_proxy_app(
         return response
 
     return app
+
+
+async def _rewritten_auth(answer: httpx.Response, upstream: str, proxy: str, ancestors: str) -> Response:
+    """A small NextAuth JSON answer with the upstream's origin replaced by the proxy's (see the module doc)."""
+    try:
+        body = await answer.aread()  # decoded: Content-Encoding is dropped below
+    finally:
+        await answer.aclose()
+    if len(body) <= MAX_REWRITE_BYTES:
+        body = body.replace(upstream.encode(), proxy.encode())
+    response = Response(body, status_code=answer.status_code)
+    response.raw_headers = [
+        (k.lower().encode("latin-1"), v.encode("latin-1"))
+        for k, v in _response_headers(answer.headers, upstream, ancestors)
+        if k.lower() != "content-encoding"
+    ] + [(b"content-length", str(len(body)).encode())]
+    return response

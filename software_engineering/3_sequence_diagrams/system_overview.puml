@@ -1,66 +1,61 @@
 @startuml
 !include ../_style.iuml
-title Whole system — remember, ask, get directions, find it
+title Whole system (as built, 2026-12-10) — remember, ask, get directions, be guided
 autonumber "<b>0"
 
 actor User as user
-participant "Phone app\n(realme + ARCore)" as phone
-participant "FastAPI server\n(WebSocket)" as api
-queue "Keyframe queue" as kq
-participant "Perception worker" as perc
-database "Keyframe memory\n(Postgres + pgvector,\nJPEG + depth on disk)" as mem
-participant "Query engine" as query
-participant "LLM / VLM\n(Claude API or local)" as llm
-participant "Guidance loop" as guide
+participant "Phone page\n(ARCore, or colour-only\n+ gyro + gravity)" as phone
+participant "Console + phone listener\n(IngestState, FastAPI WS)" as api
+participant "ColourOnlyEstimator\n(FeatureTracker, chained\nsegments, imu anchors)" as est
+participant "GPU worker\n(priority: question > guidance\n> estimate > live > keyframe)" as gpu
+database "Memory\n(Postgres + pgvector:\nkeyframes, sightings, objects)" as mem
+participant "MapManager\n(per-segment VoxelMaps)" as map
+participant "AskSession\n(Gemma 4 via llama.cpp)" as ask
+participant "MemoryLocator" as loc
+participant "Langfuse\n(prompts + traces)" as lf
+participant "GuidanceManager" as guide
 
 == Remember (always running) ==
 user -> phone : walks around
-loop every camera frame
-  phone -> api : JPEG + pose + depth + K
+loop every frame (≥ 5 fps in camera mode)
+  phone -> api : JPEG + header (pose + depth, or gravity + rotation)
   opt colour-only phone (docs/32)
-    api -> perc : estimate_depth (Depth Anything V2 Base)
-    api -> api : ORB/PnP tracker → pose; relocalise into the home world
+    api -> gpu : ESTIMATE: Depth Anything V2 Base
+    api -> est : track: ORB/PnP pose; on a drop, new segment\nanchored by the gyroscope turn (gravity-levelled without one)
+    est --> api : pose, or lost (current pose expires after 1.5 s)
+    est -> mem : merge a segment → join_world correction
   end
-  api -> api : KeyframeSelector (time / motion / view change)
-  opt keyframe
-    api -> kq : enqueue (drop oldest if full)
-  end
+  api -> map : fuse depth into the segment's voxels; camera + tracking messages
+  api -> gpu : KEYFRAME (time / motion / view gate)
+  gpu -> mem : SigLIP 2 embedding + JPEG + depth + pose
 end
-kq -> perc : keyframe
-perc -> perc : SigLIP 2 embedding of the whole keyframe
-perc -> mem : store row (embedding, time, pose) + JPEG + depth\n(near-duplicates skipped)
 opt GPU idle (docs/33)
-  perc -> mem : catalogue: detect 80 household nouns, merge by label + 3D place → objects (Objects tab)
+  gpu -> mem : catalogue scan (OWLv2): label + 3D position → sightings, objects
 end
 
-== Ask ==
-user -> phone : "Where is my water bottle?"
-phone -> api : query
-api -> query : ask(text, current pose)
-query -> mem : top-20 keyframes by text embedding
-query -> query : detect "water bottle" on those frames (Grounding DINO)\nrank; SAM 2 mask on the winner
-query -> query : (Phase 3) mask + depth + pose → 3D;\nbearing + distance from current pose
-opt Phase 5
-  query -> llm : parse attributes / time / place; verify the crop
-end
-query --> api : QueryResult
-api --> phone : keyframe with box + mask, "seen 45 s ago"\n(+ "turn right ~120°, ~2.3 m" from Phase 3)
-note over phone, api
-  A single phone WebSocket carries frames up and answers down.
-  Frames keep streaming during the query, so memory keeps updating.
-end note
+== Ask (voice or typed) ==
+user -> phone : "Can you give me directions for my lamp?"
+phone -> ask : /ws/ask/{device}: audio → Whisper → text
+ask -> ask : asks_location → tool_choice required;\nFOLLOW_UP hint when it names no object
+ask -> lf : served_prompt (production version, else the code's)
+ask -> ask : Gemma round 0 → find_object(phrase, phrase_en)
+ask -> lf : generation linked to the prompt version
+ask -> loc : find(phrase, from_device)
+loc -> mem : remembered sightings in this world; else top keyframes
+loc -> gpu : QUESTION: Grounding DINO + SAM 2 (+ picture check)
+loc --> ask : FindResult: directions from the current pose\n(exact, rough after a guessed anchor, lost, or earlier session)
+ask --> phone : spoken answer + picture with the mask
 
 == Guide until found ==
-api -> guide : start(sighting)
+ask -> guide : found(result) → start on the asking phone
 loop every pose update
-  guide -> guide : recompute directions; floor path (A* on the live map, ≤ every 2 s)
-  guide --> phone : directions / "go forward 2 m, then turn left" + mini-map
+  guide -> guide : bearing + distance; floor A* on the live map (≤ every 2 s)
+  guide --> phone : four arrows + words
   opt object projects inside the image
-    guide -> guide : detect in region → SAM mask → embedding check
+    guide -> gpu : GUIDANCE: detect + SAM in the region
     alt confirmed
-      guide --> phone : "Found it!" + mask (then SAM video tracking)
+      guide --> phone : "Found it!" + mask
     else not there
-      guide -> query : drop this sighting
       guide --> phone : "It may have moved" + next candidate
     end
   end

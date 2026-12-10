@@ -1,5 +1,5 @@
 # Basir local stack: experiment tracking, pipeline orchestration (Airflow) and monitoring, and
-# (profile `voice`) the Ask feature's LLM and speech services.
+# (profile `voice`) the Ask feature's LLM and speech services, (profile `langfuse`) Langfuse.
 #
 #   scripts/stack.sh up       # start (creates env/stack.env on first run)
 #   scripts/stack.sh up --voice   # also llm (llama.cpp, Gemma 4) and speech (Whisper, TTS)
@@ -27,3 +27,4 @@ include:
   - grafana/compose.yml
   - llm/compose.yml
   - speech/compose.yml
+  - langfuse/compose.yml

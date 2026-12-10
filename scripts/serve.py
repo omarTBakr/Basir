@@ -23,6 +23,7 @@ from contextlib import suppress
 import logging
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -33,6 +34,7 @@ from basir.api.app import create_app
 from basir.api.embed import create_proxy_app
 from basir.api.ingest import create_ingest_app
 from basir.api.lan import lan_addresses
+from basir.api.langfuse_view import langfuse_url
 from basir.api.middleware import redact_uvicorn_logs
 from basir.api.tls import ensure_certificate
 from utilities.config import get_settings
@@ -104,6 +106,15 @@ def main(argv: list[str] | None = None) -> int:
             "Airflow UI",
         )
     )
+    if settings.langfuse_enabled and urlsplit(langfuse_url(settings)).hostname in ("127.0.0.1", "localhost"):
+        servers.append(
+            server(
+                create_proxy_app(langfuse_url(settings), console_port=args.port),
+                "127.0.0.1",
+                settings.langfuse_embed_port,
+                "Langfuse UI",
+            )
+        )
     # Ctrl+C reaches one server's signal handler; `serve` then stops the others.
     with suppress(KeyboardInterrupt):
         asyncio.run(serve(servers))

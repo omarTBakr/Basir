@@ -33,6 +33,7 @@ package "basir.ask" {
     lang: str | None
     muted: bool
     history: list
+    last_object: str  (FOLLOW_UP hint)
     +configure(message)
     +busy: bool
     +ask(text, lang_hint, started)
@@ -126,7 +127,9 @@ package "basir.ask" {
   class "language / prompts / tools" as fns <<module>> {
     answer_language(), script_lang(), pick_lang()
     with_answer_line(), system_prompt(lang)
-    FIND_OBJECT, run_tool()
+    served_prompt(lang) → Prompt  (Langfuse production, else code)
+    PROMPT_NAMES ask-system-en / ask-system-ar
+    FIND_OBJECT, run_tool(), asks_location(), names_no_object()
   }
 }
 
@@ -157,10 +160,20 @@ AskMonitor *-- Conversation
 Conversation *-- Turn
 Turn *-- Spoken
 AskSession ..> Conversation : trace = record
+package "utilities.tracing" {
+  class Prompt <<dataclass>> {
+    name, text, source: langfuse|code, version
+    +label
+  }
+  class "get_prompt() / generation() / observe()" as tracing <<module>>
+}
+fns ..> tracing : served_prompt
+AskSession ..> tracing : generation per LLM round
+tracing ..> Prompt
 
 note bottom of NoMemoryYet
-  Phase 1 swaps in the pgvector locator
-  (top-20 keyframes → Grounding DINO → SAM 2)
-  without touching AskSession.
+  The Console uses basir.memory.MemoryLocator
+  (remembered sightings, then keyframes → detector → SAM 2);
+  NoMemoryYet stays for tests and a Console without memory.
 end note
 @enduml

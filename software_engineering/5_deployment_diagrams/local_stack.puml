@@ -10,7 +10,7 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
   frame "scripts/serve.py (uv, Python 3.12)" as serve {
     component "Console\n127.0.0.1:18000" as console
     component "Phone listener\n0.0.0.0:18001 (TLS, self-signed)" as listener
-    component "Embed proxies\n127.0.0.1:18002 MLflow\n127.0.0.1:18003 Airflow" as proxies
+    component "Embed proxies\n127.0.0.1:18002 MLflow\n127.0.0.1:18003 Airflow\n127.0.0.1:18004 Langfuse" as proxies
     component "GPU worker\n(spawned process, torch)" as worker
     console -- listener : one process,\nshared state
     console --> worker : batches over a pipe
@@ -18,7 +18,7 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
   }
 
   frame "Docker Compose project `basir` (Docker/<service>/compose.yml)" as stack {
-    database "Postgres 17 + pgvector 0.8.7\n127.0.0.1:15433\ndbs mlflow, airflow, basir" as pg
+    database "Postgres 17 + pgvector 0.8.7\n127.0.0.1:15433\ndbs mlflow, airflow, basir, langfuse" as pg
     component "MLflow 3.18\n127.0.0.1:15000" as mlflow
     component "Airflow 3.3.2 api-server\n127.0.0.1:18080" as apiserver
     component "Airflow scheduler\n(LocalExecutor, 4 slots)" as scheduler
@@ -31,6 +31,8 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
     component "llm (profile voice)\nllama.cpp server-cuda12-b11749\nGemma 4 E4B Q4_0, 127.0.0.1:18085, GPU" as llm
     component "speech (profile voice)\nWhisper large-v3-turbo + tiny-voca / Piper\n127.0.0.1:18090, GPU" as speech
     prom --> llm : /metrics
+    component "Langfuse 4.76 web + worker (profile langfuse)\n127.0.0.1:13001\nClickHouse · Redis · MinIO (no host ports)" as langfuse
+    langfuse --> pg : db langfuse
 
     mlflow --> pg
     apiserver --> pg
@@ -52,7 +54,7 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
     artifact "mlartifacts/" as mlart
     artifact "env/.env, env/stack.env\ndevices.json, certs/ (git-ignored)" as secrets
   }
-  storage "Named volumes\npostgres-data, prometheus-data,\ngrafana-data, airflow-logs,\nllm-models, speech-models" as volumes
+  storage "Named volumes\npostgres-data, prometheus-data,\ngrafana-data, airflow-logs,\nllm-models, speech-models,\nlangfuse-clickhouse/-minio/-redis" as volumes
 
   scheduler ..> code : mounts
   scheduler ..> data : mounts
@@ -67,6 +69,8 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
   console --> grafana : embedded panels
   console --> llm : Ask: chat completions + find_object
   console --> speech : Ask: /stt WebSocket, /tts
+  console --> langfuse : Ask traces + prompt ask-system-{en,ar}\n(label production, file fallback)
+  proxies --> langfuse
 }
 
 node "Developer's browser" as browser
@@ -78,9 +82,9 @@ dev --> browser
 dev ..> scheduler : scripts/run_pipeline.py phase0\n(REST /api/v2 through the api-server)
 
 note bottom of stack
-  scripts/stack.sh up | down | status | logs. Every port binds to 127.0.0.1.
-  Secrets (Postgres, Grafana, Airflow admin / Fernet / JWT / API) are generated
-  once into env/stack.env. Prometheus, Grafana and node-exporter use the host
+  scripts/stack.sh up [--voice] [--langfuse] | down | status | logs. Every port binds to 127.0.0.1.
+  Secrets (Postgres, Grafana, Airflow, Langfuse and its project keys) are generated
+  once into env/stack.env; --langfuse copies the keys into env/.env. Prometheus, Grafana and node-exporter use the host
   network so they can reach loopback-only targets and see the real interfaces.
   GPU work stays on the laptop's Python process; Airflow tasks run on CPU.
 end note

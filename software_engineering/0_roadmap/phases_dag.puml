@@ -1,0 +1,70 @@
+@startuml
+!include ../_style.iuml
+title Roadmap DAG — Basir phases and side tracks (PLAN.md §0 and §8, 2026-12-10)
+left to right direction
+skinparam rectangle {
+  RoundCorner 10
+  FontSize 12
+}
+skinparam rectangle<<done>> {
+  BackgroundColor #DFF0D8
+  BorderColor #3C763D
+}
+skinparam rectangle<<doing>> {
+  BackgroundColor #FCF3CF
+  BorderColor #B7950B
+}
+skinparam rectangle<<todo>> {
+  BackgroundColor #EEEEEE
+  BorderColor #888888
+}
+
+rectangle "**Phase 0 Setup**\nrepo, TUM + DVC, replay, geometry,\nAirflow, MLflow, Docker, Console" as P0 <<done>>
+rectangle "**Phase 0b Real-phone data**\nRecord button built;\n3 realme sessions + gate to do" as P0b <<todo>>
+rectangle "**Phase 1 L1 memory**\nkeyframes, SigLIP 2, pgvector,\nGrounding DINO + SAM 2;\n30-query eval to do" as P1 <<doing>>
+rectangle "**Phase 2 Small objects**\nhigher k, tiled embeddings,\noptional ingest detection" as P2 <<todo>>
+rectangle "**Phase 3 L2 spatial memory**\nback-projection, grouping, directions;\nAprilTag home + persistence to do" as P3 <<doing>>
+rectangle "**Latency pass**\nwarm models,\ntwo-stage detection" as LAT <<done>>
+rectangle "**Phase 4 Guidance**\nfour arrows, re-acquire, tracking,\n«may have moved»" as P4 <<doing>>
+rectangle "**Phase 5 Smart querying**\nLLM parser, hybrid retrieval,\nlocal picture check; realme gate" as P5 <<doing>>
+rectangle "**Phase 6 Live pipeline**\nload test, priority lock, profiling;\nlive realme demo" as P6 <<doing>>
+rectangle "**Phase 7 Robot (stretch)**\nROS 2, FindObject action, Nav2" as P7 <<todo>>
+rectangle "**Phase 8 Evaluation**\nmetrics table, grows each phase\n(ongoing)" as P8 <<doing>>
+
+rectangle "**Ask voice**\nWhisper, Gemma 4, TTS,\nlocating trigger (2026-12-10)" as ASK <<doing>>
+rectangle "**Colour-only phones**\nDAv2 + ORB/PnP, chained segments,\ngyro anchors; new gyro walk to do" as CO <<doing>>
+rectangle "**Objects + Guide me**\ncatalogue scan, floor A*" as OBJ <<doing>>
+rectangle "**Detector benchmark**\nOWLv2 scan, Grounding DINO\nfor questions" as DET <<done>>
+rectangle "**Langfuse**\nAsk traces, versioned prompts\n(2026-12-10)" as LF <<done>>
+
+P0 --> P0b
+P0 --> P1
+P0b --> P1 : eval data
+P1 --> P2 : only what the\nPhase 1 eval asks for
+P1 --> P3 : pose + depth\nper keyframe
+P0b --> P3 : gate on a\nrealme session
+P3 --> LAT
+LAT --> P4 : live-frame budget
+P3 --> P4 : placement
+P1 --> P5 : parsing waits
+P4 --> P6
+P5 --> P6
+P6 --> P7 : when a robot exists
+P0b --> P8
+P3 --> P8
+P1 --> ASK : locator
+ASK --> P5
+ASK --> LF : prompts + traces
+P3 --> CO
+CO --> P4 : phones without depth
+DET --> OBJ
+CO --> OBJ
+OBJ --> P4 : Guide me
+
+legend right
+  |<back:#DFF0D8>      </back>| done |
+  |<back:#FCF3CF>      </back>| in progress |
+  |<back:#EEEEEE>      </back>| to do |
+  Arrows: "needs" (from PLAN.md's stated dependencies).
+endlegend
+@enduml

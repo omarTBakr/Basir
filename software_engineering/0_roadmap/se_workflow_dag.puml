@@ -1,0 +1,52 @@
+@startuml
+!include ../_style.iuml
+title Software-engineering DAG — how one change lands (every feature)
+
+start
+:Need: a user story (1_user_stories), a recorded walk,
+a Console conversation or a failing number;
+:Explore the code and the data (read-only);
+:Plan (plan mode; questions to the user; the user approves);
+:Code + tests
+(basir/, utilities/, scripts/, Docker/, tests/);
+fork
+  :uv run pytest -q;
+fork again
+  :ruff check + ruff format;
+fork again
+  :mypy basir utilities scripts;
+fork again
+  :Measure: eval script, live check,
+  MLflow run or Langfuse trace;
+end fork
+if (green, and the number holds or improves?) then (yes)
+else (no)
+  :Fix, or report the result as it is;
+  stop
+endif
+fork
+  :Use cases (2_use_case_diagrams);
+fork again
+  :Sequence of the flow (3_sequence_diagrams);
+fork again
+  :Classes of the package (4_class_diagrams);
+fork again
+  :Deployment, if a service changed
+  (5_deployment_diagrams);
+fork again
+  :Whole-system diagram of each folder
+  + roadmap DAG (0_roadmap);
+end fork
+:render.sh → PNG next to each .puml;
+fork
+  :software_engineering/README.md
+  status table + index;
+fork again
+  :docs/NN (what it does, numbers);
+fork again
+  :PLAN.md §0 (local) + memory note;
+end fork
+:git commit (trailer) → push origin colour_only;
+:Console restarted and left running;
+stop
+@enduml

@@ -51,6 +51,44 @@ Console Ask tab (mic, text) ── WS /ws/ask, POST /api/ask (:18000) ───�
 
    Either way the browser drops the audio it holds, and an interrupted answer is not remembered.
 
+### Questions that must search: the locating trigger
+
+`asks_location` (`basir/ask/tools.py`) decides, before the LLM runs, whether a question asks to locate
+something or to be led to it. For those the first round sends `tool_choice: "required"`, so Gemma must
+call `find_object`, and the phone says "Let me look." at once. Gemma 4 E4B otherwise often answers
+without searching: in 2026-12-07 it said "I'll look for the chair now" to half of the Arabic where-questions,
+and on the 2026-12-10 walk "Can you give me directions for my lamp?" got "I do not have directions for the
+lamp. I only know when it was last seen", taken from the history without a search.
+
+What it matches:
+
+| | English | Arabic (MSA, Egyptian, Levantine, Gulf) |
+| --- | --- | --- |
+| Where / seen | where (is, are, was…), have you seen, did you see, find my, look for, locate | وين، فين، أين، شفت، رأيت، لقيت، دوّر، ابحث |
+| The way | directions, which way, the way to, path / route to, how do I get / go / reach, navigate | كيف / ازاي أروح، أوصل، منين، الطريق، الاتجاه، لفين |
+| Lead me | take / lead / guide / bring / walk / show / point me (to) | ودّيني، خدني، خذني، دلّني، وصّلني، وجّهني |
+| Find it for me | can / could you find, help me find, is there a … around here | تلاقي، لاقيلي |
+
+Small talk ("how are you", "Can you hear me?", "is there anything else", «كيف حالك») does not match.
+
+**Follow-ups.** The session remembers the last object it searched for. A locating question then gets one
+extra line, "(If this question names no object, it means the lamp from before.)", so "how do I get there?"
+or «ودّيني هناك» searches for the lamp, not for "get-to". The line is not kept in the history.
+
+**The prompt** also says to search every time someone asks how to get to something or to be taken there,
+even after an earlier search (the user may have moved), and never to say there are no directions without
+calling the tool.
+
+Measured with the live Gemma on 6 direction questions (3 English, 3 Arabic, `tests/test_ask_live.py`):
+
+| Setup | Searched |
+| --- | --- |
+| Old prompt, tool call optional (before 2026-12-10) | 0 / 6 |
+| New prompt, tool call optional | 3 / 6 |
+| New prompt + trigger (now) | **6 / 6** |
+
+A mis-heard question still fails: Whisper heard "Where's my lamp" as "Waste my love" once, which nothing matches.
+
 ### The language line
 
 The prompt ends the question with "Answer in English." or "أجب باللغة العربية.". notebookllm-minus
@@ -177,8 +215,11 @@ The Prometheus metrics:
 - `basir_ask_first_token_seconds` and `basir_ask_first_audio_seconds`, timed from the end of
   the question
 
-Prometheus also scrapes llama.cpp's own `/metrics` (job `llm`). Each turn is a Langfuse span
-(`ask.turn`) when Langfuse is configured.
+Prometheus also scrapes llama.cpp's own `/metrics` (job `llm`). With Langfuse configured
+([06](06-experiment-tracking.md#langfuse-tracing-and-prompt-versions)), each turn is a trace (`ask.turn`) and each LLM
+round inside it a generation (`ask.llm.0`, `ask.llm.1`, …) with the exact messages, the tool calls and the
+`tool_choice`, linked to the version of the system prompt that answered. The Conversations tab names that
+version too (`prompt` on each LLM request: `ask-system-en v3`, or `(code)` when Langfuse is off).
 
 ## What came from notebookllm-minus
 

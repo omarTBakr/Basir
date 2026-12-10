@@ -8,7 +8,8 @@ participant "basir/api/ask.py\n/ws/ask/{device} · /ws/ask" as route
 participant "AskSession\n(basir/ask/session.py)" as session
 participant "speech service :18090\n(Whisper, VAD, TTS)" as speech
 participant "llm :18085\n(llama.cpp, Gemma 4 E4B)" as llm
-participant "Locator\n(NoMemoryYet until Phase 1)" as locator
+participant "Locator\n(MemoryLocator)" as locator
+participant "Langfuse :13001\n(prompts + traces)" as langfuse
 participant "AskMonitor\n(Conversation.record)" as monitor
 actor "Developer\n(Console: Conversations tab)" as dev
 
@@ -36,10 +37,17 @@ speech --> session : final {text, lang}
 session --> page : user {text, lang}
 session -> monitor : turn_start (+ question audio, speech-to-text time)
 
-session -> llm : POST /v1/chat/completions (stream, tools, thinking off)\nsystem prompt + question + answer-language line
-llm --> session : tool_call find_object {phrase}
-session -> locator : find(phrase, since_minutes)
-locator --> session : FindResult (status no_memory)
+session -> session : asks_location(text): where / seen / directions / the way /\ntake me to / can you find (EN + AR) → tool_choice required
+opt locating question after an earlier search
+  session -> session : add FOLLOW_UP hint "(…it means the lamp from before)"
+end
+session -> langfuse : served_prompt(lang): ask-system-{lang}, label production\n(cached 60 s; down or missing → the code's text)
+session -> llm : POST /v1/chat/completions (stream, tools, thinking off)\nsystem prompt + history + question + answer-language line
+session -> langfuse : generation ask.llm.N linked to the prompt version (input, output, tool_choice)
+llm --> session : tool_call find_object {phrase, phrase_en}
+session -> locator : find(phrase, since_minutes, from_device)
+locator --> session : FindResult (found + directions, rough, lost, or earlier session)
+session -> session : last_object = phrase_en
 session --> page : tool {name, phrase, status}
 note over session, monitor : every step is also traced to the monitor: llm_request (exact messages),\ntool (arguments + result), first_token, delta, sentence + audio_out, turn_end / turn_error
 session -> llm : again, with the tool result
