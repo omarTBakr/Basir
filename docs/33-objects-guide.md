@@ -57,6 +57,10 @@ that place with where they stand.
   so a sighting from before a drop is pointed to after it. A sighting in a world the phone is not in (chaining off,
   or a relocalised session) is told in words like an earlier session's ("…in this session, but the phone lost track
   of its position since then…"), and a keyframe-search hit that cannot be pointed to says why in its message.
+- **Rough and lost** (2026-12-10). A direction that crosses a tracking drop not yet merged back is given with
+  "rough: … this may be off" (`Sighting.rough`). A phone whose tracking is lost gets no direction at all, and hears
+  that it should move the phone slowly first. A `find_object` call that names no object ("get-to", which Gemma once
+  sent for "how do I get to it?") is refused before any search ([32](32-colour-only.md)).
 - **Guidance corrects it.**
   - "Found it" (camera-confirmed) adds a sighting with `source = guidance`.
   - "It may have moved" marks the sightings within 0.75 m of the empty spot `stale`, so the next question searches

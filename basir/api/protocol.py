@@ -16,6 +16,10 @@ Phone -> server, one binary WebSocket message per frame:
         "up": [x, y, z] | null,          # the pose's world up axis (optional; absent = [0, 1, 0], WebXR)
         "gravity": [x, y, z] | null,     # up in this frame's camera axes (x right, y down, z forward) from the
                                          # phone's accelerometer (optional; colour-only phones send it, docs/32)
+        "rotation": [x, y, z, w] | null, # the phone's orientation from its gyroscope, a unit quaternion of
+                                         # device (screen) axes (x right, y up, z out of the screen) in a reference
+                                         # frame of the phone's choosing (optional; only differences between two
+                                         # frames are used: how far it turned while tracking was lost, docs/32)
         "world": "tum-freiburg1" | null, # name of the pose's world frame, when several sessions share one
                                          # (optional; absent = this connection's own world, as in WebXR)
         "intrinsics": {"fx", "fy", "cx", "cy", "width", "height"} | null,  # of the colour image (optional)
@@ -75,6 +79,7 @@ class FrameHeader:
     up: list[float] | None = None
     world: str | None = None
     gravity: list[float] | None = None  # up in the camera frame, from the phone's accelerometer
+    rotation: list[float] | None = None  # unit quaternion [x, y, z, w], device (screen) axes in the phone's reference
     estimated: bool = False  # set by the server (never read from a phone): depth and pose come from basir.estimate
 
 
@@ -212,7 +217,21 @@ def _validate(raw: Any, max_side: int = MAX_IMAGE_SIDE) -> FrameHeader:
         up=up,
         world=world,
         gravity=gravity,
+        rotation=_quaternion(raw.get("rotation")),
     )
+
+
+def _quaternion(value: Any) -> list[float] | None:
+    """An optional rotation as 4 numbers, normalised; a near-zero one is refused."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) != 4:
+        raise ProtocolError("'rotation' must be 4 numbers (a quaternion x, y, z, w)")
+    q = [_number(v, "rotation") for v in value]
+    n = math.sqrt(sum(v * v for v in q))
+    if n < 1e-3:
+        raise ProtocolError("'rotation' must not be the zero quaternion")
+    return [v / n for v in q]
 
 
 def _direction(value: Any, name: str) -> list[float] | None:

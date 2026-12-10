@@ -21,15 +21,20 @@ loop at most ESTIMATE_HZ
   gpu --> est : uint16 depth + header depth dict
   est -> est : _scaled: depth × this phone's scale (depth_scales.json)\nwhile calibrating: collect the centre median first
   est -> trk : track(rgb, depth, timestamp)  (intrinsics: phone's, or 65° across the long side)
-  trk -> trk : match the keyframe, the previous frame and the 2 keyframes\nnearest the predicted pose; best PnP (5 px)\nno pose for 3 s → new segment (a new number)
+  trk -> trk : match the keyframe, the previous frame and the 2 keyframes\nnearest the predicted pose; best PnP (5 px)\nrefused: > 4 m from its keyframe, a re-join > 1.5 m away,\na jump > 0.5 m / 45° per step (gap allowance ≤ 4 steps)\nno pose for 3 s → new segment (a new number)
   trk --> est : Track(pose | None, segment, lost, merged)
   alt chained segments (ESTIMATE_CHAIN_SEGMENTS, default)
     opt first frame of a new segment
-      est -> est : anchor[new] = anchor[before] · last pose there · pose⁻¹\n(a guess: the phone is assumed not to have moved while lost)
+      est -> est : now = anchor[before] · last pose there, turned by\ncamera_turn(rotation then, rotation now) (gyroscope),\nelse level(now, gravity, up); anchor[new] = now · pose⁻¹\n(the position is still a guess: the phone may have walked)
     end
     opt merged = (newer segment, T_into_newer)
-      est -> est : anchor[newer] = anchor[into] · T (measured)
-      est ->> db : join_world(<newer segment>, world = <session>, exact · guess⁻¹)\nits stored keyframes and sightings are corrected
+      est -> est : anchor[newer] = anchor[into] · T (measured);\nthe two segments join one group (anchored → plain directions)
+      alt correction moves it ≤ 5 m
+        est ->> db : join_world(<newer segment>, world = <session>, exact · guess⁻¹)\nits stored keyframes and sightings are corrected
+        est -> maps : correct(device, <newer segment>, correction)\nits own voxels move, the map is rebuilt (reset + snapshot)
+      else
+        est -> est : a false match: warn, keep what it stored
+      end
     end
   else chaining off
     opt merged = (old segment, T)
@@ -39,7 +44,8 @@ loop at most ESTIMATE_HZ
   end
   est -> est : GravityUp[session when chained, else segment].add(pose, gravity)\nup = mean of R_world_cam·gravity, frozen when the 20-reading mean\nholds within 4° (or after 60 readings)
   alt pose is None (lost)
-    est -> est : count lost; hold the frame back
+    est -> est : count lost; hold the frame back; lost_since = now\n(lost ≥ 1.5 s: current_pose() is None, no stale directions)
+    est -> maps : tracking(device, {lost, segment, segments, merges}) on a change
   else segment joined home
     est -> fan : header(pose = T_home_session @ pose, world = home, estimated)\nmemory session = <segment>.h
   else chained (not joined)

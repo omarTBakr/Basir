@@ -15,6 +15,7 @@ loop each frame with pose and depth
   ingest -> manager : submit(QueuedFrame)
   manager -> manager : session(device) — create if missing,\nevict the idlest map if at the limit
   manager -> session : latest frame (older one replaced)
+  manager -> viewer : {"type": "camera"} every 0.5 s, keyframe or not\n(the marker follows the phone)
   session -> session : keyframe gate: moved ≥ 5 cm or turned ≥ 5°\nsince the last fused pose?
   alt new keyframe
     session -> voxels : frame_points(frame) → integrate(xyz, rgb)\n(≈ 160 depth columns per keyframe, run in a thread)
@@ -38,6 +39,15 @@ ingest -> manager : merge(device, s2 → s1, T)  (the tracker joined the segment
 manager -> voxels : s1.absorb(s2, T): voxels move with their counts
 voxels --> manager : the voxels that just became shown
 manager -> viewer : appended points (no reset)
+
+== Colour-only phone: chained segments (default, 2026-12-10) ==
+ingest -> manager : submit(frame, world = <session>, part = <segment>)
+manager -> voxels : fuse into the shown map and into the segment's own map\n(estimated depth: a voxel shows at its first hit)
+ingest -> manager : tracking(device, lost / segment / merges)
+manager -> viewer : {"type": "tracking"}: "tracking lost: move slowly", segment count
+ingest -> manager : correct(device, <segment>, correction)  (a merge measured its anchor)
+manager -> voxels : move that segment's voxels; rebuild the shown map from all segments
+manager -> viewer : reset + meta + the corrected map
 
 == A browser watches ==
 viewer -> manager : WebSocket /ws/map/{device_id} (valid_device_id, same origin)

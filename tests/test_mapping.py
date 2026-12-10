@@ -440,3 +440,49 @@ def test_a_slow_viewer_loses_text_before_points() -> None:
         session.broadcast(b"P")
     session.broadcast(b"P")  # full of points: only now a resync
     assert _drain_all(queue) == ['{"type": "resync"}']
+
+
+def test_a_merge_correction_moves_a_chained_segment_s_points_and_the_camera_goes_out_every_frame(
+    tmp_path: Path, toy_frames: list[RecordedFrame]
+) -> None:
+    """Colour-only chained segments share the session's world; a merge that measures one segment's anchor moves the
+    points it fused (they were placed by a guess), instead of leaving them doubled (2026-12-10 walk)."""
+    from dataclasses import replace
+
+    async def scenario() -> None:
+        maps = manager(tmp_path, map_keyframe_m=0.0, map_keyframe_deg=0.0)
+
+        async def settle() -> None:
+            for _ in range(200):
+                session = maps.sessions["phone"]
+                if session.pending is None and not session.corrections:
+                    await asyncio.sleep(0.05)
+                    return
+                await asyncio.sleep(0.01)
+
+        frames = [replace(queued(f, "phone"), header=replace(f.header, estimated=True)) for f in toy_frames]
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        maps.submit(frames[0], "s", "s")
+        await settle()
+        session = maps.sessions["phone"]
+        assert session.vmap.min_obs == 1  # estimated depth: shown at the first hit
+        session.subscribers.add(watcher)
+        session.camera_sent = 0.0
+        maps.submit(frames[1], "s", "s.s1")
+        await settle()
+        assert set(session.parts) == {"s", "s.s1"}
+        messages = [json.loads(m) for m in _drain_all(watcher) if isinstance(m, str)]
+        assert any(m["type"] == "camera" for m in messages)
+        shift = np.eye(4)
+        shift[0, 3] = 5.0
+        maps.correct("phone", "s.s1", shift)
+        await settle()
+        messages = _drain_all(watcher)
+        assert '{"type": "reset"}' in messages  # the corrected map replaces the guessed one
+        xyz = np.concatenate([unpack_points(m)[0] for m in messages if isinstance(m, bytes)])
+        assert float(np.max(xyz[:, 0])) > 4.0 and float(np.min(xyz[:, 0])) < 1.0  # s.s1 moved, s stayed
+        maps.tracking("phone", {"lost": True, "segment": 1, "segments": 2, "merges": 0})
+        assert json.loads(_drain_all(watcher)[-1])["lost"] is True and session.meta()["tracking"]["lost"]
+        await maps.stop()
+
+    asyncio.run(scenario())

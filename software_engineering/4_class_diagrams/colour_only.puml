@@ -30,6 +30,11 @@ package basir.estimate {
     lost
   }
   class "encode_depth(depth_m)" as enc << (F,#dddddd) function >>
+  class "imu" as imu << (M,#dddddd) module >> {
+    +camera_turn(q_before, q_after): 3x3
+    +level(R_world_cam, gravity_cam, up): 3x3
+    +quaternion_matrix(q): 3x3
+  }
   class GravityUp {
     +settle = 20, agree_deg = 5
     +frozen: tuple | None
@@ -52,7 +57,10 @@ package basir.api.estimate {
     +joined: dict[str, Joined]
     +chain: bool
     +anchors: dict[int, T_root_segment]
-    +exact: set[int]  ' anchors measured by a merge
+    +exact: set[int]  ' segments in segment 0's merge group
+    +turns: {gyroscope, gravity, none}
+    +lost_since: float | None
+    +on_tracking (callback: the live map)
     +ups: dict[str, GravityUp]
     +on_merge / on_correct (callbacks)
     +depth_scale: float
@@ -61,7 +69,8 @@ package basir.api.estimate {
     +run()
     +process(frame): QueuedFrame | None
     +stats(): dict
-    -_anchor(track): guess at a new segment
+    +anchored(session_a, session_b): bool
+    -_anchor(track, rotation, gravity, up): turned by the gyroscope
     -_exact(newer, into, T): measured on a merge
   }
 }
@@ -98,6 +107,7 @@ package basir.spatial {
 }
 ColourOnlyEstimator --> FeatureTracker
 ColourOnlyEstimator --> GravityUp : one per segment
+ColourOnlyEstimator ..> imu : a new segment's turn
 ColourOnlyEstimator ..> cal
 ColourOnlyEstimator ..> DepthScales : on_calibrated
 ColourOnlyEstimator ..> pm : estimate_depth (GPU worker, ESTIMATE)

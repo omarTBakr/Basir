@@ -206,6 +206,11 @@ function closeSocket() { if (socket) { const s = socket; socket = null; s.close(
 // Messages are queued and handled in animation frames, a few milliseconds' worth at a time, so a burst of points
 // never stalls the socket (a stalled viewer used to fall behind, get "resync" and start over, again and again).
 let inbox = [], draining = false, replaceOnSnapshot = false;
+let tracking = {};  // a colour-only phone's tracker: {lost, segment, segments, merges}
+function trackingText() {
+  if (tracking.lost) return " · tracking lost: move slowly";
+  return tracking.segments > 1 ? ` · ${tracking.segments} segments, ${tracking.merges || 0} merged` : "";
+}
 function heightMode() { return $("cmode").value !== "rgb"; }
 function handle(data) {
   if (typeof data !== "string") {
@@ -218,7 +223,13 @@ function handle(data) {
     if (m.up) { serverUp = m.up; applyUp(); if (heightMode()) recolour(); }
     if (replaceOnSnapshot && !m.voxels_shown) { replaceOnSnapshot = false; clearCloud(); }
     setTrail(m.trail); updateStats(m); clearMarkers(); (m.markers || []).forEach(addMarker);
+    if (m.tracking) tracking = m.tracking;
   }
+  if (m.type === "camera") {  // every half second, keyframe or not: the marker follows the phone
+    cameraMarker.position.set(...m.camera); cameraMarker.visible = $("trail").checked;
+    if ($("follow").checked) followTarget.copy(cameraMarker.getWorldPosition(new THREE.Vector3()));
+  }
+  if (m.type === "tracking") tracking = m;
   if (m.type === "up") { serverUp = m.up; applyUp(); if (heightMode()) recolour(); }
   if (m.type === "marker") addMarker(m);
   if (m.type === "stats") {
@@ -233,7 +244,7 @@ function drain() {
   draining = false;
   const until = performance.now() + 8;
   while (inbox.length && performance.now() < until) handle(inbox.shift());
-  hud.textContent = `● live · ${device} · ${count.toLocaleString()} points`;
+  hud.textContent = `● live · ${device} · ${count.toLocaleString()} points${trackingText()}`;
   if (inbox.length) { draining = true; requestAnimationFrame(drain); }
 }
 

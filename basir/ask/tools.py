@@ -118,10 +118,28 @@ class Sighting:
     position: list[float] | None = None  # metres, in `world`
     world: str | None = None
     direction: dict[str, Any] | None = None  # bearing_deg, distance_m, height_m (for the page and the map)
+    rough: bool = False  # the direction crosses a tracking drop whose anchor was guessed: it may be off (docs/32)
 
 
 # What the model reads of a sighting (ids and boxes are for the page, not for the answer).
 LLM_SIGHTING_FIELDS = ("seen", "seen_seconds_ago", "device", "score", "directions")
+
+
+# Words that ask how rather than name what: Gemma once called find_object("get-to") for "how do I get to it?" and
+# guidance set off towards "get-to" (2026-12-10 walk). A phrase made only of these names no object.
+NOT_OBJECT_WORDS = frozenset(
+    {
+        *("get", "go", "to", "find", "where", "how", "it", "this", "that", "there", "here", "the", "a", "an"),
+        *("way", "reach", "walk", "take", "me", "show", "guide", "direction", "directions", "back", "again"),
+        *("thing", "something", "object", "one", "please", "my", "is", "are", "of"),
+    }
+)
+
+
+def names_no_object(phrase: str) -> bool:
+    """True when `phrase` (English) is only question or movement words: "get-to", "the way there"."""
+    words = [w for w in re.split(r"[\s\-_.,!?]+", phrase.lower()) if w]
+    return bool(words) and all(w in NOT_OBJECT_WORDS for w in words)
 
 
 # Words that describe rather than name, for when the model leaves them in phrase_en ("wooden chair").
@@ -259,6 +277,16 @@ async def run_tool(
     since = args.get("since_minutes")
     since = float(since) if isinstance(since, int | float) and since > 0 else None
     phrase_en = str(args.get("phrase_en") or "").strip()[:120] or None
+    if names_no_object(phrase_en or phrase) and (phrase_en or phrase.isascii()):
+        logger.info("find_object(%r, en=%r): no object named", phrase, phrase_en)
+        return FindResult(
+            phrase=phrase,
+            status="error",
+            message=(
+                f"{phrase_en or phrase!r} is not an object. If the user means the object from the last answer, call"
+                " find_object again with that object's name; otherwise ask which object they mean."
+            ),
+        )
     if phrase_en:  # Gemma often leaves the description in the name: "wooden chair", "book next to the lamp"
         noun, words, near = split_name(phrase_en)
         if not (words or near or args.get("attributes") or args.get("near")) and phrase.isascii():

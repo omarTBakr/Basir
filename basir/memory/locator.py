@@ -43,6 +43,13 @@ LOST_TRACK = (
     "The phone lost track of its position since this picture, so it cannot be pointed to from here. Tell the user to"
     " look around: once the camera sees it again, ask again for directions."
 )
+# the direction to it crosses a tracking drop whose anchor was guessed (docs/32): said, not hidden (user, 2026-12-10)
+ROUGH = "rough: the phone lost track of its position after seeing it, so this may be off"
+# the asking phone's own tracking is lost: its last pose faces the way the user did before turning
+LOST_HERE = (
+    "The phone has lost track of where the user is right now, so no direction can be given. Tell the user to move"
+    " the phone slowly around the room, then ask again."
+)
 RECENCY_TAU_S = 3600.0  # recency = exp(-age / tau): an hour-old sighting counts ~0.37
 OLDER_APART_S = 120.0  # older sightings shown only if this far apart in time from the ones kept
 MIN_SIMILARITY_RANGE = 0.05  # SigLIP cosines of the top keyframes differ by ~0.01: do not blow that up
@@ -66,6 +73,17 @@ class Perception(Protocol):
 
 class PoseSource(Protocol):
     def current_pose(self, device: str | None = None) -> CurrentPose | None: ...
+
+
+def rough_direction(poses: Any, current: CurrentPose, sighting_session: str) -> bool:
+    """True when the phone's pose and the sighting are only related through a guessed anchor (a tracking drop that
+    has not merged back); a pose source without `anchored` (an AR phone's, a replay's) is always exact."""
+    anchored = getattr(poses, "anchored", None)
+    return anchored is not None and not anchored(current.device, sighting_session, current.session)
+
+
+def with_rough(sighting: Sighting) -> Sighting:
+    return replace(sighting, rough=True, directions=f"{sighting.directions} ({ROUGH})")
 
 
 class KeyframeStore(Protocol):
@@ -233,14 +251,21 @@ class MemoryLocator:
             result = await self._find(phrase, since_minutes, phrase_en, from_device, describe)
             if from_device is None:
                 return result
+            is_lost = getattr(self.poses, "tracking_lost", None)
+            lost = is_lost is not None and bool(is_lost(from_device))
             if result.status == "not_found" and self.remember_s > 0:
                 current = self.poses.current_pose(from_device) if self.poses is not None else None
                 english = (phrase_en or phrase).strip().lower()
                 session = session_root(current.session) if current is not None else await self.scope(from_device)
-                world = current.world if current is not None else None
+                # lost: this session's own sightings cannot be pointed to either, so they are told in words too
+                world = current.world if current is not None else ("" if lost else None)
                 earlier = await self._earlier(phrase, english, from_device, session, world) if session else None
-                return earlier or result
+                result = earlier or result
             top = result.sightings[0] if result.status == "found" and result.sightings else None
+            if lost and (top is None or top.direction is None):
+                return replace(result, message=f"{result.message} {LOST_HERE}")
+            if result.status == "not_found":
+                return result
             if top is not None and top.direction is None and top.world is not None and self.poses is not None:
                 current = self.poses.current_pose(from_device)  # read only when the answer cannot point
                 if current is not None and top.world != current.world:
@@ -339,6 +364,13 @@ class MemoryLocator:
         chosen = choose(ranked)
         await self._store_found(chosen[0], english)
         sightings = [self._sighting(c, now, current) for c in chosen]
+        if current is not None:
+            sightings = [
+                with_rough(s)
+                if s.direction is not None and rough_direction(self.poses, current, c.keyframe.session)
+                else s
+                for s, c in zip(sightings, chosen, strict=True)
+            ]
         _observe(timings)
         logger.info(
             "find %r: retrieve %.2f s, detect %.2f s (%d frames in %d stages, %d cached), place %.2f s (%d placed)%s",
@@ -414,6 +446,8 @@ class MemoryLocator:
                     direction=d.as_dict(),
                 )
             )
+            if rough_direction(self.poses, current, r.session):
+                sightings[-1] = with_rough(sightings[-1])
         logger.info("find %r: remembered %d place(s), last seen %s", english, len(places), sightings[0].seen)
         return FindResult(
             phrase=phrase,

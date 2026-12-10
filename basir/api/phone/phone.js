@@ -14,7 +14,7 @@
     set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} },
     del: (k) => { try { localStorage.removeItem(k); } catch (e) {} },
   };
-  const AR_FPS = 5, CAMERA_FPS = 10, MIN_FPS = 1, COLOUR_WIDTH = 640, DEPTH_WIDTH = 160, MAX_BUFFERED = 1 << 20;
+  const AR_FPS = 5, CAMERA_FPS = 10, MIN_FPS = 1, CAMERA_MIN_FPS = 5, COLOUR_WIDTH = 640, DEPTH_WIDTH = 160, MAX_BUFFERED = 1 << 20;
   const RECONNECT_FOR_MS = 3 * 60 * 1000, STATUS_EVERY_MS = 10000, ADAPT_EVERY_MS = 2000;
 
   // ---- interface language: English, or Arabic right-to-left (phone/ask.js uses it too) ----
@@ -179,7 +179,7 @@
 
   // ---- wire protocol v2 -------------------------------------------------------
   let ws = null, seq = 0, sent = 0, sentTimes = [], busy = false;
-  let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null;
+  let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null, skipped = 0;
   let reconnectStarted = 0, reconnectTimer = null, adaptTimer = null, statusTimer = null;
   let recording = false, recSession = null, recTimer = null;
   const streaming = () => !!(session || stream || resumeAR);
@@ -239,11 +239,16 @@
   }
 
   // Lower the frame rate when the laptop falls behind, the upload backs up or the phone runs hot;
-  // raise it again slowly when things are fine.
+  // raise it again slowly when things are fine. In camera mode the laptop's tracker keeps only the newest frame,
+  // so a busy GPU is no reason to slow down: fewer frames only make it lose its place (the 2026-12-10 walk fell to
+  // 2 frames a second while questions ran). There only the upload and the phone's heat lower it, to 5 at least
+  // unless the phone is hot.
   function adapt() {
     const buffered = ws ? ws.bufferedAmount : 0;
     const hot = pressure === "serious" || pressure === "critical";
-    if ((latency !== null && latency > 600) || buffered > 256 * 1024 || hot) fps = Math.max(MIN_FPS, fps * 0.7);
+    const slow = mode === "camera" ? false : latency !== null && latency > 600;
+    const floor = mode === "camera" && !hot && buffered <= 256 * 1024 ? CAMERA_MIN_FPS : MIN_FPS;
+    if (slow || buffered > 256 * 1024 || hot) fps = Math.max(floor, fps * 0.7);
     else if ((latency === null || latency < 300) && buffered < 64 * 1024) fps = Math.min(maxFps, fps + 0.5);
     $("fps-target").textContent = fps.toFixed(1);
   }
@@ -251,7 +256,8 @@
   function sendStatus() {
     if (!ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify({ type: "status", battery: battery ? battery.level : null, charging: battery ? battery.charging : null,
-                             pressure, fps_target: Math.round(fps * 10) / 10, mode }));
+                             pressure, fps_target: Math.round(fps * 10) / 10, mode, skipped,
+                             rotation_source: rotationSource }));
   }
 
   function streamStarted(kind) {
@@ -321,7 +327,7 @@
   }
 
   function send(header, jpeg, depth) {
-    if (!ws || ws.readyState !== 1 || ws.bufferedAmount > MAX_BUFFERED) return;
+    if (!ws || ws.readyState !== 1 || ws.bufferedAmount > MAX_BUFFERED) { skipped++; return; }
     ws.send(message({ seq: seq++, timestamp: performance.now() / 1000, ...header }, jpeg, depth));
     sent++;
     const now = performance.now();
@@ -347,6 +353,45 @@
     const xs = x * Math.cos(th) - y * Math.sin(th), ys = x * Math.sin(th) + y * Math.cos(th);
     gravity = [xs, -ys, -z].map((v) => Math.round(v * 1e4) / 1e4);
   });
+  // ---- rotation (docs/32): how the phone is turned, from its gyroscope, so the laptop knows how far it turned while
+  // its tracker was lost. A unit quaternion [x, y, z, w] of the screen's axes in a reference frame of the phone's
+  // own; only differences between two frames are used. RelativeOrientationSensor where Chrome allows it, else the
+  // gyroscope's rotation rate from devicemotion, integrated here.
+  let rotation = null, rotationSource = "none", qInt = [0, 0, 0, 1], lastMotion = null;
+  const qmul = (a, b) => [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+  const qround = (q) => { const n = Math.hypot(...q) || 1; return q.map((v) => Math.round(v / n * 1e5) / 1e5); };
+  try {
+    if ("RelativeOrientationSensor" in window) {
+      const sensor = new RelativeOrientationSensor({ frequency: 30, referenceFrame: "screen" });
+      sensor.addEventListener("reading", () => { if (sensor.quaternion) { rotation = qround(sensor.quaternion); rotationSource = "sensor"; } });
+      sensor.addEventListener("error", () => { if (rotationSource === "sensor") rotationSource = "none"; rotation = null; });
+      sensor.start();
+    }
+  } catch (e) { /* not allowed here: the rotation rate below */ }
+  window.addEventListener("devicemotion", (ev) => {
+    if (rotationSource === "sensor") return;
+    const r = ev.rotationRate;
+    const now = performance.now();
+    if (!r || r.alpha == null || lastMotion === null) { lastMotion = now; return; }
+    const dt = Math.min(0.1, (now - lastMotion) / 1000);
+    lastMotion = now;
+    // degrees/s about the device's z (alpha), x (beta) and y (gamma) axes, turned into the screen's axes
+    const th = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+    const wx = r.beta * Math.cos(th) - r.gamma * Math.sin(th), wy = r.beta * Math.sin(th) + r.gamma * Math.cos(th);
+    const w = [wx, wy, r.alpha].map((v) => v * Math.PI / 180);
+    const angle = Math.hypot(...w) * dt;
+    if (angle > 1e-9) {
+      const s = Math.sin(angle / 2) / (Math.hypot(...w) || 1);
+      qInt = qmul(qInt, [w[0] * s, w[1] * s, w[2] * s, Math.cos(angle / 2)]);
+    }
+    rotation = qround(qInt);
+    rotationSource = "gyroscope";
+  });
+
   async function askMotion() {  // iOS asks first; Android allows it
     try { if (typeof DeviceMotionEvent !== "undefined" && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (e) { /* refused: no gravity */ }
   }
@@ -375,7 +420,8 @@
         busy = true;
         canvas.width = COLOUR_WIDTH; canvas.height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
         canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-        send(gravity ? { gravity } : {}, await jpegOf(canvas), null);
+        const turn = rotation;  // read at capture, before the encode
+        send({ ...(gravity ? { gravity } : {}), ...(turn ? { rotation: turn } : {}) }, await jpegOf(canvas), null);
         busy = false;
       }
       timer = setTimeout(tick, 1000 / fps);

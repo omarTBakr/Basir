@@ -94,6 +94,8 @@ class FeatureTracker:
         loop_candidates: int = 8,
         loop_max_jump_m: float = 1.5,
         keep_keyframes: int = 400,
+        max_align_m: float = 4.0,
+        max_gap_steps: float = 4.0,
     ) -> None:
         import cv2
 
@@ -109,6 +111,9 @@ class FeatureTracker:
         self.loop_min_inliers, self.loop_radius_m = loop_min_inliers, loop_radius_m
         self.loop_skip, self.loop_candidates, self.loop_max_jump_m = loop_skip, loop_candidates, loop_max_jump_m
         self.keep_keyframes = keep_keyframes
+        # a PnP pose this far from the keyframe it was matched to is degenerate (2026-12-09: 10^14 m on 40 inliers
+        # clustered in one corner), and a long gap must not license an unbounded jump
+        self.max_align_m, self.max_gap_steps = max_align_m, max_gap_steps
         self.closures = self.rejoins = self.merges = 0
         self._map: list[_Keyframe] = []  # the segment's keyframes, oldest first
         # earlier segments not merged yet, newest last: (segment, keyframes, last pose there)
@@ -215,6 +220,9 @@ class FeatureTracker:
         cam_from_kf = np.eye(4)
         cam_from_kf[:3, :3] = cv2.Rodrigues(rvec)[0]
         cam_from_kf[:3, 3] = tvec[:, 0]
+        if not np.all(np.isfinite(cam_from_kf)) or np.linalg.norm(cam_from_kf[:3, 3]) > self.max_align_m:
+            self.why_lost = f"pose check: {np.linalg.norm(cam_from_kf[:3, 3]):.3g} m from the keyframe"
+            return None
         return kf.pose @ np.linalg.inv(cam_from_kf), len(idx)
 
     def _near(self, pose: np.ndarray, skip_recent: int) -> list[_Keyframe]:
@@ -300,7 +308,12 @@ class FeatureTracker:
         why = self.why_lost
         best = self._best(self._near(self._last_pose, 0), keypoints, descriptors, self.loop_min_inliers)
         self.why_lost = why
-        return None if best is None else best[0]
+        if best is None:
+            return None
+        jump = np.linalg.inv(self._last_pose) @ best[0]
+        if np.linalg.norm(jump[:3, 3]) > self.loop_max_jump_m:
+            return None  # re-joining is to the place the phone was lost, not across the room
+        return best[0]
 
     def _start(
         self, keypoints: list[object], descriptors: np.ndarray | None, depth_m: np.ndarray, lost: int | None = None
@@ -368,7 +381,8 @@ class FeatureTracker:
         if found is None:
             return self._fail(keypoints, descriptors, depth_m)
         pose, inliers = found
-        gap = max(1.0, (self._now - self._last_ok) / self.period_s)  # frames since the last pose (blur skips)
+        # frames since the last pose (blur skips), capped: a 6 s gap would otherwise allow a 12 m jump
+        gap = min(self.max_gap_steps, max(1.0, (self._now - self._last_ok) / self.period_s))
         step = np.linalg.inv(self._last_pose) @ pose
         if np.linalg.norm(step[:3, 3]) > self.max_step_m * gap or rotation_deg(step) > self.max_step_deg * gap:
             self.why_lost = f"jump of {np.linalg.norm(step[:3, 3]):.2f} m / {rotation_deg(step):.0f} deg"

@@ -297,7 +297,51 @@ features). Those segments merge back once a textured place is seen again.
 
 The colour-only evaluation pipeline (docs/36) runs these three replays and gates on them.
 
+### A live walk with questions (2026-12-10)
+
+The user recorded a live walk (`datasets/phone_phone-uomc_20261210-090931`, 149 s) and reported wrong directions and a
+3D map that did not look live. What the recording and the Console log showed:
+
+- **The phone slowed itself down.** It sent 2.2 frames a second (the 2026-12-09 recording: 4.4), with 26 gaps over
+  1 s and up to 6 s. `phone.js` cut its rate whenever the laptop's live-batch latency passed 600 ms, and live
+  batches are the GPU worker's lowest priority, behind questions and the scan. Replaying the older walk at the rate
+  the phone fell to gives more restarts (4 Hz: 3 segments, 2.2 Hz: 4, 1.5 Hz: 6). Now, in camera mode only the
+  upload backlog and the phone's heat lower the rate, never below 5 a second unless the phone is hot (the tracker
+  keeps only the newest frame anyway). The phone reports frames it skipped, and the Console logs them every 10 s
+  with the rate and where its rotation comes from.
+- **Guessed anchors were far off.** 10 drops in 2.5 minutes; across segments the same object sat a median 3.2 m
+  apart, and the bearings to the two places differed by a median 114° (`scripts/eval_consistency.py`, which compares
+  each label's position between a session's segments). The anchor assumed the phone neither moved nor turned while
+  lost. Now the phone sends its gyroscope orientation with every frame (`rotation`, a quaternion, from
+  `RelativeOrientationSensor` or the integrated `devicemotion` rotation rate), and a new segment's anchor is turned by
+  the rotation measured between the last tracked frame and the new one (`basir/estimate/imu.py`). Without a gyroscope,
+  gravity levels the guess (tilt and roll). Recordings now keep both (`imu.txt`). Older recordings have neither, so a
+  replay of this walk shows "turn from none" and still disagrees by 2.6 m. The gain needs a new walk.
+- **Rough directions are said to be rough** (the user's choice). Until a merge measures it, a direction from one
+  segment to an object stored by another goes through a guessed anchor. The answer still points, but adds "rough: the
+  phone lost track of its position after seeing it, so this may be off". The estimator tracks which segments are
+  joined by merges (`anchored`), and the same or merged segments get a plain answer.
+- **No direction from a stale pose.** While tracking was lost, the phone's last pose stayed "current" for 30 s, facing
+  the way the user did before turning. A colour-only phone lost for 1.5 s now has no current pose. A question then
+  hears "the phone has lost track of where you are… move the phone slowly", plus any sighting in words.
+- **A pose blew up to 10^14 m.** Re-joining after one failed frame accepted a PnP pose with no jump check (reproduced
+  on the 2026-12-09 recording at frame 328.97, 40 inliers). The step check also grew with the gap (a 6 s gap allowed
+  a 12 m jump). Now a pose more than 4 m from the keyframe it matched is refused, a re-join further than 1.5 m from
+  where tracking was lost is refused, the gap allowance is capped at 4 steps, and a merge that would move a segment
+  more than 5 m is not applied to what it stored. Replayed, the older walk stays within 2.2 m. The blown-up rows of
+  the 04:03 session (s7, s8) and of the 2026-12-09 replay (s1) are still in the database.
+- **The live map.** It was live, but in colour-only mode it looked frozen: the camera marker moved only when a
+  keyframe was fused, nothing was fused while lost, a voxel needed two hits (estimated depth rarely hits a 2 cm voxel
+  twice), and a merge's correction never reached the map, so corrected segments stayed doubled. Now the camera
+  position goes out every 0.5 s, estimated frames show voxels at the first hit, the page shows "tracking lost" and the
+  segment count, and each chained segment keeps its own voxels, so a correction moves them and the map is rebuilt.
+  Streamed through the Console at 4 fps, a viewer got 100 camera updates, 18 tracking changes and a rebuild after a
+  merge corrected a segment by 1.26 m.
+- **Positions were stored.** 232 sightings while streaming, each in its segment's coordinates.
+
 ## Not done yet
+
+- A new live walk with the gyroscope: the cross-segment disagreement should fall well under 1 m for most labels.
 
 - Walking through a real home with the realme in colour-only mode (the user's test).
 - A saved, merged map per world: the floor path uses the guided phone's *live* map, which starts empty with each

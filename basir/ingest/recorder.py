@@ -10,6 +10,8 @@
         associations.txt         frames with depth: t rgb t depth
         associations_with_gt.txt frames with depth and a pose: t rgb t depth t tx ty tz qx qy qz qw
         t_wall.txt               every frame: t <server wall-clock receipt time>
+        imu.txt                  frames with phone sensors: t gx gy gz qx qy qz qw (gravity in camera axes and
+                                 the gyroscope's rotation quaternion, "-" for a missing one; docs/32)
         intrinsics.json          fx fy cx cy width height depth_scale, from the first frame that has them
         session.json             device, session id, start, frame counts
 
@@ -61,6 +63,8 @@ class RecordedFrame:
     intrinsics: dict[str, float] | None  # at the colour resolution
     depth: bytes | None  # uint16 little-endian
     depth_meta: dict[str, float] | None  # width, height, scale (metres per unit)
+    gravity: list[float] | None = None  # up in camera axes, from the phone's accelerometer
+    rotation: list[float] | None = None  # the phone's gyroscope orientation, quaternion x y z w
 
 
 def new_session_id(device: str, started: float | None = None) -> str:
@@ -110,7 +114,7 @@ class SessionRecorder:
         self._queue: queue.Queue[RecordedFrame | None] = queue.Queue(QUEUE_FRAMES)
         self._files = {
             name: open(self.root / f"{name}.txt", "a", encoding="utf-8")  # noqa: SIM115 - closed in close()
-            for name in ("rgb", "depth", "groundtruth", "associations", "associations_with_gt", "t_wall")
+            for name in ("rgb", "depth", "groundtruth", "associations", "associations_with_gt", "t_wall", "imu")
         }
         if not self.resumed:
             self._header()
@@ -178,6 +182,10 @@ class SessionRecorder:
         rgb = f"rgb/{t}.jpg"
         (self.root / rgb).write_bytes(frame.jpeg)
         lines = {"rgb": f"{t} {rgb}", "t_wall": f"{t} {frame.received_wall:.6f}"}
+        if frame.gravity is not None or frame.rotation is not None:
+            g = " ".join(f"{v:.5f}" for v in frame.gravity) if frame.gravity is not None else "- - -"
+            q = " ".join(f"{v:.6f}" for v in frame.rotation) if frame.rotation is not None else "- - - -"
+            lines["imu"] = f"{t} {g} {q}"
         pose = pose_line(frame.timestamp, frame.pose) if frame.pose is not None else None
         if pose is not None:
             lines["groundtruth"] = pose
@@ -205,6 +213,7 @@ class SessionRecorder:
             "associations": "# t_rgb rgb t_depth depth",
             "associations_with_gt": "# t_rgb rgb t_depth depth t_gt tx ty tz qx qy qz qw",
             "t_wall": "# timestamp server_wall_clock_receipt",
+            "imu": "# timestamp gravity_x gravity_y gravity_z (camera axes) rotation_qx qy qz qw (gyroscope)",
         }
         for name, header in headers.items():
             self._files[name].write(header + "\n")

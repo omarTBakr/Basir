@@ -554,3 +554,102 @@ def test_offline_replay_reports_tracking_of_a_recording(tmp_path: Any) -> None:
     assert report.summary()["tracked_share"] == 1.0
     report.write_csv(tmp_path / "out.csv")
     assert len((tmp_path / "out.csv").read_text().splitlines()) == 13
+
+
+def chained(answers: list[Track], sent: list[QueuedFrame]) -> ColourOnlyEstimator:
+    return ColourOnlyEstimator(
+        "cam-a",
+        "sess",
+        fake_depth,
+        lambda f, w, m: sent.append(f),
+        depth_width=64,
+        tracker_factory=lambda k: FakeTracker(k, answers),
+    )
+
+
+def test_the_gyroscope_turns_a_new_segment_s_anchor_by_how_far_the_phone_turned() -> None:
+    """Lost, the user turns 90 degrees to the right; the new segment's camera must face that way in the session."""
+    import math
+
+    sent: list[QueuedFrame] = []
+    est = chained([Track(np.eye(4), 0, True, False), Track(np.eye(4), 1, True, True)], sent)
+    level = [0.0, 0.0, 0.0, 1.0]
+    right = [0.0, math.sin(math.radians(-45)), 0.0, math.cos(math.radians(-45))]  # -90 deg about the screen's y
+    image = texture(4, 160, 120)
+    asyncio.run(est.process(frame(0, image, rotation=level)))
+    asyncio.run(est.process(frame(1, image, rotation=right)))
+    pose = np.asarray(sent[-1].header.pose).reshape(4, 4)
+    assert pose[:3, 2] == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)  # forward is the old right
+    assert est.stats()["turns"]["gyroscope"] == 1
+
+
+def test_without_a_gyroscope_gravity_levels_the_guessed_anchor() -> None:
+    """The phone tilted 30 degrees down while lost: gravity in the new frame tilts the anchor to match."""
+    import math
+
+    sent: list[QueuedFrame] = []
+    est = chained([Track(np.eye(4), 0, True, False), Track(np.eye(4), 1, True, True)], sent)
+    image = texture(4, 160, 120)
+    asyncio.run(est.process(frame(0, image, gravity=[0.0, -1.0, 0.0])))  # held level: up is -y in the camera
+    est.ups["sess"].frozen = (0.0, -1.0, 0.0)
+    a = math.radians(30)
+    asyncio.run(est.process(frame(1, image, gravity=[0.0, -math.cos(a), -math.sin(a)])))
+    pose = np.asarray(sent[-1].header.pose).reshape(4, 4)
+    measured_up = pose[:3, :3] @ np.array([0.0, -math.cos(a), -math.sin(a)])
+    assert measured_up == pytest.approx([0.0, -1.0, 0.0], abs=1e-6)
+    assert est.stats()["turns"]["gravity"] == 1
+
+
+def test_segments_are_anchored_to_each_other_only_through_a_merge() -> None:
+    sent: list[QueuedFrame] = []
+    really = moved(2.4)
+    est = chained(
+        [
+            Track(np.eye(4), 0, True, False),
+            Track(moved(2.0), 0, False, False),
+            Track(np.eye(4), 1, True, True),
+            Track(np.eye(4), 2, True, True),
+            Track(really, 0, True, False, merged=(1, really)),
+        ],
+        sent,
+    )
+    image = texture(4, 160, 120)
+    for i in range(4):
+        asyncio.run(est.process(frame(i, image)))
+    assert est.anchored("sess.s1", "sess.s1") and not est.anchored("sess", "sess.s1")
+    assert not est.anchored("sess.s1", "sess.s2") and est.anchored("other", "sess.s2")  # not this session's: no say
+    asyncio.run(est.process(frame(4, image)))
+    assert est.anchored("sess", "sess.s1") and not est.anchored("sess", "sess.s2")
+
+
+def test_a_merge_that_would_move_a_segment_across_the_house_is_not_applied_to_what_it_stored() -> None:
+    corrections: list[Any] = []
+    sent: list[QueuedFrame] = []
+    far = moved(1e13)  # 2026-12-10: a diverged pose "corrected by 58132269690240 m"
+    est = chained(
+        [
+            Track(np.eye(4), 0, True, False),
+            Track(np.eye(4), 1, True, True),
+            Track(far, 0, True, False, merged=(1, far)),
+        ],
+        sent,
+    )
+    est.on_correct = lambda *a: corrections.append(a)
+    image = texture(4, 160, 120)
+    for i in range(3):
+        asyncio.run(est.process(frame(i, image)))
+    assert corrections == []
+
+
+def test_lost_tracking_is_timed_and_told_to_the_map() -> None:
+    told: list[dict[str, Any]] = []
+    sent: list[QueuedFrame] = []
+    est = chained([Track(np.eye(4), 0, True, False), Track(None, 0, False, True), Track(None, 0, False, True)], sent)
+    est.on_tracking = told.append
+    image = texture(4, 160, 120)
+    asyncio.run(est.process(frame(0, image)))
+    assert est.lost_since is None
+    asyncio.run(est.process(frame(1, image)))
+    asyncio.run(est.process(frame(2, image)))
+    assert est.lost_since is not None
+    assert [t["lost"] for t in told] == [False, True]  # told on a change only

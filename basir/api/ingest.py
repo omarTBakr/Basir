@@ -49,6 +49,8 @@ from basir.core.geometry import WEBXR_UP
 from basir.ingest.recorder import RecordedFrame, SessionRecorder, new_session_id, valid_session_id
 from basir.spatial.directions import POSE_MAX_AGE_S, CurrentPose
 
+LOST_POSE_S = 1.5  # a colour-only phone lost this long has no current pose
+
 logger = logging.getLogger("basir.ingest")
 
 POLICY_VIOLATION = 1008  # WebSocket close codes
@@ -84,12 +86,29 @@ class IngestState:
     calibrations: dict[str, asyncio.Task[None]] = field(default_factory=dict)  # a running distance calibration
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
-        """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`."""
+        """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`, or
+        if the phone is colour-only and its tracking has been lost for `LOST_POSE_S`: the last pose then faces the
+        way the user did before turning, and a direction from it would be wrong (2026-12-10 walk)."""
         if device is not None:
             pose = self.poses.get(device)
         else:
             pose = max(self.poses.values(), key=lambda p: p.wall, default=None)
-        return pose if pose is not None and time.time() - pose.wall <= max_age_s else None
+        if pose is None or time.time() - pose.wall > max_age_s:
+            return None
+        estimator = self.estimators.get(pose.device)
+        lost = getattr(estimator, "lost_since", None)
+        return None if lost is not None and time.time() - lost > LOST_POSE_S else pose
+
+    def tracking_lost(self, device: str) -> bool:
+        """True while `device` streams colour only and its tracker has lost its place for `LOST_POSE_S`."""
+        lost = getattr(self.estimators.get(device), "lost_since", None)
+        return lost is not None and time.time() - lost > LOST_POSE_S
+
+    def anchored(self, device: str, session_a: str, session_b: str) -> bool:
+        """Were positions under these two memory sessions measured relative to each other? False when a guessed
+        anchor across a tracking drop lies between them (directions are then rough, docs/32)."""
+        estimator = self.estimators.get(device)
+        return estimator.anchored(session_a, session_b) if estimator is not None else True
 
     def stop_recording(self, device: str) -> dict[str, Any] | None:
         recorder = self.recordings.pop(device, None)
@@ -319,7 +338,15 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
             if (recorder := state.recordings.get(device)) is not None:
                 recorder.submit(
                     RecordedFrame(
-                        header.timestamp, frame.received_wall, jpeg, header.pose, header.intrinsics, depth, header.depth
+                        header.timestamp,
+                        frame.received_wall,
+                        jpeg,
+                        header.pose,
+                        header.intrinsics,
+                        depth,
+                        header.depth,
+                        header.gravity,
+                        header.rotation,
                     )
                 )
             if needs_estimate(frame) and state.estimate is not None:
@@ -328,6 +355,7 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                     estimator = state.estimate(device, memory_session, sink)
                     estimator.on_merge = functools.partial(_merged, state, device)
                     estimator.on_correct = functools.partial(_corrected, state, device)
+                    estimator.on_tracking = functools.partial(state.maps.tracking, device)
                     state.estimators[device] = estimator
                     estimator_task = asyncio.create_task(estimator.run())
                 estimator.offer(frame)
@@ -385,7 +413,8 @@ def _corrected(
     state: IngestState, device: str, session: str, world: str, correction: Any, up: tuple[float, float, float]
 ) -> None:
     """A chained segment's guessed anchor was replaced by a merge's measurement: its stored keyframes and sightings
-    are moved by `correction` when read (docs/32). The live map keeps the guessed points."""
+    are moved by `correction` when read (docs/32), and the live map moves the points that segment fused."""
+    state.maps.correct(device, session, correction)
     store = getattr(state.memory, "store", None)
     if store is None:
         return
@@ -408,7 +437,7 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
 
     `session`: the memory session its keyframes go to (an estimated frame's tracking segment has its own)."""
     header = frame.header
-    state.maps.submit(frame, world)
+    state.maps.submit(frame, world, session if header.estimated and session != world else None)
     if state.memory is not None:
         state.memory.offer(
             frame.device,
@@ -460,9 +489,22 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         return
     device, kind = session.device, body.get("type")
     if kind == "status":
-        session.client_status = {
-            k: body[k] for k in ("battery", "charging", "pressure", "fps_target", "mode") if k in body
-        } | {"at": time.time()}
+        keys = ("battery", "charging", "pressure", "fps_target", "mode", "skipped", "rotation_source")
+        session.client_status = {k: body[k] for k in keys if k in body} | {"at": time.time()}
+        estimator = state.estimators.get(device)
+        if estimator is not None:  # one line per 10 s: the next recorded walk shows why frames were few or lost
+            stats = estimator.stats()
+            logger.info(
+                "Phone %s status: %s fps target, %s frames skipped on the phone, rotation from %s; tracker segment %s,"
+                " lost for %.1f s, new anchors turned by %s",
+                device,
+                body.get("fps_target"),
+                body.get("skipped"),
+                body.get("rotation_source"),
+                stats["segment"],
+                stats["lost_for_s"],
+                stats["turns"],
+            )
     elif kind == "record":
         if body.get("on"):
             reply = await _start_recording(state, device, body.get("session"))
