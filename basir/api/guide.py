@@ -27,6 +27,7 @@ from basir.api.protocol import DEVICE_ID
 from basir.guidance.reacquire import Target
 from basir.guidance.session import Route
 from basir.spatial.navigation import FloorGrid, build_grid, plan_path
+from basir.spatial.walked import Trail, plan_walked
 
 router = APIRouter()
 
@@ -35,10 +36,12 @@ MIN_MAP_POINTS = 500
 
 
 class LiveMapRoutes:
-    """Floor paths on each phone's live map, the grid cached for `GRID_KEEP_S` (guidance re-plans every 2 s)."""
+    """Floor paths for each phone (docs/38): along the floor it has walked first (basir.spatial.walked, the grid
+    only adds clear shortcuts), else A* on its live map's floor grid; the grid cached for `GRID_KEEP_S`."""
 
-    def __init__(self, maps: Any) -> None:
+    def __init__(self, maps: Any, trails: dict[str, Trail] | None = None) -> None:
         self.maps = maps
+        self.trails = trails if trails is not None else {}
         self._grids: dict[str, tuple[float, FloorGrid]] = {}
 
     def grid(self, device: str, up: tuple[float, float, float]) -> FloorGrid | None:
@@ -56,7 +59,15 @@ class LiveMapRoutes:
 
     def route_for(self, device: str) -> Route:
         def route(pose: np.ndarray, target: Target, up: tuple[float, float, float]) -> list[np.ndarray] | None:
-            grid = self.grid(device, up)
+            try:
+                grid = self.grid(device, up)
+            except ValueError:  # too few points, too large a world: walked path without shortcuts
+                grid = None
+            trail = self.trails.get(device)
+            if trail is not None and trail.world == target.world:
+                walked = plan_walked(trail, pose[:3, 3], target.xyz, up, target.seen_from, grid)
+                if walked is not None:
+                    return walked
             return None if grid is None else plan_path(grid, pose[:3, 3], target.xyz)
 
         return route

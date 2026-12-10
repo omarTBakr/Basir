@@ -57,6 +57,15 @@ GUIDANCE_CHECK_SECONDS = Histogram(
     "basir_guidance_check_seconds", "One guidance perception check", ["kind"], buckets=_LATENCY_BUCKETS
 )
 GUIDANCE_EVENTS = Counter("basir_guidance_events", "Guidance events sent", ["kind"])
+DIRECTION_ERROR = Histogram(
+    "basir_direction_error_degrees",
+    "Guidance bearing from the pose minus the bearing the camera sees (absolute), per check that saw the object",
+    ["trust"],
+    buckets=(5, 10, 20, 30, 45, 60, 90, 135, 180),
+)
+DIRECTION_ARROWS = Counter(
+    "basir_direction_arrows", "Checks that saw the object: was the pose's arrow the picture's arrow", ["result"]
+)
 GUIDANCE_TIME_TO_FOUND = Histogram(
     "basir_guidance_time_to_found_seconds",
     "From the start of guidance to 'Found it'",

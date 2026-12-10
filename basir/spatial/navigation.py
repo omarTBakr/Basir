@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 
 from basir.spatial.directions import directions
+from basir.spatial.validate import action_for
 
 CELL_M = 0.05
 OBSTACLE_BAND_M = (0.1, 1.8)  # above the floor: what a walking person bumps into
@@ -255,11 +256,10 @@ class NextStep:
 
 
 def _turn(angle_deg: float) -> str:
-    if abs(angle_deg) <= STRAIGHT_DEG:
-        return "straight"
-    if abs(angle_deg) >= 150:
-        return "back"
-    return "right" if angle_deg > 0 else "left"
+    """What to do now: the same edges as the phone's arrows (basir.spatial.validate.action_for), so the voice and
+    the arrow never disagree."""
+    action = action_for(angle_deg)
+    return "straight" if action == "forward" else action
 
 
 def _signed_turn(a: np.ndarray, b: np.ndarray, up: np.ndarray) -> float:
@@ -270,8 +270,50 @@ def _signed_turn(a: np.ndarray, b: np.ndarray, up: np.ndarray) -> float:
     return -angle
 
 
-def next_step(path: list[np.ndarray], T_world_cam: np.ndarray, up: Sequence[float]) -> NextStep | None:
-    """The next instruction for a phone at `T_world_cam` walking `path` (as from `plan_path`)."""
+def nearest_on_path(path: list[np.ndarray], here: np.ndarray, up: np.ndarray) -> tuple[int, float, float]:
+    """(leg index, share along it, floor distance) of the path point nearest `here`."""
+    u = np.asarray(up, np.float64)
+
+    def flat(v: np.ndarray) -> np.ndarray:
+        return v - (v @ u) * u
+
+    best, best_d = (0, 0.0), math.inf
+    for i in range(len(path) - 1):
+        a, b = flat(path[i]), flat(path[i + 1])
+        ab = b - a
+        n2 = float(ab @ ab)
+        t = 0.0 if n2 < 1e-12 else float(np.clip((flat(here) - a) @ ab / n2, 0.0, 1.0))
+        d = float(np.linalg.norm(a + t * ab - flat(here)))
+        if d < best_d:
+            best, best_d = (i, t), d
+    return best[0], best[1], best_d
+
+
+def lookahead_point(path: list[np.ndarray], here: np.ndarray, up: np.ndarray, ahead_m: float) -> np.ndarray:
+    """The point `ahead_m` further along `path` than the path point nearest `here` (pure pursuit): aiming at it
+    turns the user smoothly onto the path instead of at each corner in turn (docs/38)."""
+
+    def flat(v: np.ndarray) -> np.ndarray:
+        return v - (v @ up) * up
+
+    i, t, _ = nearest_on_path(path, here, up)
+    left = ahead_m
+    point = path[i] + t * (path[i + 1] - path[i])
+    while i < len(path) - 1:
+        rest = float(np.linalg.norm(flat(path[i + 1] - point)))
+        if rest >= left:
+            return point + (path[i + 1] - point) * (left / rest if rest > 1e-9 else 0.0)
+        left -= rest
+        i += 1
+        point = path[i]
+    return path[-1]
+
+
+def next_step(
+    path: list[np.ndarray], T_world_cam: np.ndarray, up: Sequence[float], lookahead_m: float | None = None
+) -> NextStep | None:
+    """The next instruction for a phone at `T_world_cam` walking `path` (as from `plan_path`). With `lookahead_m`,
+    the heading is to a point that far along the path rather than to the next waypoint."""
     if len(path) < 2:
         return None
     u = np.asarray(up, np.float64)
@@ -287,7 +329,8 @@ def next_step(path: list[np.ndarray], T_world_cam: np.ndarray, up: Sequence[floa
         i += 1
     target = path[i]
     distance = float(np.linalg.norm(flat(target - here)))
-    heading = directions(target, T_world_cam, (float(u[0]), float(u[1]), float(u[2]))).bearing_deg
+    aim = target if lookahead_m is None else lookahead_point(path, here, u, lookahead_m)
+    heading = directions(aim, T_world_cam, (float(u[0]), float(u[1]), float(u[2]))).bearing_deg
     turn = _turn(heading)
     after: str | None = None
     if i + 1 < len(path):

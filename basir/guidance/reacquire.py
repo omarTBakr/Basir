@@ -12,16 +12,16 @@ re-segments it. No new model; ~0.17 s per step (docs/29).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol
 
 import cv2
 import numpy as np
 
-from basir.guidance.projection import MARGIN, View, scale_intrinsics, view_of
+from basir.guidance.projection import MARGIN, View, depth_at, scale_intrinsics, view_of
 from basir.spatial.locate3d import mask_position
 
-CheckKind = Literal["found", "missing", "unknown", "tracked", "lost"]
+CheckKind = Literal["found", "missing", "unknown", "tracked", "lost", "seen"]
 MAX_BOXES = 3  # boxes segmented per check, nearest the projected point first
 TRACK_MARGIN = -0.25  # while tracking, keep looking until the anchor is a quarter of the frame past the edge
 
@@ -47,6 +47,7 @@ class LiveFrame:
     depth: np.ndarray | None
     up: tuple[float, float, float]
     world: str
+    session: str = ""  # the memory session (tracking segment) of this frame's pose
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,8 @@ class Target:
     world: str
     keyframe_id: str = ""
     seen: str = ""
+    session: str = ""  # the memory session whose pose placed it: is the phone's pose measured relative to it?
+    seen_from: np.ndarray | None = None  # the camera's position when it was seen (the walked path's goal)
 
 
 @dataclass
@@ -136,6 +139,32 @@ class Reacquirer:
         kind: CheckKind = "missing" if view.visible else "unknown"
         return Check(kind, view, extra={"boxes": len(boxes), "nearest_m": nearest})
 
+    async def scan(self, frame: LiveFrame, target: Target, min_score: float) -> Check:
+        """Look for the object anywhere in the frame, wherever the pose says it should be (docs/38): "seen" with the
+        most confident box and, with depth, its 3D point in this frame's pose; "unknown" when nothing is that sure.
+
+        Used when the pose cannot be trusted relative to the sighting (a guessed anchor lies between them), and now
+        and then when the pose says the object is out of view, to check that it really is."""
+        view = view_of(target.xyz, frame.pose, frame.K, frame.width, frame.height, frame.depth, margin=self.margin)
+        found = [b for b in (await self.perception.detect([frame.jpeg], target.phrase))[0] if b["score"] >= min_score]
+        if not found:
+            return Check("unknown", view, extra={"scanned": True})
+        best = max(found, key=lambda b: float(b["score"]))
+        box = [float(x) for x in best["box"]]
+        return Check("seen", view, box, None, box_point(frame, box), float(best["score"]), extra={"scanned": True})
+
+
+def box_point(frame: LiveFrame, box: list[float]) -> np.ndarray | None:
+    """World point at the box centre from the frame's depth; None without a reading there."""
+    if frame.depth is None:
+        return None
+    u, v = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    z = depth_at(frame.depth, u, v, (frame.width, frame.height), window=4)
+    if z is None or z <= 0:
+        return None
+    p_cam = np.linalg.inv(frame.K) @ np.array([u, v, 1.0]) * z
+    return np.asarray(frame.pose[:3, :3] @ p_cam + frame.pose[:3, 3], dtype=np.float64)
+
 
 class Tracker:
     """Keeps the found object's mask frame after frame by moving its box with the projected 3D point."""
@@ -154,7 +183,7 @@ class Tracker:
 
     async def step(self, frame: LiveFrame, target: Target) -> Check:
         if self.anchor is not None:
-            target = Target(target.phrase, self.anchor, target.world, target.keyframe_id, target.seen)
+            target = replace(target, xyz=self.anchor)
         view = view_of(target.xyz, frame.pose, frame.K, frame.width, frame.height, frame.depth, margin=TRACK_MARGIN)
         if self.box is None or self.view is None or not view.in_view:
             return Check("lost", view)

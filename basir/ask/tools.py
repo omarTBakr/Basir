@@ -136,6 +136,8 @@ class Sighting:
     world: str | None = None
     direction: dict[str, Any] | None = None  # bearing_deg, distance_m, height_m (for the page and the map)
     rough: bool = False  # the direction crosses a tracking drop whose anchor was guessed: it may be off (docs/32)
+    session: str = ""  # the memory session (tracking segment) that saw it: guidance asks if the pose relates to it
+    seen_from: list[float] | None = None  # where the camera stood when it saw it, in `world` (the walked path's goal)
 
 
 # What the model reads of a sighting (ids and boxes are for the page, not for the answer).

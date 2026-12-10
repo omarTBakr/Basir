@@ -120,6 +120,7 @@ class Candidate:
     score: float = 0.0
     position: np.ndarray | None = None  # metres, in `world`
     world: str | None = None
+    camera: np.ndarray | None = None  # the keyframe's camera position, in `world`
     parts: dict[str, float] = field(default_factory=dict)  # Phase 5 score parts, for the trace
 
 
@@ -444,6 +445,8 @@ class MemoryLocator:
                     position=[round(v, 3) for v in r.xyz],
                     world=r.world,
                     direction=d.as_dict(),
+                    session=r.session,
+                    seen_from=list(r.camera) if getattr(r, "camera", None) is not None else None,
                 )
             )
             if rough_direction(self.poses, current, r.session):
@@ -626,6 +629,7 @@ class MemoryLocator:
             if position is None:
                 continue
             c.position, c.world = position.xyz, frames[kf.session].world
+            c.camera = np.asarray(pose, dtype=np.float64)[:3, 3]
             timings.placed += 1
 
     async def _store_found(self, c: Candidate, english: str) -> None:
@@ -656,10 +660,13 @@ class MemoryLocator:
             score=round(c.score, 3),
             det_score=round(c.det_score, 3),
             box=[round(v, 1) for v in c.box],
+            session=c.keyframe.session,
         )
         if c.position is None:
             return sighting
         sighting = replace(sighting, position=[round(float(v), 3) for v in c.position], world=c.world)
+        if c.camera is not None:
+            sighting = replace(sighting, seen_from=[round(float(v), 3) for v in c.camera])
         if current is not None and current.world == c.world:
             d = directions(c.position, current.pose, current.up)
             sighting = replace(sighting, directions=d.text, direction=d.as_dict())

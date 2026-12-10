@@ -126,7 +126,11 @@ function guide(e) {
   view.hidden = !streaming;
   const tracking = e.state === "tracking";
   view.classList.toggle("found", tracking);
-  lightArrow(tracking ? null : e.arrow || null);
+  // "scan": not sure which way (docs/38), turn slowly on the spot; "stop": no position. Neither lights an arrow.
+  const unsure = !tracking && (e.arrow === "scan" || e.arrow === "stop");
+  view.classList.toggle("scan", !tracking && e.arrow === "scan");
+  view.classList.toggle("stop", !tracking && e.arrow === "stop");
+  lightArrow(tracking || unsure ? null : e.arrow || null);
   $("guide-sr").textContent = tracking ? `${e.phrase}: ${t("found")}` : e.text || "";
 }
 $("guide-stop").addEventListener("click", async () => {
@@ -143,7 +147,7 @@ function guideMask(e) {
 function endGuide() {
   window.BasirGuide = null;
   lightArrow(null);
-  $("guide-arrows").classList.remove("found");
+  $("guide-arrows").classList.remove("found", "scan", "stop");
   $("guide-arrows").hidden = true;
 }
 function showHeard(text) { $("ask-heard").textContent = text; $("overlay-heard").textContent = text; }
@@ -202,6 +206,7 @@ function onEvent(e) {
     case "closed": onClosed(e.code); break;
     // Phase 4 guidance: phone.js draws the target (window.BasirGuide); here the card and the spoken lines.
     case "guide": guide(e); break;
+    case "guide_seen": vibrate([30, 30, 30]); if (e.say) showAnswer(e.say); break;
     case "guide_say": case "guide_moved": case "guide_next": case "guide_lost":
       if (e.say) showAnswer(e.say);
       break;

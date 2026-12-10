@@ -321,6 +321,9 @@ The user recorded a live walk (`datasets/phone_phone-uomc_20261210-090931`, 149 
   segment to an object stored by another goes through a guessed anchor. The answer still points, but adds "rough: the
   phone lost track of its position after seeing it, so this may be off". The estimator tracks which segments are
   joined by merges (`anchored`), and the same or merged segments get a plain answer.
+  **Changed on 2026-12-10 (docs/38):** a rough direction no longer lights an arrow. On the 19:10 walk, one rough arrow
+  in six pointed the wrong way. Guidance now asks the user to turn slowly and re-anchors the target once the camera
+  sees it.
 - **No direction from a stale pose.** While tracking was lost, the phone's last pose stayed "current" for 30 s, facing
   the way the user did before turning. A colour-only phone lost for 1.5 s now has no current pose. A question then
   hears "the phone has lost track of where you are… move the phone slowly", plus any sighting in words.

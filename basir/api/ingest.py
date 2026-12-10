@@ -46,8 +46,11 @@ from basir.api.protocol import DEVICE_ID, ProtocolError, decode_frame, valid_dev
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
 from basir.core.geometry import WEBXR_UP
+from basir.guidance.reacquire import LiveFrame, Target
+from basir.guidance.session import Trust, TrustLevel
 from basir.ingest.recorder import RecordedFrame, SessionRecorder, new_session_id, valid_session_id
 from basir.spatial.directions import POSE_MAX_AGE_S, CurrentPose
+from basir.spatial.walked import Trail
 
 LOST_POSE_S = 1.5  # a colour-only phone lost this long has no current pose
 
@@ -79,6 +82,7 @@ class IngestState:
     recordings: dict[str, SessionRecorder] = field(default_factory=dict)  # by device
     memory: Any = None  # basir.memory.service.KeyframeMemory, when the keyframe memory is on
     poses: dict[str, CurrentPose] = field(default_factory=dict)  # each phone's latest pose, for directions
+    trails: dict[str, Trail] = field(default_factory=dict)  # where each phone has walked, for walked paths (docs/38)
     guidance: Any = None  # basir.guidance.manager.GuidanceManager, when guidance is on
     # colour-only phones (docs/32): makes a ColourOnlyEstimator(device, session, sink); None = such frames get none
     estimate: Callable[[str, str, Callable[[QueuedFrame, str, str], None]], ColourOnlyEstimator] | None = None
@@ -109,6 +113,24 @@ class IngestState:
         anchor across a tracking drop lies between them (directions are then rough, docs/32)."""
         estimator = self.estimators.get(device)
         return estimator.anchored(session_a, session_b) if estimator is not None else True
+
+    def record_guide(self, device: str, event: dict[str, Any]) -> None:
+        """A guidance event sent to `device`: into its recording, if one is running (docs/38)."""
+        if (recorder := self.recordings.get(device)) is not None:
+            recorder.guide(event)
+
+    def trust_for(self, device: str) -> Trust:
+        """How far `device`'s pose can be trusted relative to a guidance target's sighting (docs/38): "lost" while
+        its tracker is lost, "rough" when a guessed anchor lies between the two segments, else "sure"."""
+
+        def trust(target: Target, frame: LiveFrame) -> TrustLevel:
+            if self.tracking_lost(device):
+                return "lost"
+            if target.session and frame.session and not self.anchored(device, target.session, frame.session):
+                return "rough"
+            return "sure"
+
+        return trust
 
     def stop_recording(self, device: str) -> dict[str, Any] | None:
         recorder = self.recordings.pop(device, None)
@@ -415,6 +437,8 @@ def _corrected(
     """A chained segment's guessed anchor was replaced by a merge's measurement: its stored keyframes and sightings
     are moved by `correction` when read (docs/32), and the live map moves the points that segment fused."""
     state.maps.correct(device, session, correction)
+    if (trail := state.trails.get(device)) is not None:
+        trail.correct(session, np.asarray(correction, dtype=np.float64))
     store = getattr(state.memory, "store", None)
     if store is None:
         return
@@ -461,8 +485,11 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
             tuple(header.up or WEBXR_UP),
             world,
         )
+        state.trails.setdefault(frame.device, Trail()).add(world, session, state.poses[frame.device].pose[:3, 3])
+        if (recorder := state.recordings.get(frame.device)) is not None and header.estimated:
+            recorder.estimated(header.timestamp, session, header.pose, header.intrinsics, header.up)
         if state.guidance is not None:
-            state.guidance.submit(frame, world)
+            state.guidance.submit(frame, world, session)
 
 
 async def _control(websocket: WebSocket, state: IngestState, session: DeviceSession, text: str) -> None:
@@ -489,9 +516,23 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         return
     device, kind = session.device, body.get("type")
     if kind == "status":
-        keys = ("battery", "charging", "pressure", "fps_target", "mode", "skipped", "rotation_source")
+        keys = ("battery", "charging", "pressure", "fps_target", "mode", "skipped", "rotation_source", "sensors")
         session.client_status = {k: body[k] for k in keys if k in body} | {"at": time.time()}
         estimator = state.estimators.get(device)
+        sensors = body.get("sensors")
+        if estimator is not None and body.get("rotation_source") == "none" and isinstance(sensors, dict):
+            # docs/38: the 2026-12-10 19:10 walk sent no gyroscope or gravity at all, and directions across every
+            # tracking drop were guesses. Say why, once per status, so the next walk's log shows the cause.
+            logger.warning(
+                "Phone %s sends no motion sensors (secure page %s, %s motion events, rotation rate %s, gravity %s,"
+                " orientation sensor %s): turns across a tracking drop are unknown, directions there are rough",
+                device,
+                sensors.get("secure"),
+                sensors.get("motion_events"),
+                sensors.get("rate"),
+                sensors.get("accel"),
+                sensors.get("sensor_error") or "not tried",
+            )
         if estimator is not None:  # one line per 10 s: the next recorded walk shows why frames were few or lost
             stats = estimator.stats()
             logger.info(

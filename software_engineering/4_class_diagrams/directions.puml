@@ -1,0 +1,87 @@
+@startuml
+!include ../_style.iuml
+title Reliable directions — classes (as built, docs/38, 2026-12-10)
+
+package "basir.spatial.walked" {
+  class Trail {
+    step_m = 0.25
+    world : str
+    points : list[ndarray]
+    sessions : list[str]
+    runs : list[int]
+    add(world, session, xyz)
+    correct(session, transform)
+  }
+  class "plan_walked()" as pw <<function>> {
+    trail, here, target, up, seen_from, grid
+    → waypoints | None
+  }
+  class "path_length()" as pl <<function>>
+}
+package "basir.spatial.validate" {
+  class Validation {
+    pose_bearing_deg
+    seen_bearing_deg
+    error_deg
+    pose_action / seen_action
+    arrow_ok
+    wrong_side
+  }
+  class "validate()\npixel_bearing()\naction_for()" as vf <<function>>
+}
+package "basir.spatial.navigation" {
+  class "next_step(path, pose, up, lookahead_m)\nlookahead_point()\nnearest_on_path()\nplan_path() (grid A*)" as nav <<function>>
+}
+package "basir.guidance" {
+  class GuidanceSession {
+    trust : Trust
+    trusted : sure | rough | lost
+    shown : arrow | scan | stop
+    _held(wanted, now)
+    _unsure(frame, now, level)
+    _keep_or_switch(new, frame)
+    _validate(check, frame, target)
+    _scanned(check, frame, now, validation)
+  }
+  class Target {
+    phrase, xyz, world
+    session
+    seen_from
+  }
+  class Reacquirer {
+    check(frame, target)
+    scan(frame, target, min_score)
+  }
+  class "scoring\nscore_events() · cross_segment()" as sc <<module>>
+}
+package "basir.api" {
+  class IngestState {
+    trails : dict[device, Trail]
+    trust_for(device) → Trust
+    record_guide(device, event)
+  }
+  class LiveMapRoutes {
+    trails
+    route_for(device) → Route
+  }
+}
+package "basir.ingest.recorder" {
+  class SessionRecorder {
+    estimated(t, segment, pose, K, up)
+    guide(event)
+  }
+}
+IngestState o-- Trail
+LiveMapRoutes --> pw : walked first
+LiveMapRoutes --> nav : grid fallback
+pw --> Trail
+GuidanceSession --> Target
+GuidanceSession --> Reacquirer
+GuidanceSession --> nav
+GuidanceSession --> vf
+vf --> Validation
+GuidanceSession ..> IngestState : trust_for
+IngestState --> SessionRecorder : record_guide / estimated
+sc ..> Validation
+note bottom of sc : scripts/eval_directions.py
+@enduml

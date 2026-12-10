@@ -1,0 +1,51 @@
+@startuml
+!include ../_style.iuml
+title Reliable directions — trust, turn and find, walked path, camera check (as built, docs/38, 2026-12-10)
+autonumber "<b>0"
+
+participant "Phone\nphone.js / ask.js" as phone
+participant "Ingest\n_fan_out" as ingest
+participant "IngestState\ntrails · trust_for" as state
+participant "GuidanceSession" as sess
+participant "LiveMapRoutes\nplan_walked → plan_path" as route
+participant "Reacquirer\ncheck / scan" as re
+participant "validate()\n(basir/spatial/validate.py)" as val
+participant "Recorder\nestimated.txt · guide.jsonl" as rec
+
+phone -> ingest : frame (+ gravity, gyroscope rotation, sensors in status)
+ingest -> state : poses[device]; trails[device].add(world, segment, camera)
+ingest -> rec : estimated(t, segment, pose, K, up)  (while recording)
+ingest -> sess : submit(frame, world, segment) → step(frame)
+sess -> state : trust(target, frame)
+alt lost (tracker lost ≥ 1.5 s)
+  sess --> phone : guide arrow «stop» + "Stop for a moment, I lost my place."
+  phone -> phone : no arrow, red edge
+else rough (a guessed join between the sighting's segment and the frame's)
+  sess --> phone : guide arrow «scan» + "Turn slowly on the spot …"
+  phone -> phone : no left/right; side arrows breathe blue
+  sess -> re : scan(frame, target)  every check: the detector on the whole frame
+  re --> sess : seen (box, 3D point from depth) | unknown
+  sess -> val : validate(target, box, K, pose, up)
+  sess --> phone : guide_check {error_deg, pose_action, seen_action, wrong_side}
+  opt two sightings within 0.5 m
+    sess -> sess : re-anchor: target = live point, segment = the frame's → trust sure
+    sess --> phone : guide_seen + "There it is."
+  end
+else sure
+  opt every 2 s
+    sess -> route : route(pose, target, up)
+    route -> route : plan_walked(trail, here, target, seen_from, grid)\nDijkstra on walked steps + clear shortcuts;\nelse A* on the floor grid
+    route --> sess : waypoints
+    sess -> sess : keep the current path unless ≥ 15 % shorter or ≥ 1 m off it
+  end
+  sess -> sess : next_step(path, look-ahead 1 m) → heading error\naction_for: forward ≤ 30° · left/right · back > 135°\nhold 0.5 s to leave forward or swap sides
+  sess --> phone : guide {arrow, trust: sure, step, path}
+  opt every check
+    sess -> re : check (projected spot) — every 4th out-of-view check: scan
+    re --> sess : found / tracked / seen with a box
+    sess -> val : validate → guide_check; picture ≥ 35° off twice → re-anchor
+  end
+end
+sess -> rec : every event → guide.jsonl
+note over val : scripts/eval_directions.py scores guide.jsonl per question, or the stored sightings\n(object placed from the same vs other segments; the box gives the true bearing)
+@enduml

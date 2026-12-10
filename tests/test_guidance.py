@@ -20,7 +20,7 @@ from basir.guidance.ask import AskGuide
 from basir.guidance.manager import GuidanceManager, GuidanceOptions, live_frame
 from basir.guidance.projection import depth_at, scale_intrinsics, view_of
 from basir.guidance.reacquire import LiveFrame, Reacquirer, Target, Tracker, mask_polygon
-from basir.guidance.session import GuidanceSession, bucket, choose_arrow, line, targets_from
+from basir.guidance.session import ARROW_HOLD_S, GuidanceSession, bucket, choose_arrow, line, targets_from
 from basir.spatial.directions import CurrentPose
 
 pytestmark = pytest.mark.anyio
@@ -302,13 +302,27 @@ def test_a_lit_arrow_stays_lit_near_its_edge() -> None:
     assert choose_arrow(130, "back") == "back" and choose_arrow(120, "back") == "right"
 
 
-async def test_every_guide_event_names_its_arrow_and_a_new_arrow_is_sent_at_once() -> None:
+async def test_every_guide_event_names_its_arrow_and_a_new_arrow_holds_before_it_shows() -> None:
     s = session(FakePerception([]))
     first = await s.step(frame(pose(90)), 0.0)  # the object is 90 degrees to the left
     assert first[0]["arrow"] == "left"
     assert await s.step(frame(pose(85)), 0.3) == []  # 5 degrees: same arrow, nothing new to send
-    turned = await s.step(frame(pose(0)), 0.6)  # facing it now
-    assert turned[0]["type"] == "guide" and turned[0]["arrow"] == "forward"
+    turned = await s.step(frame(pose(0)), 0.6)  # facing it now: forward at once (stopping late overshoots)
+    assert turned[0]["arrow"] == "forward"
+    away = await s.step(frame(pose(-90)), 0.9)  # now it is to the right: one frame is not enough (docs/38)
+    assert away == [] or away[0]["arrow"] == "forward"
+    held = await s.step(frame(pose(-90)), 0.91 + ARROW_HOLD_S)
+    assert held[0]["type"] == "guide" and held[0]["arrow"] == "right"
+
+
+async def test_a_one_frame_wobble_never_swaps_sides_or_leaves_forward() -> None:
+    for start, swings, kept in ((90, [90, -90, 90, -90, 90], "left"), (0, [0, 90, 0, -90, 0], "forward")):
+        s = session(FakePerception([]))
+        await s.step(frame(pose(start)), 0.0)
+        shown = []
+        for i, yaw in enumerate(swings):  # tracking noise: one-frame swings
+            shown += [e["arrow"] for e in await s.step(frame(pose(yaw)), 0.3 * (i + 1)) if e["type"] == "guide"]
+        assert set(shown) <= {kept}
 
 
 def test_lines_follow_the_language() -> None:

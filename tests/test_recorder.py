@@ -266,3 +266,17 @@ def test_without_the_token_a_second_connection_is_still_refused(client: TestClie
     ):
         ws.receive_text()
     assert refused.value.code == 1008
+
+
+def test_estimated_poses_and_guidance_events_are_recorded_for_scoring(tmp_path: Path) -> None:
+    recorder = SessionRecorder(tmp_path, "realme-14")
+    pose = np.eye(4).reshape(-1).tolist()
+    k = {"fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480}
+    recorder.estimated(1.5, "phone_x.s2", pose, k, [0.0, -1.0, 0.0])
+    recorder.estimated(1.6, "phone_x.s2", None, k, None)  # no pose: nothing to write
+    recorder.guide({"type": "guide", "arrow": "scan", "trust": "rough", "say": "استدر ببطء"})
+    recorder.close()
+    lines = [x for x in (recorder.root / "estimated.txt").read_text().splitlines() if not x.startswith("#")]
+    assert len(lines) == 1 and lines[0].split()[:2] == ["1.500000", "phone_x.s2"] and len(lines[0].split()) == 27
+    events = [json.loads(x) for x in (recorder.root / "guide.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert events == [{"type": "guide", "arrow": "scan", "trust": "rough", "say": "استدر ببطء"}]

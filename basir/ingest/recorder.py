@@ -12,6 +12,9 @@
         t_wall.txt               every frame: t <server wall-clock receipt time>
         imu.txt                  frames with phone sensors: t gx gy gz qx qy qz qw (gravity in camera axes and
                                  the gyroscope's rotation quaternion, "-" for a missing one; docs/32)
+        estimated.txt            colour-only frames: the server's estimate, t segment T_world_cam(16) fx fy cx cy
+                                 w h up (docs/38)
+        guide.jsonl              every guidance event sent to the phone, one JSON object a line (docs/38)
         intrinsics.json          fx fy cx cy width height depth_scale, from the first frame that has them
         session.json             device, session id, start, frame counts
 
@@ -111,11 +114,13 @@ class SessionRecorder:
         self.dropped = 0
         self.error: str | None = None
         self._size: tuple[int, int] | None = None
-        self._queue: queue.Queue[RecordedFrame | None] = queue.Queue(QUEUE_FRAMES)
+        self._queue: queue.Queue[RecordedFrame | tuple[str, str] | None] = queue.Queue(QUEUE_FRAMES)
+        names = ("rgb", "depth", "groundtruth", "associations", "associations_with_gt", "t_wall", "imu", "estimated")
         self._files = {
             name: open(self.root / f"{name}.txt", "a", encoding="utf-8")  # noqa: SIM115 - closed in close()
-            for name in ("rgb", "depth", "groundtruth", "associations", "associations_with_gt", "t_wall", "imu")
+            for name in names
         }
+        self._files["guide"] = open(self.root / "guide.jsonl", "a", encoding="utf-8")  # noqa: SIM115
         if not self.resumed:
             self._header()
         self._thread = threading.Thread(target=self._run, name=f"recorder-{device}", daemon=True)
@@ -128,6 +133,34 @@ class SessionRecorder:
         """Queue one frame (never blocks)."""
         try:
             self._queue.put_nowait(frame)
+        except queue.Full:
+            self.dropped += 1
+
+    def estimated(
+        self,
+        timestamp: float,
+        session: str,
+        pose: list[float] | None,
+        intrinsics: dict[str, float] | None,
+        up: list[float] | None,
+    ) -> None:
+        """The server's colour-only estimate for a recorded frame (docs/38): its tracking segment, T_world_cam, the
+        intrinsics it assumed and the world's up, so a walk can be scored offline exactly as it was guided."""
+        if pose is None:
+            return
+        k = intrinsics or {}
+        intr = " ".join(f"{float(k.get(n, 0)):.3f}" for n in ("fx", "fy", "cx", "cy", "width", "height"))
+        u = " ".join(f"{float(v):.5f}" for v in (up or (0.0, -1.0, 0.0)))
+        line = f"{timestamp:.6f} {session} {' '.join(f'{float(v):.6f}' for v in pose)} {intr} {u}"
+        self._put(("estimated", line))
+
+    def guide(self, event: dict[str, Any]) -> None:
+        """One guidance event sent to the phone (arrow, spoken line, check), as a JSON line."""
+        self._put(("guide", json.dumps(event, default=float, ensure_ascii=False)))
+
+    def _put(self, item: tuple[str, str]) -> None:
+        try:
+            self._queue.put_nowait(item)
         except queue.Full:
             self.dropped += 1
 
@@ -161,7 +194,11 @@ class SessionRecorder:
     def _run(self) -> None:
         try:
             while (frame := self._queue.get()) is not None:
-                self._write(frame)
+                if isinstance(frame, tuple):
+                    self._files[frame[0]].write(frame[1] + "\n")
+                    self._files[frame[0]].flush()
+                else:
+                    self._write(frame)
         except Exception as e:  # a full disk or a dropped USB drive: stop, keep what is written
             logger.exception("Recording %s failed", self.device)
             self.error = f"{type(e).__name__}: {e}"
@@ -214,6 +251,7 @@ class SessionRecorder:
             "associations_with_gt": "# t_rgb rgb t_depth depth t_gt tx ty tz qx qy qz qw",
             "t_wall": "# timestamp server_wall_clock_receipt",
             "imu": "# timestamp gravity_x gravity_y gravity_z (camera axes) rotation_qx qy qz qw (gyroscope)",
+            "estimated": "# colour-only estimate: t segment T_world_cam(16, row-major) fx fy cx cy w h up_x y z",
         }
         for name, header in headers.items():
             self._files[name].write(header + "\n")

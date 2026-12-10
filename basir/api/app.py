@@ -169,11 +169,15 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             catalogue.start()
         app.state.catalogue = catalogue
         if memory is not None and settings.guidance:
-            routes = LiveMapRoutes(maps)
+            routes = LiveMapRoutes(maps, app.state.ingest.trails)
             guidance = GuidanceManager(
-                memory.perception, GuidanceOptions.from_settings(settings), route_for=routes.route_for
+                memory.perception,
+                GuidanceOptions.from_settings(settings),
+                route_for=routes.route_for,
+                trust_for=app.state.ingest.trust_for,
             )
             guidance.on_outcome = GuidanceOutcomes(memory.store, app.state.ingest, load_nouns())
+            guidance.on_event = app.state.ingest.record_guide
             app.state.ingest.guidance = guidance
             app.state.ask.guide = AskGuide(guidance, app.state.ingest)
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)

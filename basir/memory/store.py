@@ -116,6 +116,7 @@ class Remembered:
     keyframe_id: str | None
     box: tuple[float, ...]
     source: str
+    camera: tuple[float, float, float] | None = None  # where the camera stood when it saw it, in `world`
 
 
 @dataclass(frozen=True)
@@ -549,8 +550,9 @@ class MemoryStore:
         segments) when given; positions moved by the session's t_world_session into its world."""
         sql = (
             "SELECT s.id, s.label, coalesce(m.world, s.session), s.xyz, s.score, extract(epoch from s.t_wall),"
-            " s.device, s.session, s.keyframe_id::text, s.box, s.source, m.t_world_session"
+            " s.device, s.session, s.keyframe_id::text, s.box, s.source, m.t_world_session, k.pose"
             " FROM object_sightings s LEFT JOIN memory_sessions m ON m.session = s.session"
+            " LEFT JOIN keyframes k ON k.id = s.keyframe_id"
             " WHERE s.label = ANY(%s) AND NOT s.stale"
         )
         args: list[Any] = [list(labels)]
@@ -567,9 +569,12 @@ class MemoryStore:
         out = []
         for r in rows:
             xyz = np.asarray(r[3], dtype=np.float64)
-            if r[11] is not None:
-                t = np.asarray(r[11], dtype=np.float64).reshape(4, 4)
-                xyz = t[:3, :3] @ xyz + t[:3, 3]
+            t = np.asarray(r[11], dtype=np.float64).reshape(4, 4) if r[11] is not None else np.eye(4)
+            xyz = t[:3, :3] @ xyz + t[:3, 3]
+            camera = None
+            if len(r) > 12 and r[12] is not None and len(r[12]) == 16:
+                c = t @ np.asarray(r[12], dtype=np.float64).reshape(4, 4)[:, 3]
+                camera = (float(c[0]), float(c[1]), float(c[2]))
             out.append(
                 Remembered(
                     int(r[0]),
@@ -583,6 +588,7 @@ class MemoryStore:
                     r[8],
                     tuple(float(v) for v in (r[9] or [])),
                     r[10],
+                    camera,
                 )
             )
         return out

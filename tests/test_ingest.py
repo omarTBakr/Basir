@@ -146,8 +146,9 @@ def test_posed_frames_reach_guidance_with_the_phone_world(client: TestClient) ->
         def __init__(self) -> None:
             self.got: list[tuple[str, int, str]] = []
 
-        def submit(self, frame, world: str) -> None:  # type: ignore[no-untyped-def]
+        def submit(self, frame, world: str, session: str = "") -> None:  # type: ignore[no-untyped-def]
             self.got.append((frame.device, frame.header.seq, world))
+            self.session = session
 
         def view(self, device: str) -> None:
             return None
@@ -162,6 +163,8 @@ def test_posed_frames_reach_guidance_with_the_phone_world(client: TestClient) ->
         ws.receive_text()
     state.guidance = None
     assert recorder.got == [("guide-a", 1, "tum-freiburg1")]
+    assert recorder.session  # the memory session of the pose, for how far guidance can trust it (docs/38)
+    assert len(state.trails["guide-a"]) == 1  # where the phone has walked, for walked paths
 
 
 def test_an_ar_restart_gets_its_own_memory_session() -> None:

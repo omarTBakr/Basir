@@ -26,7 +26,7 @@ from basir.api.rgbd import decode_depth
 from basir.core.geometry import WEBXR_UP
 from basir.core.priority import GUIDANCE, WORKER_CALLER
 from basir.guidance.reacquire import LiveFrame, Perception, Reacquirer, Target, Tracker
-from basir.guidance.session import GuidanceSession, Route
+from basir.guidance.session import GuidanceSession, Route, Trust
 
 logger = logging.getLogger(__name__)
 
@@ -68,13 +68,13 @@ class _Active:
     sink: Sink
     say: Say | None
     task: asyncio.Task[None] | None = None
-    frame: tuple[QueuedFrame, str] | None = None
+    frame: tuple[QueuedFrame, str, str] | None = None  # (frame, world, memory session of its pose)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     last_frame: float = field(default_factory=time.time)
     shown: dict[str, Any] = field(default_factory=dict)  # newest guide / mask event, for the Live tab
 
 
-def live_frame(frame: QueuedFrame, world: str) -> LiveFrame | None:
+def live_frame(frame: QueuedFrame, world: str, session: str = "") -> LiveFrame | None:
     """What guidance needs from a received frame; None without a pose or intrinsics."""
     header = frame.header
     if header.pose is None or header.intrinsics is None:
@@ -94,6 +94,7 @@ def live_frame(frame: QueuedFrame, world: str) -> LiveFrame | None:
         depth,
         tuple(header.up or WEBXR_UP),  # type: ignore[arg-type]
         world,
+        session,
     )
 
 
@@ -103,11 +104,15 @@ class GuidanceManager:
         perception: Perception,
         options: GuidanceOptions | None = None,
         route_for: Callable[[str], Route | None] | None = None,
+        trust_for: Callable[[str], Trust | None] | None = None,
     ) -> None:
         self.perception = perception
         self.options = options or GuidanceOptions()
         self.active: dict[str, _Active] = {}
         self.route_for = route_for  # device -> floor-path planner on its map (docs/32), or plain directions
+        self.trust_for = trust_for  # device -> how sure its pose is relative to a sighting (docs/38), or always sure
+        # (device, event): every event sent, e.g. into the device's recording for scripts/eval_directions.py
+        self.on_event: Callable[[str, dict[str, Any]], None] | None = None
         # (device, phrase, kind "found" or "moved", world xyz, world): remember where the object is, or is no more
         self.on_outcome: Callable[[str, str, str, list[float], str], None] | None = None
 
@@ -129,7 +134,9 @@ class GuidanceManager:
             timeout_s=o.timeout_s,
             confirm_checks=o.confirm_checks,
             route=self.route_for(device) if self.route_for is not None else None,
+            trust=self.trust_for(device) if self.trust_for is not None else None,
         )
+        session.on_validation = _validation_metrics
         active = _Active(session, sink, say)
         active.task = asyncio.create_task(self._run(device, active))
         self.active[device] = active
@@ -147,10 +154,10 @@ class GuidanceManager:
         for a in self.active.values():
             a.session.check_every_s = 1 / hz
 
-    def submit(self, frame: QueuedFrame, world: str) -> None:
+    def submit(self, frame: QueuedFrame, world: str, session: str = "") -> None:
         active = self.active.get(frame.device)
         if active is not None:
-            active.frame = (frame, world)
+            active.frame = (frame, world, session)
             active.wake.set()
 
     def stop(self, device: str, why: str) -> None:
@@ -208,14 +215,15 @@ class GuidanceManager:
                         for event in events:
                             await self._send(active, event)
                     continue
-                queued, world = active.frame
+                queued, world, memory_session = active.frame
                 last_seq, active.last_frame = queued.header.seq, now
-                frame = await asyncio.to_thread(live_frame, queued, world)
+                frame = await asyncio.to_thread(live_frame, queued, world, memory_session)
                 if frame is None:
                     continue
                 checked = len(session.stats.checks)
                 for event in await session.step(frame, now):
                     await self._send(active, event)
+                    self._record(device, event, frame)
                     self._outcome(device, session, event, world)
                 _observe(session, checked)
         except asyncio.CancelledError:
@@ -228,6 +236,14 @@ class GuidanceManager:
             if self.active.get(device) is active:
                 del self.active[device]
                 self._share()
+
+    def _record(self, device: str, event: dict[str, Any], frame: LiveFrame) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(device, event | {"wall": frame.wall, "seq": frame.seq, "session": frame.session})
+        except Exception:  # recording is a bonus
+            logger.exception("Recording a guidance event for %s failed", device)
 
     def _outcome(self, device: str, session: GuidanceSession, event: dict[str, Any], world: str) -> None:
         kind = {"guide_found": "found", "guide_moved": "moved"}.get(event["type"])
@@ -273,6 +289,16 @@ def _observe(session: GuidanceSession, before: int) -> None:
     first_found = len(session.stats.founds) == 1 and any(kind == "found" for kind, _ in new)
     if first_found and session.stats.found_at is not None:
         GUIDANCE_TIME_TO_FOUND.observe(session.stats.found_at - session.stats.started)
+
+
+def _validation_metrics(v: dict[str, Any]) -> None:
+    """Direction error and arrow agreement of one check that saw the object (docs/38)."""
+    try:
+        from basir.api.metrics import DIRECTION_ARROWS, DIRECTION_ERROR
+    except Exception:  # metrics are optional here (tests, scripts)
+        return
+    DIRECTION_ERROR.labels(v["trust"]).observe(abs(float(v["error_deg"])))
+    DIRECTION_ARROWS.labels("wrong_side" if v["wrong_side"] else "right" if v["arrow_ok"] else "off").inc()
 
 
 def _count(kind: str) -> None:

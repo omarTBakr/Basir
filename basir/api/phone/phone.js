@@ -186,7 +186,7 @@
 
   function setStreamText(text) { if ($("overlay-text").textContent !== text) $("overlay-text").textContent = text; }
   // The one status line while streaming: plain words, and where the depth comes from.
-  const statusLine = () => t(mode === "ar" && hasDepthMode ? "stream-depth" : "stream-laptop");
+  const statusLine = () => sensorsMsg || t(mode === "ar" && hasDepthMode ? "stream-depth" : "stream-laptop");
 
   function openSocket() {
     return new Promise((resolve, reject) => {
@@ -253,14 +253,25 @@
     $("fps-target").textContent = fps.toFixed(1);
   }
 
+  let streamSince = 0, sensorsWarned = false, sensorsMsg = "";
   function sendStatus() {
     if (!ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify({ type: "status", battery: battery ? battery.level : null, charging: battery ? battery.charging : null,
                              pressure, fps_target: Math.round(fps * 10) / 10, mode, skipped,
-                             rotation_source: rotationSource }));
+                             rotation_source: rotationSource, sensors }));
+    // Camera mode without any motion sensor: say so on screen, once, with how to turn them on.
+    if (mode === "camera" && rotationSource === "none" && !sensorsWarned && Date.now() - streamSince > 5000) {
+      sensorsWarned = true;
+      sensorsMsg = sensors.secure
+        ? "Motion sensors are off: directions after a turn can't be trusted. Chrome: ⋮ → Site settings → Motion sensors → Allow, then reload."
+        : "Motion sensors need a secure page: open the https:// address and reload.";
+      setStreamText(statusLine());
+    }
+    if (sensorsMsg && rotationSource !== "none") { sensorsMsg = ""; setStreamText(statusLine()); }
   }
 
   function streamStarted(kind) {
+    streamSince = Date.now(); sensorsWarned = false;
     mode = kind; maxFps = kind === "ar" ? AR_FPS : CAMERA_FPS; fps = maxFps; latency = null;
     wake.hold("stream");
     clearInterval(adaptTimer); clearInterval(statusTimer);
@@ -342,7 +353,12 @@
   // was held level. accelerationIncludingGravity points up at rest (device axes: x right, y to the top, z out of
   // the screen); turned by the screen rotation, then into OpenCV camera axes (x right, y down, z out of the back).
   let gravity = null, gSmooth = null;
+  // What the motion sensors do, sent with each status (docs/38): a walk with none of them gives rough directions.
+  const sensors = { secure: window.isSecureContext, motion_events: 0, rate: false, accel: false, sensor_error: null };
   window.addEventListener("devicemotion", (ev) => {
+    sensors.motion_events += 1;
+    sensors.rate = sensors.rate || !!(ev.rotationRate && ev.rotationRate.alpha != null);
+    sensors.accel = sensors.accel || !!(ev.accelerationIncludingGravity && ev.accelerationIncludingGravity.x != null);
     const a = ev.accelerationIncludingGravity;
     if (!a || a.x == null) return;
     gSmooth = gSmooth ? gSmooth.map((v, i) => 0.85 * v + 0.15 * [a.x, a.y, a.z][i]) : [a.x, a.y, a.z];
@@ -368,10 +384,14 @@
     if ("RelativeOrientationSensor" in window) {
       const sensor = new RelativeOrientationSensor({ frequency: 30, referenceFrame: "screen" });
       sensor.addEventListener("reading", () => { if (sensor.quaternion) { rotation = qround(sensor.quaternion); rotationSource = "sensor"; } });
-      sensor.addEventListener("error", () => { if (rotationSource === "sensor") rotationSource = "none"; rotation = null; });
+      sensor.addEventListener("error", (ev) => {
+        sensors.sensor_error = (ev.error && (ev.error.name || ev.error.message)) || "error";
+        if (rotationSource === "sensor") rotationSource = "none";
+        rotation = null;
+      });
       sensor.start();
-    }
-  } catch (e) { /* not allowed here: the rotation rate below */ }
+    } else sensors.sensor_error = "not in this browser";
+  } catch (e) { sensors.sensor_error = e.name || String(e); /* not allowed here: the rotation rate below */ }
   window.addEventListener("devicemotion", (ev) => {
     if (rotationSource === "sensor") return;
     const r = ev.rotationRate;

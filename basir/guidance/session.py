@@ -5,6 +5,15 @@
        └──────lost────────┘
     guiding ──missing x N──▶ moved ──▶ next target (guiding) | done
 
+How sure a direction is (`trust`, docs/38) decides what the phone shows while guiding:
+  sure   the pose is measured relative to the sighting: one of the four arrows, along the floor path;
+  rough  a guessed anchor (a tracking drop) lies between them, so left/right may be swapped: no arrow, "turn slowly
+         on the spot"; the detector looks at the whole frame and, once it sees the object twice in the same place,
+         the target is re-anchored in the current pose and the arrows come back;
+  lost   no current pose: "stop", no arrow.
+Every check that sees the object compares the pose's bearing with the picture's (basir.spatial.validate): the
+direction's error, logged and sent with the event; a large error re-anchors the target too.
+
 `step(frame, now)` is called with each live frame (the manager passes the newest one; the evaluation passes every
 frame in replay time) and returns the events to send. Directions cost nothing and are throttled; a perception check
 (re-acquire or track) runs at most every `check_every_s`. Spoken lines are fixed templates in the asker's language,
@@ -14,7 +23,7 @@ so they are instant and need no LLM.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import time
 from typing import Any, Literal
 
@@ -22,10 +31,15 @@ import numpy as np
 
 from basir.guidance.reacquire import Check, LiveFrame, Reacquirer, Target, Tracker, mask_polygon
 from basir.spatial.directions import AHEAD_DEG, BEHIND_DEG, directions
-from basir.spatial.navigation import NextStep, next_step
+from basir.spatial.navigation import NextStep, nearest_on_path, next_step
+from basir.spatial.validate import validate
+from basir.spatial.walked import path_length
 
 # (T_world_cam, target, up) -> floor waypoints from the phone to beside the target, or None (no map / no path)
 Route = Callable[[np.ndarray, Target, tuple[float, float, float]], list[np.ndarray] | None]
+TrustLevel = Literal["sure", "rough", "lost"]
+# (target, frame) -> how far the frame's pose can be trusted relative to the target's sighting
+Trust = Callable[[Target, LiveFrame], TrustLevel]
 
 State = Literal["guiding", "tracking", "done"]
 NEAR_M = 0.6
@@ -35,6 +49,14 @@ GUIDE_DISTANCE_M = 0.3
 CONFIRM_M = 0.25  # two found checks this close together confirm "Found it"
 REPLAN_S = 2.0  # the floor path is planned again at most this often
 DIRECT_M = 1.5  # this close to the object, or with a straight path, plain directions replace the path
+LOOKAHEAD_M = 1.0  # the arrow aims at the path this far ahead (pure pursuit), not at the next corner
+ARROW_HOLD_S = 0.5  # a new arrow must be called for this long before it replaces the lit one
+KEEP_PATH = 0.85  # a re-planned path replaces the current one only if this much shorter ...
+OFF_PATH_M = 1.0  # ... or once the phone is this far off the current one
+SCAN_SCORE = 0.45  # a whole-frame detection this confident counts as seeing the object
+SCAN_AGREE_M = 0.5  # two whole-frame sightings this close together re-anchor the target
+REANCHOR_DEG = 35.0  # a sure direction this far from what the picture shows is re-anchored too
+SCAN_EVERY = 4  # while sure and the target is out of view, every this many checks looks at the whole frame
 
 LINES = {
     "found": {"en": "Found it.", "ar": "وجدته."},
@@ -44,6 +66,15 @@ LINES = {
     "gone": {"en": "I can't see it where I saw it.", "ar": "لا أراه حيث رأيته."},
     "lost": {"en": "I lost it. Turn back a little.", "ar": "فقدته. ارجع قليلًا."},
     "timeout": {"en": "I'll stop guiding now.", "ar": "سأتوقف عن الإرشاد الآن."},
+    "scan": {
+        "en": "I'm not sure which way it is. Turn slowly on the spot and I'll tell you when I see it.",
+        "ar": "لست متأكدًا من الاتجاه. استدر ببطء في مكانك وسأخبرك عندما أراه.",
+    },
+    "stop": {
+        "en": "Stop for a moment, I lost my place. Move the phone slowly.",
+        "ar": "توقف لحظة، فقدت موقعي. حرّك الهاتف ببطء.",
+    },
+    "seen_it": {"en": "There it is.", "ar": "أراه الآن."},
 }
 WHERE = {
     "near": {"en": "It's right next to you.", "ar": "إنه بجانبك تمامًا."},
@@ -68,6 +99,7 @@ WHERE = {
 
 
 Arrow = Literal["forward", "left", "right", "back"]
+Shown = Literal["forward", "left", "right", "back", "scan", "stop"]  # what the phone shows: an arrow or a state
 ARROW_FORWARD_DEG = 30.0  # |bearing| up to this: walk forward
 ARROW_BACK_DEG = 135.0  # beyond this: turn back; in between: left or right
 ARROW_HYSTERESIS_DEG = 10.0  # a lit arrow stays lit until the bearing is this far past its edge
@@ -125,6 +157,9 @@ class Stats:
     found_at: float | None = None
     founds: list[Check] = field(default_factory=list)
     moved: int = 0
+    validations: list[dict[str, Any]] = field(default_factory=list)  # pose vs picture, each check that saw it
+    trust: dict[str, int] = field(default_factory=dict)  # guide steps per trust level
+    reanchored: int = 0
 
 
 class GuidanceSession:
@@ -144,6 +179,7 @@ class GuidanceSession:
         now: float | None = None,
         confirm_checks: int = 2,
         route: Route | None = None,
+        trust: Trust | None = None,
     ) -> None:
         if not targets:
             raise ValueError("guidance needs at least one target")
@@ -174,6 +210,14 @@ class GuidanceSession:
         self.path: list[np.ndarray] | None = None
         self._planned = -1e9
         self._planned_for = -1  # target index the path leads to
+        self._planned_for_path = -1
+        self.trust = trust
+        self.trusted: TrustLevel = "sure"
+        self.shown: Shown | None = None  # what the phone shows now (an arrow, "scan" or "stop")
+        self._candidate: tuple[Arrow, float] | None = None  # an arrow waiting out ARROW_HOLD_S
+        self._seen: Check | None = None  # the last whole-frame sighting, waiting for a second one
+        self._out_of_view = 0
+        self.on_validation: Callable[[dict[str, Any]], None] | None = None
 
     @property
     def target(self) -> Target:
@@ -214,12 +258,30 @@ class GuidanceSession:
         if now - self._planned >= REPLAN_S or self._planned_for != self.index:
             self._planned, self._planned_for = now, self.index
             try:
-                self.path = self.route(frame.pose, self.target, frame.up)
+                new = self.route(frame.pose, self.target, frame.up)
             except Exception:  # no floor map yet, or a degenerate one: plain directions
-                self.path = None
+                new = None
+            self.path = self._keep_or_switch(new, frame)
         if self.path is None or len(self.path) <= 2 or distance < DIRECT_M:
             return None
-        return next_step(self.path, frame.pose, frame.up)
+        return next_step(self.path, frame.pose, frame.up, lookahead_m=LOOKAHEAD_M)
+
+    def _keep_or_switch(self, new: list[np.ndarray] | None, frame: LiveFrame) -> list[np.ndarray] | None:
+        """Keep the path being walked unless the new one is clearly shorter or the phone has left it: a path that
+        swings from one side of the room to the other every re-plan swings the arrows with it."""
+        old = self.path
+        if old is None or new is None or len(old) < 2 or self._planned_for_path != self.index:
+            self._planned_for_path = self.index
+            return new
+        here = frame.pose[:3, 3]
+        up = np.asarray(frame.up, np.float64)
+        up = up / np.linalg.norm(up)
+        i, t, off = nearest_on_path(old, here, up)
+        if off > OFF_PATH_M:
+            return new
+        point = old[i] + t * (old[i + 1] - old[i])
+        rest = path_length([here, point, *old[i + 1 :]], frame.up)
+        return new if path_length(new, frame.up) < KEEP_PATH * rest else old
 
     def replan(self) -> None:
         """Plan the path again on the next frame (the phone's "Re-plan" / "I'm lost")."""
@@ -227,29 +289,76 @@ class GuidanceSession:
         self._last_guide = None
         self._bucket = None
         self.arrow = None
+        self.shown = None
+        self._candidate = None
+        self.path = None
         self._last_spoken = -1e9
 
+    def _held(self, wanted: Arrow, now: float) -> Arrow:
+        """The arrow to light: `wanted` once it has been called for `ARROW_HOLD_S`. At once for the first arrow, and
+        for "forward" while turning towards it (the user is doing what was asked: stopping late overshoots); the hold
+        is for leaving "forward" and for swapping sides, where a one-frame wobble would mislead."""
+        if self.arrow is None or wanted == self.arrow or (wanted == "forward" and self.arrow in ("left", "right")):
+            self._candidate = None
+            return wanted
+        if self._candidate is None or self._candidate[0] != wanted:
+            self._candidate = (wanted, now)
+        return wanted if now - self._candidate[1] >= ARROW_HOLD_S else self.arrow
+
+    def _unsure(self, frame: LiveFrame, now: float, level: TrustLevel) -> list[dict[str, Any]]:
+        """No arrow while the direction cannot be trusted: "turn slowly on the spot" (rough) or "stop" (lost)."""
+        shown: Shown = "scan" if level == "rough" else "stop"
+        events: list[dict[str, Any]] = []
+        if shown != self.shown or self._last_guide is None or now - self._last_guide[0] >= 1.0:
+            self._last_guide = (now, 0.0, 0.0)
+            self.shown, self.arrow, self._candidate = shown, None, None
+            events.append(
+                {
+                    "type": "guide",
+                    "phrase": self.phrase,
+                    "state": self.state,
+                    "arrow": shown,
+                    "trust": level,
+                    "text": line(shown, "en"),
+                    "position": [round(float(v), 3) for v in self.target.xyz],
+                    "world": self.target.world,
+                    "camera": [round(float(v), 3) for v in frame.pose[:3, 3]],
+                    "up": [float(v) for v in frame.up],
+                }
+            )
+        if shown != self._bucket and now - self._last_spoken >= min(self.speak_every_s, 2.0):
+            self._bucket = shown
+            events.append(self._said({"type": "guide_say", "phrase": self.phrase}, shown, now, force=True))
+        return events
+
     def _guide(self, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
+        level = self.trust(self.target, frame) if self.trust is not None else "sure"
+        self.trusted = level
+        self.stats.trust[level] = self.stats.trust.get(level, 0) + 1
+        if level != "sure" and self.state == "guiding":
+            return self._unsure(frame, now, level)
         d = directions(self.target.xyz, frame.pose, frame.up)
         step = self._step(frame, now, d.distance_m)
         events: list[dict[str, Any]] = []
         last = self._last_guide
-        arrow = choose_arrow(step.heading_error_deg if step is not None else d.bearing_deg, self.arrow)
+        wanted = choose_arrow(step.heading_error_deg if step is not None else d.bearing_deg, self.arrow)
+        arrow = self._held(wanted, now)
         if last is None or (
             now - last[0] >= GUIDE_MIN_S
             and (
-                arrow != self.arrow
+                arrow != self.shown
                 or abs(d.bearing_deg - last[1]) >= GUIDE_BEARING_DEG
                 or abs(d.distance_m - last[2]) >= GUIDE_DISTANCE_M
             )
         ):
             self._last_guide = (now, d.bearing_deg, d.distance_m)
-            self.arrow = arrow
+            self.arrow = self.shown = arrow
             event = {
                 "type": "guide",
                 "phrase": self.phrase,
                 "state": self.state,
                 "arrow": arrow,
+                "trust": level,
                 "text": d.text,
                 "position": [round(float(v), 3) for v in self.target.xyz],
                 "world": self.target.world,
@@ -280,17 +389,73 @@ class GuidanceSession:
 
     async def _check(self, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
         started = time.perf_counter()
+        target = self.target
         if self.state == "tracking":
-            check = await self.tracker.step(frame, self.target)
+            check = await self.tracker.step(frame, target)
+        elif self.trusted == "lost":
+            return []  # no pose: nothing to check against
+        elif self.trusted == "rough":
+            check = await self.reacquirer.scan(frame, target, SCAN_SCORE)  # its projected spot may be wrong
         else:
-            check = await self.reacquirer.check(frame, self.target)
+            check = await self.reacquirer.check(frame, target)
+            if check.kind == "unknown" and not check.view.in_view:
+                self._out_of_view += 1
+                if self._out_of_view % SCAN_EVERY == 0:  # out of view by the pose: is it really?
+                    check = await self.reacquirer.scan(frame, target, SCAN_SCORE)
         check.seconds = time.perf_counter() - started
         self.last_check = check
         if check.kind != "unknown":
             self.stats.checks.append((check.kind, check.seconds))
+        validation = self._validate(check, frame, target)
+        events = [{"type": "guide_check", "phrase": self.phrase, "check": validation}] if validation else []
         if self.state == "tracking":
-            return self._tracked(check, frame, now)
-        return self._reacquired(check, frame, now)
+            return events + self._tracked(check, frame, now)
+        if check.kind == "seen":
+            return events + self._scanned(check, frame, now, validation)
+        return events + self._reacquired(check, frame, now)
+
+    def _validate(self, check: Check, frame: LiveFrame, target: Target) -> dict[str, Any] | None:
+        """Pose vs picture for a check that saw the object (basir.spatial.validate)."""
+        if check.box is None or check.kind not in ("found", "tracked", "seen"):
+            return None
+        v = validate(target.xyz, check.box, frame.K, frame.pose, frame.up).as_dict()
+        v |= {"kind": check.kind, "trust": self.trusted, "wall": frame.wall, "seq": frame.seq}
+        self.stats.validations.append(v)
+        if self.on_validation is not None:
+            self.on_validation(v)
+        return v
+
+    def _scanned(
+        self, check: Check, frame: LiveFrame, now: float, validation: dict[str, Any] | None
+    ) -> list[dict[str, Any]]:
+        """A whole-frame sighting. Two in a row at the same spot re-anchor the target in the current pose, when the
+        direction was rough or the picture disagrees with it; the arrows then follow the picture."""
+        previous, self._seen = self._seen, check
+        if check.position is None:
+            return []
+        agree = (
+            previous is not None
+            and previous.position is not None
+            and float(np.linalg.norm(previous.position - check.position)) <= SCAN_AGREE_M
+        )
+        if not agree:
+            self.check_now()
+            return []
+        disagrees = validation is not None and abs(float(validation["error_deg"])) > REANCHOR_DEG
+        if self.trusted == "sure" and not disagrees:
+            return []
+        t = self.target
+        self.targets[self.index] = replace(t, xyz=np.asarray(check.position), session=frame.session, seen_from=None)
+        self.stats.reanchored += 1
+        self._seen, self._missing, self._bucket, self._last_guide, self.path = None, 0, None, None, None
+        self._planned = -1e9
+        event = {
+            "type": "guide_seen",
+            "phrase": self.phrase,
+            "position": [round(float(v), 3) for v in check.position],
+            "check": validation,
+        }
+        return [self._said(event, "seen_it", now, force=True)]
 
     def _reacquired(self, check: Check, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
         if check.kind == "found" and not self._confirmed(check):
@@ -302,7 +467,8 @@ class GuidanceSession:
             self.stats.founds.append(check)
             if check.position is not None:  # the live 3D point is better than the memory's estimate: guide to it
                 t = self.target
-                self.targets[self.index] = Target(t.phrase, np.asarray(check.position), t.world, t.keyframe_id, t.seen)
+                live = np.asarray(check.position)
+                self.targets[self.index] = replace(t, xyz=live, session=frame.session or t.session)
             if self.stats.found_at is None:
                 self.stats.found_at = now
             self._found_since = now
@@ -394,7 +560,15 @@ def _metres(distance: float) -> str:
 def targets_from(sightings: list[Any], phrase_en: str, world: str) -> list[Target]:
     """Guidance targets from a `FindResult`'s sightings: those with a position in `world`, best first."""
     return [
-        Target(phrase_en, np.asarray(s.position, dtype=np.float64), world, s.keyframe_id, s.seen)
+        Target(
+            phrase_en,
+            np.asarray(s.position, dtype=np.float64),
+            world,
+            s.keyframe_id,
+            s.seen,
+            getattr(s, "session", "") or "",
+            np.asarray(s.seen_from, dtype=np.float64) if getattr(s, "seen_from", None) is not None else None,
+        )
         for s in sightings
         if s.position is not None and s.world == world
     ]
