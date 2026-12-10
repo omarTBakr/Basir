@@ -137,7 +137,8 @@ class Reacquirer:
             return best
         # Nothing of that kind at the spot. Only a frame that really sees the spot (depth agrees) can say so.
         kind: CheckKind = "missing" if view.visible else "unknown"
-        return Check(kind, view, extra={"boxes": len(boxes), "nearest_m": nearest})
+        best_box = max(boxes, key=lambda b: float(b["score"]), default=None)  # seen, but not at the spot
+        return Check(kind, view, extra={"boxes": len(boxes), "nearest_m": nearest, "best": best_box})
 
     async def scan(self, frame: LiveFrame, target: Target, min_score: float) -> Check:
         """Look for the object anywhere in the frame, wherever the pose says it should be (docs/38): "seen" with the

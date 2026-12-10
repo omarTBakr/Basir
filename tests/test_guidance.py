@@ -20,7 +20,7 @@ from basir.guidance.ask import AskGuide
 from basir.guidance.manager import GuidanceManager, GuidanceOptions, live_frame
 from basir.guidance.projection import depth_at, scale_intrinsics, view_of
 from basir.guidance.reacquire import LiveFrame, Reacquirer, Target, Tracker, mask_polygon
-from basir.guidance.session import ARROW_HOLD_S, GuidanceSession, bucket, choose_arrow, line, targets_from
+from basir.guidance.session import ARROW_HOLD_S, SEARCH_S, GuidanceSession, bucket, choose_arrow, line, targets_from
 from basir.spatial.directions import CurrentPose
 
 pytestmark = pytest.mark.anyio
@@ -242,15 +242,50 @@ async def test_missing_three_times_moves_to_the_next_place_then_gives_up() -> No
     s = session(FakePerception(), [target(), other])
     events: list[dict[str, Any]] = []
     for i in range(3):
-        events += await s.step(frame(), i * 0.6)
+        events += await s.step(frame(), i * 2.0)  # three misses over 4 s (MISSING_S)
     assert kinds(events).count("guide_moved") == 1 and "guide_next" in kinds(events)
     nxt = next(e for e in events if e["type"] == "guide_next")
     assert nxt["say"] == "I also saw it 10 minutes ago. Let's try there."
     assert s.target is other and not s.done
     for i in range(3, 6):
-        events += await s.step(frame(), i * 0.6)
-    assert kinds(events)[-1] == "guide_done" and events[-1]["why"] == "gone"
+        events += await s.step(frame(), i * 2.0)
+    # The last place is missing too: look around (whole-frame scans) before giving up (docs/38).
+    assert events[-1]["type"] == "guide_moved" and "look around" in events[-1]["say"] and not s.done
     assert s.stats.moved == 2
+    looking = await s.step(frame(), 11.0)
+    assert [e["arrow"] for e in looking if e["type"] == "guide"] == ["scan"]
+    events += await s.step(frame(), 10.0 + SEARCH_S + 1)
+    assert kinds(events)[-1] == "guide_done" and events[-1]["why"] == "gone"
+
+
+async def test_looking_around_finds_it_and_the_arrows_come_back() -> None:
+    s = session(FakePerception([[]] * 3 + [[det(CENTRE_BOX, 0.7)]] * 10))
+    events: list[dict[str, Any]] = []
+    for i in range(3):
+        events += await s.step(frame(), i * 2.0)  # missing x 3 over 4 s: the only place, so look around
+    assert not s.done
+    for i in range(3, 8):
+        events += await s.step(frame(), 4.0 + (i - 2) * 0.6)
+    assert "guide_seen" in kinds(events) and not s.done
+
+
+async def test_three_quick_misses_are_not_enough_to_say_it_moved() -> None:
+    # The 2026-12-10 replay: a lamp in plain view was declared moved after three misses in 1.5 s.
+    s = session(FakePerception())
+    for i in range(5):
+        await s.step(frame(), i * 0.6)
+    assert s.stats.moved == 0 and not s.done
+
+
+async def test_the_object_elsewhere_in_the_frame_is_a_sighting_not_a_move() -> None:
+    # The detector finds the mug, but 1 m from where the pose put it: the pose is off, the mug did not move.
+    far = [440.0, 200.0, 520.0, 280.0]
+    s = session(FakePerception([[det(far, 0.7)]] * 10))
+    events: list[dict[str, Any]] = []
+    for i in range(10):
+        events += await s.step(frame(), i * 2.0)
+    assert s.stats.moved == 0 and "guide_moved" not in kinds(events)
+    assert "guide_check" in kinds(events)
 
 
 async def test_frames_out_of_view_never_count_as_missing() -> None:
@@ -535,3 +570,13 @@ async def test_a_floor_path_replaces_straight_directions_and_replans() -> None:
     s.replan()
     plain = await s.step(frame(pose(0), depth=None), 1.2)
     assert "step" not in next(e for e in plain if e["type"] == "guide")
+
+
+async def test_the_voice_says_what_the_lit_arrow_shows() -> None:
+    # The 2026-12-10 replay: the held arrow still showed forward while the voice said "Turn left".
+    s = session(FakePerception([]))
+    s.speak_every_s = 0.0
+    await s.step(frame(pose(0)), 0.0)  # straight ahead: forward
+    events = await s.step(frame(pose(40)), 0.3)  # 40 degrees left, the arrow is held on forward for now
+    said = [e["say"] for e in events if e.get("say")]
+    assert s.arrow == "forward" and not any("left" in x for x in said)

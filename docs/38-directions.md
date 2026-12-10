@@ -123,6 +123,36 @@ uv run python scripts/eval_directions.py --latest phone-uomc --mlflow    # log t
   - **"across":** the object is placed from the other segments. This is what guidance would have said across a drop.
   - Sightings closer than 0.8 m to the camera are skipped.
 
+## Replaying the walk through the Console
+
+The recorded walk's 791 images were streamed into the running Console as a camera-only phone (no pose, no sensors, 5
+frames a second, recording on). "Take me to the lamp" was asked at frame 435, about 55 % through. Three runs found
+four problems, all fixed:
+
+1. **The lamp was declared moved, then gone, while in plain view.** There were three misses in 1.5 s on blurred, dark
+   frames. Now:
+   - a frame less than half as sharp as the recent median counts as no look at all;
+   - "moved" needs its misses spread over at least 4 s;
+   - a confident detection elsewhere in the frame is a sighting, since the pose may be off.
+2. **The voice said "Turn left" while the held arrow showed forward.** The spoken line now follows the arrow that is
+   lit.
+3. **After "There it is", the walked path made an 8.5 m detour to a lamp 2.2 m straight ahead.** Re-anchoring had
+   cleared where the camera stood when it saw the object. It now records the current camera position.
+4. **The last place gave up after 4.4 s.** The detector did not recognise the lamp anywhere in those frames. When the
+   last place is missing, guidance now says "Turn slowly on the spot and I'll look around" and scans the whole frame
+   for 20 s before "I can't see it".
+
+The final run (`scripts/eval_directions.py --recording datasets/phone_sim-walk_20261210-…`):
+- the answer: "straight ahead, about 1.5 m";
+- the first remembered place was empty, so it went to the next;
+- a tracking drop gave "Turn slowly…" with no arrow;
+- two sightings at frame 577 gave "There it is" and a forward arrow, with a 1.9 m path;
+- then "Found it" and tracking;
+- 6 camera checks, arrow right 6/6, wrong side 0.
+
+The weak point that is left is the detector on dim, smeared frames. It took about 22 s of scanning before it named the
+lamp again.
+
 ## Tests
 
 - `tests/test_directions_sim.py`:

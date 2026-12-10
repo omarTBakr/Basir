@@ -29,7 +29,8 @@ from typing import Any, Literal
 
 import numpy as np
 
-from basir.guidance.reacquire import Check, LiveFrame, Reacquirer, Target, Tracker, mask_polygon
+from basir.guidance.reacquire import Check, LiveFrame, Reacquirer, Target, Tracker, box_point, mask_polygon
+from basir.memory.gate import sharpness
 from basir.spatial.directions import AHEAD_DEG, BEHIND_DEG, directions
 from basir.spatial.navigation import NextStep, nearest_on_path, next_step
 from basir.spatial.validate import validate
@@ -57,6 +58,10 @@ SCAN_SCORE = 0.45  # a whole-frame detection this confident counts as seeing the
 SCAN_AGREE_M = 0.5  # two whole-frame sightings this close together re-anchor the target
 REANCHOR_DEG = 35.0  # a sure direction this far from what the picture shows is re-anchored too
 SCAN_EVERY = 4  # while sure and the target is out of view, every this many checks looks at the whole frame
+SEARCH_S = 20.0  # after the last place is missing, look around (whole-frame scans) this long before giving up
+MISSING_S = 4.0  # "it may have moved" needs its missing checks spread over at least this long
+BLUR_SHARE = 0.5  # a frame less sharp than this share of the recent median counts as no look at all
+SHARP_KEEP = 20
 
 LINES = {
     "found": {"en": "Found it.", "ar": "وجدته."},
@@ -75,6 +80,10 @@ LINES = {
         "ar": "توقف لحظة، فقدت موقعي. حرّك الهاتف ببطء.",
     },
     "seen_it": {"en": "There it is.", "ar": "أراه الآن."},
+    "look_around": {
+        "en": "It's not where I last saw it. Turn slowly on the spot and I'll look around.",
+        "ar": "ليس حيث رأيته آخر مرة. استدر ببطء في مكانك وسأبحث عنه.",
+    },
 }
 WHERE = {
     "near": {"en": "It's right next to you.", "ar": "إنه بجانبك تمامًا."},
@@ -128,16 +137,21 @@ def choose_arrow(bearing: float, last: Arrow | None = None) -> Arrow:
     return plain(bearing, ARROW_FORWARD_DEG, ARROW_BACK_DEG)
 
 
-def path_key(step: NextStep) -> str:
-    """The spoken line for a path step."""
-    if step.turn == "straight":
+def path_key(step: NextStep, arrow: Arrow | None = None) -> str:
+    """The spoken line for a path step; with `arrow`, the line says what the lit arrow shows (docs/38: on the
+    2026-12-10 replay the voice said "turn left" while the held arrow still showed forward)."""
+    turn = {"forward": "straight"}.get(arrow, arrow) if arrow is not None else step.turn
+    if turn == "straight":
         return f"path_ahead_{step.next_turn}" if step.next_turn else "path_ahead"
-    return f"path_{step.turn}"
+    return f"path_{turn}"
 
 
-def bucket(bearing: float, distance: float) -> str:
+def bucket(bearing: float, distance: float, arrow: Arrow | None = None) -> str:
+    """The spoken line for plain directions; with `arrow`, the one the phone shows, so voice and arrow agree."""
     if distance < NEAR_M:
         return "near"
+    if arrow is not None:
+        return {"forward": "ahead", "back": "behind"}.get(arrow, arrow)
     if abs(bearing) <= AHEAD_DEG:
         return "ahead"
     if abs(bearing) >= BEHIND_DEG:
@@ -217,6 +231,9 @@ class GuidanceSession:
         self._candidate: tuple[Arrow, float] | None = None  # an arrow waiting out ARROW_HOLD_S
         self._seen: Check | None = None  # the last whole-frame sighting, waiting for a second one
         self._out_of_view = 0
+        self._missing_since = 0.0
+        self._search_until: float | None = None  # looking around after the last place was missing
+        self._sharpness: list[float] = []
         self.on_validation: Callable[[dict[str, Any]], None] | None = None
 
     @property
@@ -243,6 +260,8 @@ class GuidanceSession:
             return []  # positions only mean something within the target's world
         if now - self.stats.started > self.timeout_s:
             return [self._said(self.stop("timeout"), "timeout", now)]
+        if self._search_until is not None and now > self._search_until and self.state == "guiding":
+            return [self._said(self.stop("gone"), "gone", now, force=True)]
         events = self._guide(frame, now)
         if now - self._last_check >= self.check_every_s:
             self._last_check = now
@@ -333,6 +352,8 @@ class GuidanceSession:
 
     def _guide(self, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
         level = self.trust(self.target, frame) if self.trust is not None else "sure"
+        if self._search_until is not None and level == "sure":
+            level = "rough"  # looking around: no arrow to a place where it was not, scan the whole frame
         self.trusted = level
         self.stats.trust[level] = self.stats.trust.get(level, 0) + 1
         if level != "sure" and self.state == "guiding":
@@ -372,13 +393,13 @@ class GuidanceSession:
                 event["path"] = [[round(float(v), 3) for v in p] for p in self.path]
             events.append(event)
         if step is not None:
-            where = path_key(step)
+            where = path_key(step, self.arrow)
             if self.state == "guiding" and where != self._bucket and now - self._last_spoken >= self.speak_every_s:
                 self._bucket = where
                 event = {"type": "guide_say", "phrase": self.phrase}
                 events.append(self._said(event, where, now, d=_metres(step.distance_m)))
             return events
-        where = bucket(d.bearing_deg, d.distance_m)
+        where = bucket(d.bearing_deg, d.distance_m, self.arrow)
         if self.state == "guiding" and where != self._bucket and now - self._last_spoken >= self.speak_every_s:
             self._bucket = where
             event = {"type": "guide_say", "phrase": self.phrase}
@@ -406,6 +427,10 @@ class GuidanceSession:
         self.last_check = check
         if check.kind != "unknown":
             self.stats.checks.append((check.kind, check.seconds))
+        if check.kind == "missing" and (best := check.extra.get("best")) is not None and best["score"] >= SCAN_SCORE:
+            # The object is in the frame, just not where the pose put it: the pose may be off, it is not "moved".
+            box = [float(v) for v in best["box"]]
+            check = Check("seen", check.view, box, None, box_point(frame, box), float(best["score"]), check.seconds)
         validation = self._validate(check, frame, target)
         events = [{"type": "guide_check", "phrase": self.phrase, "check": validation}] if validation else []
         if self.state == "tracking":
@@ -445,8 +470,12 @@ class GuidanceSession:
         if self.trusted == "sure" and not disagrees:
             return []
         t = self.target
-        self.targets[self.index] = replace(t, xyz=np.asarray(check.position), session=frame.session, seen_from=None)
+        # Seen from here: the walked path's goal is where the camera stands now (the 2026-12-10 replay planned an
+        # 8.5 m detour to a lamp 2.2 m straight ahead while seen_from was cleared).
+        here = np.asarray(frame.pose[:3, 3], dtype=np.float64)
+        self.targets[self.index] = replace(t, xyz=np.asarray(check.position), session=frame.session, seen_from=here)
         self.stats.reanchored += 1
+        self._search_until = None
         self._seen, self._missing, self._bucket, self._last_guide, self.path = None, 0, None, None, None
         self._planned = -1e9
         event = {
@@ -468,7 +497,8 @@ class GuidanceSession:
             if check.position is not None:  # the live 3D point is better than the memory's estimate: guide to it
                 t = self.target
                 live = np.asarray(check.position)
-                self.targets[self.index] = replace(t, xyz=live, session=frame.session or t.session)
+                here = np.asarray(frame.pose[:3, 3], dtype=np.float64)
+                self.targets[self.index] = replace(t, xyz=live, session=frame.session or t.session, seen_from=here)
             if self.stats.found_at is None:
                 self.stats.found_at = now
             self._found_since = now
@@ -477,10 +507,22 @@ class GuidanceSession:
         if check.kind != "missing":
             return []
         self._pending = None
+        if self._blurred(frame):
+            return []  # a smeared frame cannot say the object is not there
+        if self._missing == 0:
+            self._missing_since = now
         self._missing += 1
-        if self._missing < self.missing_checks:
+        if self._missing < self.missing_checks or now - self._missing_since < MISSING_S:
             return []
         return self._next_target(now)
+
+    def _blurred(self, frame: LiveFrame) -> bool:
+        """Much less sharp than this guidance's recent checked frames (the 2026-12-10 replay: a lamp in plain view
+        was declared moved after three misses on blurred, dark frames in 1.5 s)."""
+        sharp = sharpness(frame.jpeg)
+        recent = self._sharpness[-SHARP_KEEP:]
+        self._sharpness.append(sharp)
+        return len(recent) >= 3 and sharp < BLUR_SHARE * float(np.median(recent))
 
     def _confirmed(self, check: Check) -> bool:
         """`confirm_checks` found checks in a row, each within `CONFIRM_M` of the previous one."""
@@ -521,8 +563,13 @@ class GuidanceSession:
         events = [self._said(event, "moved", now, force=True)]
         self._missing = 0
         if self.index + 1 >= len(self.targets):
-            events.append(self._said(self.stop("gone"), "gone", now, force=True))
-            return events
+            # The last place: look around before giving up (docs/38). A weak detector on dim, smeared frames missed
+            # a lamp in plain view for 4 s on the 2026-12-10 replay; the whole-frame scan finds it from anywhere.
+            self._search_until = now + SEARCH_S
+            self._bucket, self._last_guide, self.shown = None, None, None
+            event["say"], event["lang"] = line("look_around", self.lang), self.lang
+            self._last_spoken = now
+            return [event]
         self.index += 1
         self._bucket, self._last_guide = None, None
         nxt = {"type": "guide_next", "phrase": self.phrase, "position": [float(v) for v in self.target.xyz]}

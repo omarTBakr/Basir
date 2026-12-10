@@ -279,6 +279,7 @@ async def test_rough_guidance_re_anchors_on_the_picture_and_the_arrows_then_poin
     assert seen[0]["check"]["wrong_side"] is False and seen[0]["check"]["pose_action"] == "right"
     assert seen[0]["check"]["seen_action"] == "forward"
     assert s.target.session == "s3" and np.allclose(s.target.xyz, [0.0, EYE, 2.0], atol=0.05)
+    assert s.target.seen_from is not None and np.allclose(s.target.seen_from, [0.0, EYE, 0.0])  # the path's goal
     after = events[events.index(seen[0]) + 1 :]
     assert [e["arrow"] for e in after if e["type"] == "guide"][:1] == ["forward"]  # sure again, the right way
     assert s.stats.reanchored == 1 and s.stats.validations
