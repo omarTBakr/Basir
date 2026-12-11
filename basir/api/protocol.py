@@ -81,6 +81,9 @@ class FrameHeader:
     gravity: list[float] | None = None  # up in the camera frame, from the phone's accelerometer
     rotation: list[float] | None = None  # unit quaternion [x, y, z, w], device (screen) axes in the phone's reference
     estimated: bool = False  # set by the server (never read from a phone): depth and pose come from basir.estimate
+    # set by the server: "camera" (tracked) or "gyro" (a tracking drop bridged by the gyroscope, docs/39: guidance
+    # only, never mapped or remembered)
+    pose_source: str = "camera"
 
 
 @dataclass(frozen=True)

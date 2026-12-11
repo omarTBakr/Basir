@@ -27,6 +27,7 @@ from basir.core.geometry import WEBXR_UP
 from basir.core.priority import GUIDANCE, WORKER_CALLER
 from basir.guidance.reacquire import LiveFrame, Perception, Reacquirer, Target, Tracker
 from basir.guidance.session import GuidanceSession, Route, Trust
+from basir.spatial.heading import Heading
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +96,7 @@ def live_frame(frame: QueuedFrame, world: str, session: str = "") -> LiveFrame |
         tuple(header.up or WEBXR_UP),  # type: ignore[arg-type]
         world,
         session,
+        header.pose_source,
     )
 
 
@@ -115,6 +117,9 @@ class GuidanceManager:
         self.on_event: Callable[[str, dict[str, Any]], None] | None = None
         # (device, phrase, kind "found" or "moved", world xyz, world): remember where the object is, or is no more
         self.on_outcome: Callable[[str, str, str, list[float], str], None] | None = None
+        # docs/39: the newest exact heading per device, and the queues of everyone streaming it (a robot later)
+        self.headings: dict[str, Heading] = {}
+        self.listeners: dict[str, set[asyncio.Queue[Heading]]] = {}
 
     def start(
         self, device: str, phrase: str, targets: list[Target], sink: Sink, say: Say | None = None, lang: str = "en"
@@ -137,12 +142,33 @@ class GuidanceManager:
             trust=self.trust_for(device) if self.trust_for is not None else None,
         )
         session.on_validation = _validation_metrics
+        session.on_heading = lambda h: self._heading(device, h)
         active = _Active(session, sink, say)
         active.task = asyncio.create_task(self._run(device, active))
         self.active[device] = active
         self._share()
         logger.info("Guiding %s to %r (%d places)", device, phrase, len(targets))
         return session
+
+    def _heading(self, device: str, h: Heading) -> None:
+        self.headings[device] = h
+        for queue in self.listeners.get(device, ()):
+            if queue.full():  # a slow listener gets the newest, not a backlog
+                queue.get_nowait()
+            queue.put_nowait(h)
+
+    def listen(self, device: str) -> asyncio.Queue[Heading]:
+        """A queue of `device`'s headings as they are computed (the newest two at most); `unlisten` when done."""
+        queue: asyncio.Queue[Heading] = asyncio.Queue(maxsize=2)
+        self.listeners.setdefault(device, set()).add(queue)
+        return queue
+
+    def unlisten(self, device: str, queue: asyncio.Queue[Heading]) -> None:
+        self.listeners.get(device, set()).discard(queue)
+
+    def heading(self, device: str) -> Heading | None:
+        """The newest heading while `device` is being guided."""
+        return self.headings.get(device) if device in self.active else None
 
     def _share(self) -> None:
         """Split the guidance check budget: each phone checks at check_hz until together they would pass total_check_hz.

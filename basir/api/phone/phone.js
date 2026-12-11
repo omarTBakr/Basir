@@ -27,6 +27,9 @@
       start: "Start", "camera-only": "Camera only (no depth)", paused: "Paused", resume: "Resume", stop: "Stop",
       ask: "Ask Basir", "ask-hint": "Hold the button and ask: “Where is my water bottle?”", problem: "Problem", retry: "Try again",
       "stop-guide": "Stop guiding", "guide-label": "Directions", language: "Language",
+      "sensors-title": "Turn on motion sensors", "sensors-allow": "Allow motion sensors",
+      "sensors-steps": "Exact directions need the phone's motion sensors. Chrome: ⋮ → Site settings → Motion sensors → Allow, then reload. iPhone: tap the button below.",
+      "deg-left": "° to your left", "deg-right": "° to your right", "deg-ahead": "straight ahead", "deg-behind": "behind you",
       calibrate: "Calibrate distance", "calibrate-text": "Stand this far from a flat wall, aim the camera at its middle and tap Measure.",
       measure: "Measure", metres: "metres", "cal-none": "Not calibrated yet", "cal-done": "Calibrated: depth ×",
       "cal-busy": "Measuring… hold still", "cal-fail": "Could not measure", "cal-was": "was", auto: "Auto", technical: "Technical status",
@@ -48,6 +51,9 @@
       start: "ابدأ", "camera-only": "الكاميرا فقط (بدون عمق)", paused: "متوقف مؤقتًا", resume: "استئناف", stop: "إيقاف",
       ask: "اسأل بصير", "ask-hint": "اضغط مطولًا على الزر واسأل: «وين زجاجة المية؟»", problem: "مشكلة", retry: "حاول مرة أخرى",
       "stop-guide": "أوقف الإرشاد", "guide-label": "الاتجاهات", language: "اللغة",
+      "sensors-title": "شغّل مستشعرات الحركة", "sensors-allow": "اسمح بمستشعرات الحركة",
+      "sensors-steps": "الاتجاهات الدقيقة تحتاج مستشعرات حركة الهاتف. كروم: ⋮ ← إعدادات الموقع ← مستشعرات الحركة ← سماح، ثم أعد التحميل. آيفون: اضغط الزر بالأسفل.",
+      "deg-left": "° إلى يسارك", "deg-right": "° إلى يمينك", "deg-ahead": "أمامك مباشرة", "deg-behind": "خلفك",
       calibrate: "معايرة المسافة", "calibrate-text": "قف على هذه المسافة من حائط مستوٍ، ووجّه الكاميرا إلى منتصفه ثم اضغط «قياس».",
       measure: "قياس", metres: "متر", "cal-none": "لم تتم المعايرة بعد", "cal-done": "تمت المعايرة: العمق ×",
       "cal-busy": "جارٍ القياس… لا تتحرك", "cal-fail": "تعذّر القياس", "cal-was": "كان", auto: "تلقائي", technical: "الحالة التقنية",
@@ -179,6 +185,7 @@
 
   // ---- wire protocol v2 -------------------------------------------------------
   let ws = null, seq = 0, sent = 0, sentTimes = [], busy = false;
+  const sentRotations = new Map();  // frame seq -> the gyroscope rotation sent with it (docs/39)
   let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null, skipped = 0;
   let reconnectStarted = 0, reconnectTimer = null, adaptTimer = null, statusTimer = null;
   let recording = false, recSession = null, recTimer = null;
@@ -339,6 +346,10 @@
 
   function send(header, jpeg, depth) {
     if (!ws || ws.readyState !== 1 || ws.bufferedAmount > MAX_BUFFERED) { skipped++; return; }
+    if (header.rotation) {  // docs/39: the exact arrow turns by how far the phone turned since this frame
+      sentRotations.set(seq, header.rotation);
+      if (sentRotations.size > 200) sentRotations.delete(sentRotations.keys().next().value);
+    }
     ws.send(message({ seq: seq++, timestamp: performance.now() / 1000, ...header }, jpeg, depth));
     sent++;
     const now = performance.now();
@@ -411,6 +422,16 @@
     rotation = qround(qInt);
     rotationSource = "gyroscope";
   });
+
+  // docs/39: what ask.js needs to turn the exact arrow between the laptop's answers, at screen rate: the rotation
+  // now, the one sent with a frame, and which way is up in screen axes (x right, y up, z out of the screen).
+  window.basirPose = {
+    rotation: () => rotation,
+    at: (s) => sentRotations.get(s) || null,
+    up: () => (gravity ? [gravity[0], -gravity[1], -gravity[2]] : [0, 1, 0]),
+    source: () => rotationSource,
+    askMotion: () => askMotion(),
+  };
 
   async function askMotion() {  // iOS asks first; Android allows it
     try { if (typeof DeviceMotionEvent !== "undefined" && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (e) { /* refused: no gravity */ }

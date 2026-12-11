@@ -48,6 +48,7 @@ class LiveFrame:
     up: tuple[float, float, float]
     world: str
     session: str = ""  # the memory session (tracking segment) of this frame's pose
+    pose_source: str = "camera"  # "gyro": a tracking drop bridged by the gyroscope (docs/39)
 
 
 @dataclass(frozen=True)

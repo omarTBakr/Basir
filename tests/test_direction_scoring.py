@@ -57,3 +57,18 @@ def test_a_segment_turned_by_a_guess_shows_up_against_the_picture() -> None:
     scored = cross_segment(seen, UP)
     assert scored["same"]["checks"] == 2 and scored["same"]["error_median_deg"] < 2  # the method's own noise
     assert scored["across"]["arrow_ok"] < 1 and scored["across"]["error_median_deg"] > 45  # the guessed turn
+
+
+def test_the_gate_scores_camera_and_gyro_checks_apart() -> None:
+    from basir.guidance.scoring import _summary, gate
+
+    def check(error: float, source: str) -> dict[str, object]:
+        return {"error_deg": error, "arrow_ok": True, "wrong_side": False, "source": source}
+
+    checks = [check(e, "camera") for e in (1, 2, 3, 4, 3, 2)] + [check(e, "gyro") for e in (6, 9)]
+    s = _summary(checks)
+    assert s["camera_checks"] == 6 and s["gyro_checks"] == 2
+    assert s["camera_error_median_deg"] == 2.5 and s["gyro_error_median_deg"] == 7.5
+    assert gate(s) is True
+    assert gate(_summary([check(e, "camera") for e in (10, 12, 30)])) is False
+    assert gate({"checks": 0.0}) is None

@@ -22,18 +22,41 @@ import numpy as np
 
 from basir.spatial.validate import Validation, validate
 
+GATE_MEDIAN_DEG = 5.0  # the exact heading's accuracy gate (docs/39): median and 95th percentile of the error
+GATE_P95_DEG = 15.0
+
+
+def _errors(checks: Sequence[dict[str, Any]]) -> dict[str, float]:
+    errors = np.abs([float(c["error_deg"]) for c in checks])
+    return {
+        "error_median_deg": float(np.median(errors)),
+        "error_p90_deg": float(np.percentile(errors, 90)),
+        "error_p95_deg": float(np.percentile(errors, 95)),
+    }
+
+
+def gate(stats: dict[str, float]) -> bool | None:
+    """True when the error meets the gate (median <= 5°, 95th percentile <= 15°); None without checks."""
+    if not stats.get("checks"):
+        return None
+    return stats["error_median_deg"] <= GATE_MEDIAN_DEG and stats["error_p95_deg"] <= GATE_P95_DEG
+
 
 def _summary(checks: Sequence[dict[str, Any]]) -> dict[str, float]:
     if not checks:
         return {"checks": 0.0}
-    errors = np.abs([float(c["error_deg"]) for c in checks])
-    return {
+    out = {
         "checks": float(len(checks)),
-        "error_median_deg": float(np.median(errors)),
-        "error_p90_deg": float(np.percentile(errors, 90)),
+        **_errors(checks),
         "arrow_ok": float(np.mean([bool(c["arrow_ok"]) for c in checks])),
         "wrong_side": float(np.mean([bool(c["wrong_side"]) for c in checks])),
     }
+    for source in ("camera", "gyro"):  # docs/39: a tracked pose and a gyroscope-bridged one, scored apart
+        some = [c for c in checks if c.get("source", "camera") == source]
+        out[f"{source}_checks"] = float(len(some))
+        if some:
+            out |= {f"{source}_{k}": v for k, v in _errors(some).items()}
+    return out
 
 
 def score_events(events: Iterable[dict[str, Any]]) -> dict[str, Any]:

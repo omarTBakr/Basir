@@ -32,6 +32,10 @@ one arrow in six pointed the opposite way. The run is in MLflow experiment `dire
 
 ## What changed
 
+> **2026-12-11: superseded in part by [docs/39](39-exact-heading.md).** Guidance no longer hides the arrow or says
+> "stop": a guessed join (`rough`) and a tracking drop (now bridged by the gyroscope) widen the exact arrow's
+> uncertainty instead, and the whole-frame scan and re-anchoring below run alongside it.
+
 ### 1. How sure a direction is (`trust`)
 
 Every guidance step now asks how far the phone's current pose can be trusted relative to the sighting it points at

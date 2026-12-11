@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np
 import psycopg
 
-from basir.guidance.scoring import Seen, cross_segment, score_events
+from basir.guidance.scoring import GATE_MEDIAN_DEG, GATE_P95_DEG, Seen, cross_segment, gate, score_events
 from basir.memory.store import memory_dsn
 from utilities.config import get_settings
 
@@ -124,6 +124,15 @@ def main(argv: list[str] | None = None) -> int:
         scored = score_events(events)
         result |= {"recording": str(recording), "guide_events": scored}
         metrics |= {f"walk_{k}": v for k, v in scored["overall"].items()}
+        passed = gate(scored["overall"])
+        if passed is not None:
+            o = scored["overall"]
+            metrics["walk_gate_pass"] = float(passed)
+            print(
+                f"exact heading: median {o['error_median_deg']:.1f}° (gate {GATE_MEDIAN_DEG:.0f}°),"
+                f" 95% {o['error_p95_deg']:.1f}° (gate {GATE_P95_DEG:.0f}°) over {int(o['checks'])} camera checks"
+                f" ({int(o.get('gyro_checks', 0))} on gyroscope poses): {'PASS' if passed else 'FAIL'}"
+            )
         for q in scored["questions"]:
             print(
                 f"{str(q['phrase'])[:20]:20s} {q['seconds']:6.1f} s  found={q['found']!s:5s}"

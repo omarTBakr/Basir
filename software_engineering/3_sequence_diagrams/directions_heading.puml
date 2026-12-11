@@ -1,0 +1,39 @@
+@startuml
+!include ../_style.iuml
+title Exact heading — never lost, gyroscope bridge, robot feed (as built, docs/39, 2026-12-11)
+autonumber "<b>0"
+
+participant "Phone\nphone.js / ask.js" as phone
+participant "ColourOnlyEstimator\nprocess · _bridge" as est
+participant "Ingest\n_fan_out" as ingest
+participant "GuidanceSession" as sess
+participant "heading()\nUncertainty" as hd
+participant "Reacquirer\ncheck / scan" as re
+participant "GuidanceManager\nheadings · listen" as mgr
+participant "Robot / Console\nWS /ws/guide · GET heading" as robot
+
+phone -> est : frame + gyroscope rotation + gravity (sensors required)
+alt tracked
+  est -> ingest : frame, pose_source camera
+  ingest -> ingest : live map, memory, trail, pose
+else tracking lost
+  est -> est : last pose turned by camera_turn(rotation then, rotation now), position held
+  est -> ingest : frame, pose_source gyro (pose and guidance only)
+end
+ingest -> sess : step(frame)
+sess -> hd : heading(target, pose, up, path, source)
+hd -> hd : aim 1 m along the walked path, or at the object\nrelative_deg (+ right) · world_yaw_deg\nuncertainty = camera checks + gyro drift + possible walk
+hd --> sess : Heading (+20° while a guessed join lies between)
+sess -> mgr : on_heading(h)
+mgr --> robot : every heading
+sess --> phone : guide {heading, coarse arrow (held 0.5 s), text}
+phone -> phone : arrow = relative_deg − phone's own turn since frame seq\n(60 Hz, about gravity); cone ± uncertainty
+opt every check
+  sess -> re : check — whole-frame scan when gyro, rough or searching
+  re --> sess : found / tracked / seen with a box
+  sess -> sess : validate: pose bearing vs picture → Uncertainty.checked(error)\ntwo sightings agree → re-anchor
+  sess --> phone : guide_check {error_deg, source}
+end
+note over sess : no "lost", "stop" or "scan" states; the object leaving the picture is guide_out_of_view
+note over phone : sensors off → guide_needs_sensors → full-screen prompt
+@enduml

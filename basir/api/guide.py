@@ -6,6 +6,10 @@
     POST /api/guide                   {"device", "object_id"} or {"device", "phrase"}: start guiding that phone
     POST /api/guide/stop              {"device"}
     POST /api/guide/replan            {"device"}
+    GET  /api/guide/{device}/heading  the exact heading to move (docs/39), the newest one, as JSON
+    WS   /ws/guide/{device}           every exact heading as it is computed (Console)
+    WS   /ws/heading/{device_id}      the same for a paired device on the phone listener, device token first
+                                      (a robot that is itself the guided device)
 
 The guided phone hears and sees the guidance on its Ask socket when one is open (its page shows the guidance
 view); otherwise the Console still shows it. Targets come from the object catalogue: an object id, or a typed
@@ -18,7 +22,7 @@ import time
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 import numpy as np
 from pydantic import BaseModel, Field
@@ -30,6 +34,7 @@ from basir.spatial.navigation import FloorGrid, build_grid, plan_path
 from basir.spatial.walked import Trail, plan_walked
 
 router = APIRouter()
+phone_router = APIRouter()
 
 GRID_KEEP_S = 2.0  # a phone's floor grid is rebuilt from its live map at most this often
 MIN_MAP_POINTS = 500
@@ -128,6 +133,8 @@ async def guide_start(request: Request, body: GuideStart) -> JSONResponse:
     pose = ingest.current_pose(body.device)
     if pose is None:
         raise HTTPException(409, "that phone is not streaming with a pose right now")
+    if ingest.needs_sensors(body.device):
+        raise HTTPException(409, "needs_sensors: turn on the phone's motion sensors for exact directions (docs/39)")
     target = await _target(request, body, pose.world)
     phone = request.app.state.ask.phones.get(body.device)
     sink, say, lang = (phone.send, phone.say, phone.turn_lang) if phone is not None else (_quiet, None, "en")
@@ -172,6 +179,62 @@ async def guide_view(request: Request, device: str) -> JSONResponse:
     ingest = getattr(request.app.state, "ingest", None)
     view = ingest.guidance.view(device) if ingest is not None and ingest.guidance is not None else None
     return JSONResponse({"device": device, "active": view is not None, "view": view})
+
+
+@router.get("/api/guide/{device}/heading")
+async def guide_heading(request: Request, device: str) -> JSONResponse:
+    """The newest exact heading for `device` (docs/39); 404 while it is not being guided."""
+    ingest = getattr(request.app.state, "ingest", None)
+    h = ingest.guidance.heading(device) if ingest is not None and ingest.guidance is not None else None
+    if h is None:
+        raise HTTPException(404, "that device is not being guided")
+    return JSONResponse({"device": device, **h.as_dict()})
+
+
+async def _stream_headings(websocket: WebSocket, device: str) -> None:
+    ingest = getattr(websocket.app.state, "ingest", None)
+    if ingest is None or ingest.guidance is None:
+        await websocket.close(1013, "guidance is off")
+        return
+    manager = ingest.guidance
+    queue = manager.listen(device)
+    try:
+        if (h := manager.heading(device)) is not None:
+            await websocket.send_json({"device": device, **h.as_dict()})
+        while True:
+            h = await queue.get()
+            await websocket.send_json({"device": device, **h.as_dict()})
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        manager.unlisten(device, queue)
+
+
+@router.websocket("/ws/guide/{device}")
+async def guide_heading_stream(websocket: WebSocket, device: str) -> None:
+    """Every exact heading of `device` as it is computed (the Console's side)."""
+    await websocket.accept()
+    await _stream_headings(websocket, device)
+
+
+@phone_router.websocket("/ws/heading/{device_id}")
+async def heading_stream_device(websocket: WebSocket, device_id: str) -> None:
+    """The same for a paired device about itself, on the phone listener: its device token first, as on /ws/stream."""
+    from basir.api.ingest import POLICY_VIOLATION, TRY_AGAIN_LATER, _authenticate, _state
+    from basir.api.protocol import valid_device_id
+
+    if not valid_device_id(device_id):
+        await websocket.close(POLICY_VIOLATION, "invalid device id")
+        return
+    state = _state(websocket)
+    if state is None:
+        await websocket.close(TRY_AGAIN_LATER, "server is starting")
+        return
+    if getattr(websocket.app.state, "require_token", False) and not await _authenticate(websocket, state, device_id):
+        return
+    if websocket.client_state.name == "CONNECTING":
+        await websocket.accept()
+    await _stream_headings(websocket, device_id)
 
 
 @router.get("/guide", include_in_schema=False)

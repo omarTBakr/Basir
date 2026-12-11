@@ -120,19 +120,78 @@ function lightArrow(arrow) {
   if (arrow && arrow !== litArrow) vibrate(60);
   litArrow = arrow;
 }
+// docs/39: the exact arrow. The laptop sends the angle to move (`heading.relative_deg`, + = right) for one frame
+// (`heading.seq`); between its answers the arrow is turned here, 60 times a second, by how far the phone has turned
+// since that frame (its own gyroscope, phone.js `basirPose`), so it never lags and is exact again at each answer.
+// The cone behind it is `uncertainty_deg`. It is never hidden while guiding.
+let heading = null, headingLoop = null, lastBuzz = 0;
+const v3 = {
+  rot: (q, v) => {  // rotate v by the unit quaternion q = [x, y, z, w]
+    const [x, y, z, w] = q, [a, b, c] = v;
+    const ix = w * a + y * c - z * b, iy = w * b + z * a - x * c, iz = w * c + x * b - y * a, iw = -x * a - y * b - z * c;
+    return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x];
+  },
+  dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  minus: (a, b) => a.map((v, i) => v - b[i] * 1),
+  scale: (a, k) => a.map((v) => v * k),
+};
+function turnedRight(then, now, upScreen) {
+  // degrees the phone turned to the right (about gravity) from rotation `then` to `now`
+  const back = [0, 0, -1];  // the camera looks out of the back of the screen
+  const up = v3.rot(then, upScreen);
+  const flat = (v) => v3.minus(v, v3.scale(up, v3.dot(v, up)));
+  const f0 = flat(v3.rot(then, back)), f1 = flat(v3.rot(now, back));
+  const left = Math.atan2(v3.dot(up, v3.cross(f0, f1)), v3.dot(f0, f1)) * 180 / Math.PI;
+  return -left;
+}
+function wedge(deg) {  // the cone: an arc of +-deg around straight up, radius 92
+  const d = Math.max(2, Math.min(179, deg)) * Math.PI / 180, r = 92;
+  const x = Math.sin(d) * r, y = -Math.cos(d) * r;
+  return `M0 0 L${(-x).toFixed(1)} ${y.toFixed(1)} A${r} ${r} 0 ${d > Math.PI / 2 ? 1 : 0} 1 ${x.toFixed(1)} ${y.toFixed(1)} Z`;
+}
+function sayAngle(deg, metres) {
+  const a = Math.round(Math.abs(deg) / 5) * 5;
+  const where = a <= 10 ? t("deg-ahead") : a >= 170 ? t("deg-behind") : `${a}${deg > 0 ? t("deg-right") : t("deg-left")}`;
+  return `${where} · ${metres.toFixed(1)} m`;
+}
+function drawHeading() {
+  headingLoop = null;
+  if (!heading || $("guide-arrows").hidden) return;
+  const pose = window.basirPose;
+  let shown = heading.relative_deg;
+  const then = pose && heading.seq != null ? pose.at(heading.seq) : null, now = pose ? pose.rotation() : null;
+  if (then && now) shown -= turnedRight(then, now, pose.up());
+  shown = ((shown + 540) % 360) - 180;
+  $("heading-turn").setAttribute("transform", `rotate(${shown.toFixed(1)})`);
+  $("heading-cone").setAttribute("d", wedge(heading.uncertainty_deg));
+  $("heading-cone").setAttribute("transform", `rotate(${shown.toFixed(1)})`);
+  $("heading-text").textContent = sayAngle(shown, heading.distance_m);
+  const off = Math.abs(shown), ms = performance.now();
+  if (off > 15 && ms - lastBuzz > 1500) { vibrate(Math.round(20 + 100 * off / 180)); lastBuzz = ms; }  // further off, longer
+  headingLoop = requestAnimationFrame(drawHeading);
+}
 function guide(e) {
   window.BasirGuide = { ...(window.BasirGuide || {}), target: e.position, phrase: e.phrase };
   const view = $("guide-arrows");
   view.hidden = !streaming;
   const tracking = e.state === "tracking";
   view.classList.toggle("found", tracking);
-  // "scan": not sure which way (docs/38), turn slowly on the spot; "stop": no position. Neither lights an arrow.
-  const unsure = !tracking && (e.arrow === "scan" || e.arrow === "stop");
-  view.classList.toggle("scan", !tracking && e.arrow === "scan");
-  view.classList.toggle("stop", !tracking && e.arrow === "stop");
-  lightArrow(tracking || unsure ? null : e.arrow || null);
-  $("guide-sr").textContent = tracking ? `${e.phrase}: ${t("found")}` : e.text || "";
+  lightArrow(tracking ? null : e.arrow || null);
+  if (e.heading) heading = e.heading;
+  if (heading && !headingLoop) headingLoop = requestAnimationFrame(drawHeading);
+  $("guide-sr").textContent = tracking
+    ? `${e.phrase}: ${t("found")}`
+    : heading ? `${e.phrase}: ${sayAngle(heading.relative_deg, heading.distance_m)}` : e.text || "";
 }
+function needsSensors() {
+  $("sensors-needed").hidden = false;
+  vibrate([80, 40, 80]);
+}
+$("sensors-allow").addEventListener("click", async () => {
+  if (window.basirPose) await window.basirPose.askMotion();
+  $("sensors-needed").hidden = true;
+});
 $("guide-stop").addEventListener("click", async () => {
   vibrate(30);
   endGuide();
@@ -147,8 +206,9 @@ function guideMask(e) {
 function endGuide() {
   window.BasirGuide = null;
   lightArrow(null);
-  $("guide-arrows").classList.remove("found", "scan", "stop");
+  $("guide-arrows").classList.remove("found");
   $("guide-arrows").hidden = true;
+  heading = null;
 }
 function showHeard(text) { $("ask-heard").textContent = text; $("overlay-heard").textContent = text; }
 
@@ -207,7 +267,8 @@ function onEvent(e) {
     // Phase 4 guidance: phone.js draws the target (window.BasirGuide); here the card and the spoken lines.
     case "guide": guide(e); break;
     case "guide_seen": vibrate([30, 30, 30]); if (e.say) showAnswer(e.say); break;
-    case "guide_say": case "guide_moved": case "guide_next": case "guide_lost":
+    case "guide_needs_sensors": needsSensors(); break;
+    case "guide_say": case "guide_moved": case "guide_next": case "guide_out_of_view":
       if (e.say) showAnswer(e.say);
       break;
     case "guide_found": vibrate([40, 40, 120]); guideMask(e); if (e.say) showAnswer(e.say); break;

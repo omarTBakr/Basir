@@ -157,6 +157,7 @@ class ColourOnlyEstimator:
         self._latest: QueuedFrame | None = None
         self._ready = asyncio.Event()
         self.estimated = self.lost = self.skipped = self.failed = self.blurred = self.merges = 0
+        self.bridged = 0  # lost frames sent on with a gyroscope pose (docs/39)
         self.last_error: str | None = None
         self.lost_since: float | None = None  # wall time the pose was lost (None while tracking): no stale answers
 
@@ -201,6 +202,7 @@ class ColourOnlyEstimator:
     def stats(self) -> dict[str, Any]:
         return {
             "estimated": self.estimated,
+            "bridged": self.bridged,
             "lost": self.lost,
             "skipped": self.skipped,
             "failed": self.failed,
@@ -268,7 +270,7 @@ class ColourOnlyEstimator:
             if self.lost_since is None:
                 self.lost_since = time.time()
             self._tell(True, track.segment)
-            return None
+            return self._bridge(frame, k)
         self.lost_since = None
         self._tell(False, track.segment)
         segment = segment_world(self.session, track.segment)
@@ -308,6 +310,35 @@ class ColourOnlyEstimator:
         done = replace(frame, header=header, depth=depth_raw)
         self.estimated += 1
         self.sink(done, world, memory_session)
+        return done
+
+    def _bridge(self, frame: QueuedFrame, k: Any) -> QueuedFrame | None:
+        """While tracking is lost: the last tracked pose turned by what the gyroscope measured since (position held),
+        as a `pose_source="gyro"` frame for guidance only, so the arrow keeps turning with the phone and never stops
+        (docs/39). None without a gyroscope, a chained session or a tracked pose to start from."""
+        import numpy as np
+
+        if not self.chain or self._last is None or frame.header.rotation is None:
+            return None
+        before, last_pose, last_rotation = self._last
+        if last_rotation is None or before not in self.anchors:
+            return None
+        pose = self.anchors[before] @ last_pose
+        pose[:3, :3] = pose[:3, :3] @ camera_turn(last_rotation, frame.header.rotation)
+        up = self.ups.get(self.session, GravityUp()).up or UP_IN_FIRST_CAMERA
+        header = replace(
+            frame.header,
+            pose=[float(v) for v in np.asarray(pose).flatten()],
+            intrinsics={"fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "width": k.width, "height": k.height},
+            jpeg_bytes=len(frame.jpeg),
+            up=list(up),
+            world=self.session,
+            estimated=True,
+            pose_source="gyro",
+        )
+        done = replace(frame, header=header, depth=None)
+        self.bridged += 1
+        self.sink(done, self.session, segment_world(self.session, before))
         return done
 
     def _anchor(

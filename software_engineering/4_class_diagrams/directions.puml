@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Reliable directions — classes (as built, docs/38, 2026-12-10)
+title Directions — classes (as built, docs/38 + docs/39 exact heading, 2026-12-11)
 
 package "basir.spatial.walked" {
   class Trail {
@@ -29,16 +29,37 @@ package "basir.spatial.validate" {
   }
   class "validate()\npixel_bearing()\naction_for()" as vf <<function>>
 }
+package "basir.spatial.heading" {
+  class Heading {
+    world_yaw_deg
+    relative_deg (+ right)
+    distance_m
+    uncertainty_deg
+    waypoint · path
+    source : camera | gyro
+    pose_age_s · t · seq · world
+  }
+  class Uncertainty {
+    checks (last 9 errors)
+    last_camera_t
+    camera_pose(t)
+    checked(error)
+    degrees(t, distance)
+  }
+  class "heading()\naim_point()\nfloor_yaw()" as hf <<function>>
+}
 package "basir.spatial.navigation" {
   class "next_step(path, pose, up, lookahead_m)\nlookahead_point()\nnearest_on_path()\nplan_path() (grid A*)" as nav <<function>>
 }
 package "basir.guidance" {
   class GuidanceSession {
     trust : Trust
-    trusted : sure | rough | lost
-    shown : arrow | scan | stop
+    trusted : sure | rough
+    shown : forward | left | right | back
+    uncertainty : Uncertainty
+    heading : Heading
+    on_heading(h)
     _held(wanted, now)
-    _unsure(frame, now, level)
     _keep_or_switch(new, frame)
     _validate(check, frame, target)
     _scanned(check, frame, now, validation)
@@ -57,8 +78,18 @@ package "basir.guidance" {
 package "basir.api" {
   class IngestState {
     trails : dict[device, Trail]
+    rotation_sources
+    needs_sensors(device)
     trust_for(device) → Trust
     record_guide(device, event)
+  }
+  class GuidanceManager {
+    headings : dict[device, Heading]
+    listen(device) / unlisten
+    heading(device)
+  }
+  class ColourOnlyEstimator {
+    _bridge(frame, k) → pose_source gyro
   }
   class LiveMapRoutes {
     trails
@@ -83,5 +114,10 @@ vf --> Validation
 GuidanceSession ..> IngestState : trust_for
 IngestState --> SessionRecorder : record_guide / estimated
 sc ..> Validation
+GuidanceSession --> hf
+hf --> Heading
+GuidanceSession o-- Uncertainty
+GuidanceManager o-- Heading : newest per device
+GuidanceManager --> GuidanceSession
 note bottom of sc : scripts/eval_directions.py
 @enduml

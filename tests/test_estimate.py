@@ -653,3 +653,29 @@ def test_lost_tracking_is_timed_and_told_to_the_map() -> None:
     asyncio.run(est.process(frame(2, image)))
     assert est.lost_since is not None
     assert [t["lost"] for t in told] == [False, True]  # told on a change only
+
+
+def test_a_tracking_drop_is_bridged_by_the_gyroscope_for_guidance_only() -> None:
+    """docs/39: lost frames still get a pose (the last one, turned by the gyroscope) so the arrow never stops."""
+    import math
+
+    sent: list[QueuedFrame] = []
+    est = chained([Track(moved(2.0), 0, True, False), Track(None, 0, False, True)], sent)
+    level = [0.0, 0.0, 0.0, 1.0]
+    right = [0.0, math.sin(math.radians(-45)), 0.0, math.cos(math.radians(-45))]
+    image = texture(4, 160, 120)
+    asyncio.run(est.process(frame(0, image, rotation=level)))
+    bridged = asyncio.run(est.process(frame(1, image, rotation=right)))
+    assert bridged is not None and bridged.header.pose_source == "gyro" and bridged.depth is None
+    pose = np.asarray(bridged.header.pose).reshape(4, 4)
+    assert pose[:3, 2] == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)  # turned with the phone
+    assert pose[:3, 3] == pytest.approx([2.0, 0.0, 0.0])  # position held
+    assert est.stats()["bridged"] == 1
+
+
+def test_no_bridge_without_a_gyroscope() -> None:
+    sent: list[QueuedFrame] = []
+    est = chained([Track(np.eye(4), 0, True, False), Track(None, 0, False, True)], sent)
+    image = texture(4, 160, 120)
+    asyncio.run(est.process(frame(0, image)))
+    assert asyncio.run(est.process(frame(1, image))) is None

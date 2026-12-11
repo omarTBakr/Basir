@@ -83,6 +83,7 @@ class IngestState:
     memory: Any = None  # basir.memory.service.KeyframeMemory, when the keyframe memory is on
     poses: dict[str, CurrentPose] = field(default_factory=dict)  # each phone's latest pose, for directions
     trails: dict[str, Trail] = field(default_factory=dict)  # where each phone has walked, for walked paths (docs/38)
+    rotation_sources: dict[str, str] = field(default_factory=dict)  # each phone's last reported gyroscope source
     guidance: Any = None  # basir.guidance.manager.GuidanceManager, when guidance is on
     # colour-only phones (docs/32): makes a ColourOnlyEstimator(device, session, sink); None = such frames get none
     estimate: Callable[[str, str, Callable[[QueuedFrame, str, str], None]], ColourOnlyEstimator] | None = None
@@ -108,6 +109,11 @@ class IngestState:
         lost = getattr(self.estimators.get(device), "lost_since", None)
         return lost is not None and time.time() - lost > LOST_POSE_S
 
+    def needs_sensors(self, device: str) -> bool:
+        """True when `device` streams colour only and says its motion sensors are off: guidance needs them for an
+        exact arrow (docs/39). A phone with its own pose (AR) or no status yet is not held back."""
+        return device in self.estimators and self.rotation_sources.get(device) == "none"
+
     def anchored(self, device: str, session_a: str, session_b: str) -> bool:
         """Were positions under these two memory sessions measured relative to each other? False when a guessed
         anchor across a tracking drop lies between them (directions are then rough, docs/32)."""
@@ -120,12 +126,11 @@ class IngestState:
             recorder.guide(event)
 
     def trust_for(self, device: str) -> Trust:
-        """How far `device`'s pose can be trusted relative to a guidance target's sighting (docs/38): "lost" while
-        its tracker is lost, "rough" when a guessed anchor lies between the two segments, else "sure"."""
+        """How far `device`'s pose can be trusted relative to a guidance target's sighting: "rough" when a guessed
+        anchor lies between the two segments, else "sure". Never "lost" (docs/39): while the tracker is lost the
+        gyroscope carries the pose on, and the arrow's uncertainty says how far to trust it."""
 
         def trust(target: Target, frame: LiveFrame) -> TrustLevel:
-            if self.tracking_lost(device):
-                return "lost"
             if target.session and frame.session and not self.anchored(device, target.session, frame.session):
                 return "rough"
             return "sure"
@@ -160,6 +165,9 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
     from basir.api.memory import phone_router as memory_phone_router
 
     app.include_router(memory_phone_router)
+    from basir.api.guide import phone_router as guide_phone_router
+
+    app.include_router(guide_phone_router)
     app.mount("/phone", RevalidatedStaticFiles(directory=PHONE_PAGE), name="phone")
     app.mount("/static/ask", RevalidatedStaticFiles(directory=PHONE_PAGE.parent / "static" / "ask"), name="ask-assets")
 
@@ -461,8 +469,10 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
 
     `session`: the memory session its keyframes go to (an estimated frame's tracking segment has its own)."""
     header = frame.header
-    state.maps.submit(frame, world, session if header.estimated and session != world else None)
-    if state.memory is not None:
+    gyro = header.pose_source == "gyro"  # a tracking drop bridged by the gyroscope: guidance only (docs/39)
+    if not gyro:
+        state.maps.submit(frame, world, session if header.estimated and session != world else None)
+    if state.memory is not None and not gyro:
         state.memory.offer(
             frame.device,
             session,
@@ -485,8 +495,9 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
             tuple(header.up or WEBXR_UP),
             world,
         )
-        state.trails.setdefault(frame.device, Trail()).add(world, session, state.poses[frame.device].pose[:3, 3])
-        if (recorder := state.recordings.get(frame.device)) is not None and header.estimated:
+        if not gyro:
+            state.trails.setdefault(frame.device, Trail()).add(world, session, state.poses[frame.device].pose[:3, 3])
+        if (recorder := state.recordings.get(frame.device)) is not None and header.estimated and not gyro:
             recorder.estimated(header.timestamp, session, header.pose, header.intrinsics, header.up)
         if state.guidance is not None:
             state.guidance.submit(frame, world, session)
@@ -518,6 +529,8 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
     if kind == "status":
         keys = ("battery", "charging", "pressure", "fps_target", "mode", "skipped", "rotation_source", "sensors")
         session.client_status = {k: body[k] for k in keys if k in body} | {"at": time.time()}
+        if isinstance(body.get("rotation_source"), str):
+            state.rotation_sources[device] = body["rotation_source"]
         estimator = state.estimators.get(device)
         sensors = body.get("sensors")
         if estimator is not None and body.get("rotation_source") == "none" and isinstance(sensors, dict):

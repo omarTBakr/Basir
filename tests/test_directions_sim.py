@@ -6,6 +6,7 @@ World: OpenCV-style, up = -y, the floor is the x-z plane. A camera with yaw 0 lo
 
 from __future__ import annotations
 
+from dataclasses import replace
 import itertools
 import math
 from typing import Any
@@ -16,6 +17,7 @@ import pytest
 
 from basir.guidance.reacquire import LiveFrame, Reacquirer, Target, Tracker
 from basir.guidance.session import GuidanceSession, choose_arrow
+from basir.spatial.directions import directions
 from basir.spatial.navigation import build_grid, next_step
 from basir.spatial.validate import action_for, pixel_bearing, validate, wrap
 from basir.spatial.walked import Trail, path_length, plan_walked
@@ -244,20 +246,27 @@ class SeesAt:
         return cv2.imencode(".png", mask)[1].tobytes()
 
 
-async def test_rough_shows_no_left_or_right_and_lost_says_stop() -> None:
+async def test_rough_and_gyro_poses_keep_the_exact_arrow_and_only_widen_its_uncertainty() -> None:
     target = Target("mug", np.array([2.0, EYE, 0.0]), "w", session="s0")
-    level = {"now": "rough"}
+    level = {"now": "sure"}
     s = guided(None, target, trust=lambda t, f: level["now"])
-    events = await s.step(live(pose(0), 0, "s3"), 0.0)
-    shown = [e for e in events if e["type"] == "guide"]
-    assert shown and shown[0]["arrow"] == "scan" and shown[0]["trust"] == "rough"
-    assert any("Turn slowly" in e.get("say", "") for e in events)
-    level["now"] = "lost"
-    events = await s.step(live(pose(0), 1, "s3"), 0.5)
-    assert [e["arrow"] for e in events if e["type"] == "guide"] == ["stop"]
+    sure = next(e for e in await s.step(live(pose(0), 0, "s3"), 0.0) if e["type"] == "guide")
+    assert sure["arrow"] == "right" and abs(sure["heading"]["relative_deg"] - 90) < 1  # 2 m along +x, facing +z
+    level["now"] = "rough"
+    rough = next(e for e in await s.step(live(pose(0), 1, "s3"), 0.5) if e["type"] == "guide")
+    assert rough["arrow"] == "right" and rough["heading"]["uncertainty_deg"] > sure["heading"]["uncertainty_deg"]
     level["now"] = "sure"
-    events = await s.step(live(pose(0), 2, "s3"), 1.0)
-    assert [e["arrow"] for e in events if e["type"] == "guide"] == ["right"]  # 2 m along +x, facing +z
+    f = replace(live(pose(0), 2, "s3"), pose_source="gyro")  # a tracking drop bridged by the gyroscope
+    gyro = next(e for e in await s.step(f, 1.0) if e["type"] == "guide")
+    assert gyro["heading"]["source"] == "gyro" and gyro["arrow"] == "right"
+
+
+def test_no_guidance_line_says_lost() -> None:
+    from basir.guidance.session import LINES, WHERE
+
+    for table in (LINES, WHERE):
+        for texts in table.values():
+            assert "lost" not in texts["en"].lower() and "فقد" not in texts["ar"], texts
 
 
 async def test_rough_guidance_re_anchors_on_the_picture_and_the_arrows_then_point_the_right_way() -> None:
@@ -283,3 +292,55 @@ async def test_rough_guidance_re_anchors_on_the_picture_and_the_arrows_then_poin
     after = events[events.index(seen[0]) + 1 :]
     assert [e["arrow"] for e in after if e["type"] == "guide"][:1] == ["forward"]  # sure again, the right way
     assert s.stats.reanchored == 1 and s.stats.validations
+
+
+# --- the exact heading through tracking drops (docs/39) ---------------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(5))
+async def test_a_walker_steering_by_the_exact_heading_through_gyro_drops_stays_within_5_and_15_degrees(
+    seed: int,
+) -> None:
+    """A walker (or robot) turns to the exact heading and walks, 5 steps a second. The camera pose has 2° yaw and
+    3 cm noise; every 6 s tracking drops for 1.5 s, and the gyroscope (0.3°/s drift) carries the yaw on while the
+    position stays where tracking left it. The arrow must be shown on every frame, and its angle against the true
+    one must meet the accuracy gate: median <= 5°, 95th percentile <= 15°."""
+    rng = np.random.default_rng(seed)
+    goal = np.array([float(rng.uniform(-3, 3)), EYE, float(rng.uniform(3, 5))])
+    s = guided(None, Target("mug", goal, "w"))
+    x = z = 0.0
+    yaw = float(rng.uniform(-180, 180))
+    errors: list[float] = []
+    covered = 0
+    held: tuple[float, float] | None = None  # (x, z) where tracking dropped
+    drop_yaw0 = 0.0
+    for i in range(150):
+        t = 0.2 * i
+        dropped = (t % 6.0) >= 4.5
+        if dropped:
+            if held is None:
+                held, drop_yaw0 = (x, z), yaw
+            gyro_yaw = drop_yaw0 + (yaw - drop_yaw0) + 0.3 * (t % 6.0 - 4.5)
+            seen = pose(gyro_yaw, held[0], held[1])
+            frame = replace(live(seen, i), pose_source="gyro")
+        else:
+            held = None
+            frame = live(pose(yaw + rng.normal(0, 2.0), x + rng.normal(0, 0.03), z + rng.normal(0, 0.03)), i)
+        await s.step(frame, t)
+        h = s.heading
+        assert h is not None, "the arrow must never be hidden"
+        true = directions(goal, pose(yaw, x, z), UP)
+        if true.distance_m < 0.6:
+            break
+        error = abs(wrap(h.relative_deg - true.bearing_deg))
+        errors.append(error)
+        covered += int(error <= h.uncertainty_deg)
+        yaw += float(np.clip(h.relative_deg, -30, 30))  # turn towards it, at most 30° per step
+        a = math.radians(yaw)
+        if abs(h.relative_deg) < 30:
+            x, z = x + 0.2 * math.sin(a), z + 0.2 * math.cos(a)
+    errors.sort()
+    assert directions(goal, pose(yaw, x, z), UP).distance_m < 0.6, "the walker must arrive"
+    assert errors[len(errors) // 2] <= 5.0, errors
+    assert errors[int(0.95 * (len(errors) - 1))] <= 15.0, errors
+    assert covered >= 0.8 * len(errors)  # the uncertainty says honestly how far off it may be

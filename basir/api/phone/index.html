@@ -105,11 +105,15 @@
     #arrow-back { bottom: calc(236px + env(safe-area-inset-bottom));  /* above the mic bubble and the bottom bar */ left: 50%; transform: translateX(-50%) rotate(180deg); }
     #arrow-left { left: 6px; top: 50%; transform: translateY(-50%) rotate(-90deg); }
     #arrow-right { right: 6px; top: 50%; transform: translateY(-50%) rotate(90deg); }
+    /* docs/39: the exact arrow, turned to the angle to move; the cone behind it is how far off it may be */
+    #heading { position: absolute; left: 50%; top: 46%; width: min(60vw, 300px); height: min(60vw, 300px); transform: translate(-50%, -50%); color: #facc15; filter: drop-shadow(0 0 12px rgba(0,0,0,.6)); }
+    #heading svg { width: 100%; height: 100%; display: block; overflow: visible; }
+    #heading-cone { fill: rgba(250,204,21,.22); stroke: rgba(250,204,21,.55); stroke-width: 1.5; }
+    #heading-text { position: absolute; left: 50%; bottom: -2.2em; transform: translateX(-50%); white-space: nowrap; font-size: 22px; font-weight: 700; color: #fff; text-shadow: 0 0 8px #000; }
+    #guide-arrows.found #heading { opacity: 0; }
+    #sensors-needed { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.92); color: #fff; padding: 24px; display: flex; flex-direction: column; justify-content: center; gap: 16px; font-size: 20px; }
     #guide-arrows.found { box-shadow: inset 0 0 0 12px rgba(34,197,94,.9); }
     #guide-arrows.found .garrow { opacity: 0; }
-    /* docs/38: not sure which way, so no arrow: the side arrows breathe together ("turn slowly on the spot") */
-    #guide-arrows.scan #arrow-left, #guide-arrows.scan #arrow-right { opacity: .5; color: #93c5fd; animation: garrow-glow 2.4s ease-in-out infinite; }
-    #guide-arrows.stop { box-shadow: inset 0 0 0 12px rgba(239,68,68,.75); }
     #guide-stop { position: absolute; right: 12px; top: calc(64px + env(safe-area-inset-top)); pointer-events: auto; margin: 0; width: auto; min-height: 48px; min-width: 48px;
                   padding: 0 16px; border-radius: 999px; background: rgba(0,0,0,.7); color: #fff; border: 2px solid rgba(255,255,255,.5); font-size: 16px; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -193,8 +197,20 @@
       <div class="garrow" id="arrow-left" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#chevron" fill="currentColor"/></svg></div>
       <div class="garrow" id="arrow-right" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#chevron" fill="currentColor"/></svg></div>
       <div class="garrow" id="arrow-back" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#chevron" fill="currentColor"/></svg></div>
+      <div id="heading" aria-hidden="true">
+        <svg viewBox="-100 -100 200 200">
+          <path id="heading-cone" d="" />
+          <g id="heading-turn"><path id="heading-arrow" d="M0 -86 L22 -38 L7 -42 L7 46 L-7 46 L-7 -42 L-22 -38 Z" fill="currentColor"/></g>
+        </svg>
+        <span id="heading-text"></span>
+      </div>
       <p class="sr-only" id="guide-sr" aria-live="assertive"></p>
       <button id="guide-stop" data-i18n="stop-guide">Stop guiding</button>
+    </section>
+    <section id="sensors-needed" hidden role="alertdialog" aria-labelledby="sensors-title">
+      <h2 id="sensors-title" data-i18n="sensors-title">Turn on motion sensors</h2>
+      <p data-i18n="sensors-steps">Exact directions need the phone's motion sensors.</p>
+      <button id="sensors-allow" data-i18n="sensors-allow">Allow motion sensors</button>
     </section>
   </div>
 

@@ -2,15 +2,17 @@
 
     guiding ──found──▶ tracking ──(track_s)──▶ done
        ▲                  │
-       └──────lost────────┘
+       └───out of view────┘
     guiding ──missing x N──▶ moved ──▶ next target (guiding) | done
 
-How sure a direction is (`trust`, docs/38) decides what the phone shows while guiding:
-  sure   the pose is measured relative to the sighting: one of the four arrows, along the floor path;
-  rough  a guessed anchor (a tracking drop) lies between them, so left/right may be swapped: no arrow, "turn slowly
-         on the spot"; the detector looks at the whole frame and, once it sees the object twice in the same place,
-         the target is re-anchored in the current pose and the arrows come back;
-  lost   no current pose: "stop", no arrow.
+The phone always gets the exact heading (basir.spatial.heading, docs/39): the angle to move, + = right, and how far
+off it may be (`uncertainty_deg`). It is never hidden and guidance never says it lost its place:
+  - a gyroscope-bridged pose (`pose_source="gyro"`, a tracking drop) keeps the arrow turning with the phone, and
+    its uncertainty grows with the seconds since the last camera pose;
+  - a guessed anchor between the pose and the sighting (`trust` "rough", docs/38) adds `ROUGH_EXTRA_DEG`;
+  - in both, the detector also looks at the whole frame, and two sightings in the same place re-anchor the target
+    in the current pose.
+The four coarse arrows (forward, left, right, turn around) are derived from the same heading.
 Every check that sees the object compares the pose's bearing with the picture's (basir.spatial.validate): the
 direction's error, logged and sent with the event; a large error re-anchors the target too.
 
@@ -32,21 +34,21 @@ import numpy as np
 from basir.guidance.reacquire import Check, LiveFrame, Reacquirer, Target, Tracker, box_point, mask_polygon
 from basir.memory.gate import sharpness
 from basir.spatial.directions import AHEAD_DEG, BEHIND_DEG, directions
+from basir.spatial.heading import Heading, Uncertainty, heading
 from basir.spatial.navigation import NextStep, nearest_on_path, next_step
 from basir.spatial.validate import validate
 from basir.spatial.walked import path_length
 
 # (T_world_cam, target, up) -> floor waypoints from the phone to beside the target, or None (no map / no path)
 Route = Callable[[np.ndarray, Target, tuple[float, float, float]], list[np.ndarray] | None]
-TrustLevel = Literal["sure", "rough", "lost"]
+TrustLevel = Literal["sure", "rough"]  # never "lost" (docs/39): the gyroscope carries the pose through drops
 # (target, frame) -> how far the frame's pose can be trusted relative to the target's sighting
 Trust = Callable[[Target, LiveFrame], TrustLevel]
 
 State = Literal["guiding", "tracking", "done"]
 NEAR_M = 0.6
-GUIDE_MIN_S = 0.25  # at most 4 guide events a second
-GUIDE_BEARING_DEG = 10.0  # ... and only when the bearing or the distance moved this much
-GUIDE_DISTANCE_M = 0.3
+GUIDE_MIN_S = 0.2  # a guide event (with the exact heading) at most this often (docs/39)
+ROUGH_EXTRA_DEG = 20.0  # added to the heading's uncertainty while a guessed anchor lies between pose and sighting
 CONFIRM_M = 0.25  # two found checks this close together confirm "Found it"
 REPLAN_S = 2.0  # the floor path is planned again at most this often
 DIRECT_M = 1.5  # this close to the object, or with a straight path, plain directions replace the path
@@ -69,16 +71,11 @@ LINES = {
     "moved": {"en": "It's not where I last saw it. It may have moved.", "ar": "ليس حيث رأيته آخر مرة، ربما نُقل."},
     "next": {"en": "I also saw it {seen}. Let's try there.", "ar": "رأيته أيضًا {seen}. لنجرّب هناك."},
     "gone": {"en": "I can't see it where I saw it.", "ar": "لا أراه حيث رأيته."},
-    "lost": {"en": "I lost it. Turn back a little.", "ar": "فقدته. ارجع قليلًا."},
+    "out_of_view": {
+        "en": "It's out of view. Follow the arrow back to it.",
+        "ar": "خرج من الصورة. اتبع السهم للعودة إليه.",
+    },
     "timeout": {"en": "I'll stop guiding now.", "ar": "سأتوقف عن الإرشاد الآن."},
-    "scan": {
-        "en": "I'm not sure which way it is. Turn slowly on the spot and I'll tell you when I see it.",
-        "ar": "لست متأكدًا من الاتجاه. استدر ببطء في مكانك وسأخبرك عندما أراه.",
-    },
-    "stop": {
-        "en": "Stop for a moment, I lost my place. Move the phone slowly.",
-        "ar": "توقف لحظة، فقدت موقعي. حرّك الهاتف ببطء.",
-    },
     "seen_it": {"en": "There it is.", "ar": "أراه الآن."},
     "look_around": {
         "en": "It's not where I last saw it. Turn slowly on the spot and I'll look around.",
@@ -108,7 +105,7 @@ WHERE = {
 
 
 Arrow = Literal["forward", "left", "right", "back"]
-Shown = Literal["forward", "left", "right", "back", "scan", "stop"]  # what the phone shows: an arrow or a state
+Shown = Literal["forward", "left", "right", "back"]  # the coarse arrow lit next to the exact one
 ARROW_FORWARD_DEG = 30.0  # |bearing| up to this: walk forward
 ARROW_BACK_DEG = 135.0  # beyond this: turn back; in between: left or right
 ARROW_HYSTERESIS_DEG = 10.0  # a lit arrow stays lit until the bearing is this far past its edge
@@ -227,7 +224,7 @@ class GuidanceSession:
         self._planned_for_path = -1
         self.trust = trust
         self.trusted: TrustLevel = "sure"
-        self.shown: Shown | None = None  # what the phone shows now (an arrow, "scan" or "stop")
+        self.shown: Shown | None = None  # the coarse arrow the phone shows now
         self._candidate: tuple[Arrow, float] | None = None  # an arrow waiting out ARROW_HOLD_S
         self._seen: Check | None = None  # the last whole-frame sighting, waiting for a second one
         self._out_of_view = 0
@@ -235,6 +232,9 @@ class GuidanceSession:
         self._search_until: float | None = None  # looking around after the last place was missing
         self._sharpness: list[float] = []
         self.on_validation: Callable[[dict[str, Any]], None] | None = None
+        self.uncertainty = Uncertainty()
+        self.heading: Heading | None = None  # the newest exact heading (docs/39)
+        self.on_heading: Callable[[Heading], None] | None = None  # e.g. the robot feed
 
     @property
     def target(self) -> Target:
@@ -324,54 +324,34 @@ class GuidanceSession:
             self._candidate = (wanted, now)
         return wanted if now - self._candidate[1] >= ARROW_HOLD_S else self.arrow
 
-    def _unsure(self, frame: LiveFrame, now: float, level: TrustLevel) -> list[dict[str, Any]]:
-        """No arrow while the direction cannot be trusted: "turn slowly on the spot" (rough) or "stop" (lost)."""
-        shown: Shown = "scan" if level == "rough" else "stop"
-        events: list[dict[str, Any]] = []
-        if shown != self.shown or self._last_guide is None or now - self._last_guide[0] >= 1.0:
-            self._last_guide = (now, 0.0, 0.0)
-            self.shown, self.arrow, self._candidate = shown, None, None
-            events.append(
-                {
-                    "type": "guide",
-                    "phrase": self.phrase,
-                    "state": self.state,
-                    "arrow": shown,
-                    "trust": level,
-                    "text": line(shown, "en"),
-                    "position": [round(float(v), 3) for v in self.target.xyz],
-                    "world": self.target.world,
-                    "camera": [round(float(v), 3) for v in frame.pose[:3, 3]],
-                    "up": [float(v) for v in frame.up],
-                }
-            )
-        if shown != self._bucket and now - self._last_spoken >= min(self.speak_every_s, 2.0):
-            self._bucket = shown
-            events.append(self._said({"type": "guide_say", "phrase": self.phrase}, shown, now, force=True))
-        return events
-
     def _guide(self, frame: LiveFrame, now: float) -> list[dict[str, Any]]:
+        """The exact heading on every frame, the coarse arrow derived from it, and the voice (docs/39). The arrow is
+        never hidden: a rough anchor or a gyroscope-bridged pose widens its uncertainty instead."""
         level = self.trust(self.target, frame) if self.trust is not None else "sure"
-        if self._search_until is not None and level == "sure":
-            level = "rough"  # looking around: no arrow to a place where it was not, scan the whole frame
         self.trusted = level
         self.stats.trust[level] = self.stats.trust.get(level, 0) + 1
-        if level != "sure" and self.state == "guiding":
-            return self._unsure(frame, now, level)
         d = directions(self.target.xyz, frame.pose, frame.up)
         step = self._step(frame, now, d.distance_m)
+        h = heading(
+            self.target.xyz,
+            frame.pose,
+            frame.up,
+            t=now,
+            world=self.target.world,
+            source="gyro" if frame.pose_source == "gyro" else "camera",
+            uncertainty=self.uncertainty,
+            path=self.path if step is not None else None,
+            seq=frame.seq,
+        )
+        if level == "rough":
+            h = replace(h, uncertainty_deg=min(90.0, h.uncertainty_deg + ROUGH_EXTRA_DEG))
+        self.heading = h
+        if self.on_heading is not None:
+            self.on_heading(h)
         events: list[dict[str, Any]] = []
         last = self._last_guide
-        wanted = choose_arrow(step.heading_error_deg if step is not None else d.bearing_deg, self.arrow)
-        arrow = self._held(wanted, now)
-        if last is None or (
-            now - last[0] >= GUIDE_MIN_S
-            and (
-                arrow != self.shown
-                or abs(d.bearing_deg - last[1]) >= GUIDE_BEARING_DEG
-                or abs(d.distance_m - last[2]) >= GUIDE_DISTANCE_M
-            )
-        ):
+        arrow = self._held(choose_arrow(h.relative_deg, self.arrow), now)
+        if last is None or now - last[0] >= GUIDE_MIN_S or arrow != self.shown:
             self._last_guide = (now, d.bearing_deg, d.distance_m)
             self.arrow = self.shown = arrow
             event = {
@@ -381,6 +361,7 @@ class GuidanceSession:
                 "arrow": arrow,
                 "trust": level,
                 "text": d.text,
+                "heading": h.as_dict(),
                 "position": [round(float(v), 3) for v in self.target.xyz],
                 "world": self.target.world,
                 "camera": [round(float(v), 3) for v in frame.pose[:3, 3]],
@@ -413,9 +394,7 @@ class GuidanceSession:
         target = self.target
         if self.state == "tracking":
             check = await self.tracker.step(frame, target)
-        elif self.trusted == "lost":
-            return []  # no pose: nothing to check against
-        elif self.trusted == "rough":
+        elif self.trusted == "rough" or frame.pose_source == "gyro" or self._search_until is not None:
             check = await self.reacquirer.scan(frame, target, SCAN_SCORE)  # its projected spot may be wrong
         else:
             check = await self.reacquirer.check(frame, target)
@@ -444,7 +423,14 @@ class GuidanceSession:
         if check.box is None or check.kind not in ("found", "tracked", "seen"):
             return None
         v = validate(target.xyz, check.box, frame.K, frame.pose, frame.up).as_dict()
-        v |= {"kind": check.kind, "trust": self.trusted, "wall": frame.wall, "seq": frame.seq}
+        v |= {
+            "kind": check.kind,
+            "trust": self.trusted,
+            "source": frame.pose_source,
+            "wall": frame.wall,
+            "seq": frame.seq,
+        }
+        self.uncertainty.checked(float(v["error_deg"]))
         self.stats.validations.append(v)
         if self.on_validation is not None:
             self.on_validation(v)
@@ -467,7 +453,7 @@ class GuidanceSession:
             self.check_now()
             return []
         disagrees = validation is not None and abs(float(validation["error_deg"])) > REANCHOR_DEG
-        if self.trusted == "sure" and not disagrees:
+        if self.trusted == "sure" and not disagrees and self._search_until is None and frame.pose_source != "gyro":
             return []
         t = self.target
         # Seen from here: the walked path's goal is where the camera stands now (the 2026-12-10 replay planned an
@@ -548,7 +534,8 @@ class GuidanceSession:
             self._lost += 1
             if self._lost >= self.lost_checks:
                 self.state, self._bucket = "guiding", None
-                events.append(self._said({"type": "guide_lost", "phrase": self.phrase}, "lost", now, force=True))
+                event = {"type": "guide_out_of_view", "phrase": self.phrase}
+                events.append(self._said(event, "out_of_view", now, force=True))
         if self.state == "tracking" and now - self._found_since >= self.track_s:
             events.append(self.stop("found"))
         return events

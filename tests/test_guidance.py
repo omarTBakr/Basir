@@ -225,7 +225,7 @@ async def test_guiding_then_found_then_tracking_then_done() -> None:
     assert s.stats.found_at == 1.2
 
 
-async def test_tracking_lost_three_times_goes_back_to_guiding() -> None:
+async def test_out_of_view_three_times_goes_back_to_guiding() -> None:
     perception = FakePerception([[det(CENTRE_BOX)]])
     s = session(perception)
     await s.step(frame(), 0.0)
@@ -234,7 +234,7 @@ async def test_tracking_lost_three_times_goes_back_to_guiding() -> None:
     events: list[dict[str, Any]] = []
     for i in range(1, 4):
         events += await s.step(frame(), i * 0.6)
-    assert "guide_lost" in kinds(events) and s.state == "guiding"
+    assert "guide_out_of_view" in kinds(events) and s.state == "guiding"
 
 
 async def test_missing_three_times_moves_to_the_next_place_then_gives_up() -> None:
@@ -253,7 +253,8 @@ async def test_missing_three_times_moves_to_the_next_place_then_gives_up() -> No
     assert events[-1]["type"] == "guide_moved" and "look around" in events[-1]["say"] and not s.done
     assert s.stats.moved == 2
     looking = await s.step(frame(), 11.0)
-    assert [e["arrow"] for e in looking if e["type"] == "guide"] == ["scan"]
+    shown = [e for e in looking if e["type"] == "guide"]
+    assert shown and shown[0]["arrow"] in ("forward", "left", "right", "back") and "heading" in shown[0]  # never hidden
     events += await s.step(frame(), 10.0 + SEARCH_S + 1)
     assert kinds(events)[-1] == "guide_done" and events[-1]["why"] == "gone"
 
@@ -306,10 +307,12 @@ async def test_guide_events_are_throttled_and_hints_rate_limited() -> None:
     s = session(FakePerception(), check_every_s=100.0)
     events = await s.step(frame(pose(90)), 0.0)
     assert kinds(events) == ["guide", "guide_say"]
-    assert await s.step(frame(pose(92)), 0.5) == []  # moved 2°: nothing new
-    turned = await s.step(frame(pose(150)), 0.6)
+    again = await s.step(frame(pose(92)), 0.5)  # the exact heading goes out every GUIDE_MIN_S, but no new hint
+    assert kinds(again) == ["guide"] and again[0]["heading"]["relative_deg"] != events[0]["heading"]["relative_deg"]
+    assert await s.step(frame(pose(93)), 0.55) == []  # within GUIDE_MIN_S, same arrow: nothing new
+    turned = await s.step(frame(pose(150)), 0.8)
     assert kinds(turned) == ["guide"]  # the bucket is still "left": no new hint
-    behind = await s.step(frame(pose(-180)), 1.0)
+    behind = await s.step(frame(pose(-180)), 1.1)
     assert kinds(behind) == ["guide"]  # "behind", but a hint was spoken 1 s ago
     later = await s.step(frame(pose(-178)), 5.0)
     assert "guide_say" in kinds(later)
@@ -341,11 +344,14 @@ async def test_every_guide_event_names_its_arrow_and_a_new_arrow_holds_before_it
     s = session(FakePerception([]))
     first = await s.step(frame(pose(90)), 0.0)  # the object is 90 degrees to the left
     assert first[0]["arrow"] == "left"
-    assert await s.step(frame(pose(85)), 0.3) == []  # 5 degrees: same arrow, nothing new to send
+    same = await s.step(frame(pose(85)), 0.3)  # 5 degrees: the same coarse arrow, a new exact heading
+    assert (
+        same[0]["arrow"] == "left" and abs(same[0]["heading"]["relative_deg"] - first[0]["heading"]["relative_deg"]) > 4
+    )
     turned = await s.step(frame(pose(0)), 0.6)  # facing it now: forward at once (stopping late overshoots)
     assert turned[0]["arrow"] == "forward"
     away = await s.step(frame(pose(-90)), 0.9)  # now it is to the right: one frame is not enough (docs/38)
-    assert away == [] or away[0]["arrow"] == "forward"
+    assert away[0]["arrow"] == "forward" and away[0]["heading"]["relative_deg"] > 80  # the exact angle is never held
     held = await s.step(frame(pose(-90)), 0.91 + ARROW_HOLD_S)
     assert held[0]["type"] == "guide" and held[0]["arrow"] == "right"
 
