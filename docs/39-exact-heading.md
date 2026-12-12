@@ -109,3 +109,6 @@ The coarse arrow, the voice and the robot feed all derive from this one number. 
 
   If it fails on camera poses, the colour-only pose itself is the limit. The next step is then the learned pose
   from the accuracy plan (Depth Anything 3 / VGGT-SLAM, docs/38's follow-up).
+
+**2026-12-12:** the angle is also played as sound and vibration patterns, so guidance works without looking at the
+screen: see [docs/40](40-guided-walks-and-cues.md).

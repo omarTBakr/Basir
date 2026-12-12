@@ -16,6 +16,7 @@
 
 import { createAsk } from "/static/ask/voice.js";
 import { createOrb } from "/phone/orb.js";
+import { createCues } from "/phone/cues.js";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -26,6 +27,9 @@ const vibrate = (pattern) => { try { navigator.vibrate?.(pattern); } catch (e) {
 const wake = window.BasirWake || { hold() {}, release() {} };
 const LANGS = ["auto", "en", "ar"];
 const t = (key) => (window.BasirI18n ? window.BasirI18n.t(key) : key);
+// docs/40: the heading as sound and vibration (phone/cues.js); Settings and the guided walk use it too
+const cues = createCues();
+window.BasirCues = cues;
 
 const settings = {
   free: store.get("basir-ask-free") === "1",
@@ -91,9 +95,14 @@ function render() {
     l.classList.toggle("on", l.dataset.lang === settings.lang);
     l.setAttribute("aria-pressed", String(l.dataset.lang === settings.lang));
   }
+  for (const [id, key, on] of [["cue-sound", "cue-sound", cues.sound], ["cue-vibe", "cue-vibe", cues.vibe]]) {
+    $(id).textContent = `${t(key)}: ${t(on ? "on" : "off")}`;
+    $(id).classList.toggle("on", on);
+    $(id).setAttribute("aria-pressed", String(on));
+  }
 }
 
-function setState(next) { state = next; render(); }
+function setState(next) { state = next; cues.mute(next); render(); }
 
 function showAnswer(text) { $("ask-answer").textContent = text; $("overlay-answer").textContent = text; }
 // Where the object was seen: the keyframe (mask + box drawn by the laptop) and how long ago.
@@ -124,7 +133,7 @@ function lightArrow(arrow) {
 // (`heading.seq`); between its answers the arrow is turned here, 60 times a second, by how far the phone has turned
 // since that frame (its own gyroscope, phone.js `basirPose`), so it never lags and is exact again at each answer.
 // The cone behind it is `uncertainty_deg`. It is never hidden while guiding.
-let heading = null, headingLoop = null, lastBuzz = 0;
+let heading = null, headingLoop = null;
 const v3 = {
   rot: (q, v) => {  // rotate v by the unit quaternion q = [x, y, z, w]
     const [x, y, z, w] = q, [a, b, c] = v;
@@ -167,8 +176,8 @@ function drawHeading() {
   $("heading-cone").setAttribute("d", wedge(heading.uncertainty_deg));
   $("heading-cone").setAttribute("transform", `rotate(${shown.toFixed(1)})`);
   $("heading-text").textContent = sayAngle(shown, heading.distance_m);
-  const off = Math.abs(shown), ms = performance.now();
-  if (off > 15 && ms - lastBuzz > 1500) { vibrate(Math.round(20 + 100 * off / 180)); lastBuzz = ms; }  // further off, longer
+  if ($("guide-arrows").classList.contains("found")) cues.stop();  // in view: the green edge, no beacon
+  else cues.update(shown, heading.distance_m);  // docs/40: pitch, side and buzz pattern say the angle
   headingLoop = requestAnimationFrame(drawHeading);
 }
 function guide(e) {
@@ -205,6 +214,7 @@ function guideMask(e) {
 }
 function endGuide() {
   window.BasirGuide = null;
+  cues.stop();
   lightArrow(null);
   $("guide-arrows").classList.remove("found");
   $("guide-arrows").hidden = true;
@@ -230,6 +240,11 @@ function settle() {
 }
 
 function onEvent(e) {
+  // the guided walk (phone/walk.js) follows questions and guidance: an ask step sees the question, a follow step ends
+  // when the object is found
+  if (e.type === "user" || e.type === "tool" || e.type?.startsWith("guide")) {
+    window.dispatchEvent(new CustomEvent("basir-ask-event", { detail: e }));
+  }
   switch (e.type) {
     case "ready":
       speech = !!e.speech;
@@ -271,7 +286,7 @@ function onEvent(e) {
     case "guide_say": case "guide_moved": case "guide_next": case "guide_out_of_view":
       if (e.say) showAnswer(e.say);
       break;
-    case "guide_found": vibrate([40, 40, 120]); guideMask(e); if (e.say) showAnswer(e.say); break;
+    case "guide_found": vibrate([40, 40, 120]); cues.found(); guideMask(e); if (e.say) showAnswer(e.say); break;
     case "guide_track": guideMask(e); break;
     case "guide_done": if (e.say) showAnswer(e.say); endGuide(); break;
   }
@@ -321,7 +336,7 @@ async function connect() {
 async function startListening() {
   const c = await connect();
   await c.startMic();
-  c.setPaused(micMuted);
+  c.setPaused(micMuted || walkSpeaking);
   listening = true;
   wake.hold("ask");
   setState(inTurn ? state : "listening");
@@ -354,16 +369,24 @@ window.addEventListener("basir-stream", async (e) => {
 
 $("bubble").addEventListener("click", async () => {
   vibrate(20);
+  cues.unlock();
   if (state === "speaking" || state === "thinking") { await client?.interrupt(); return; }
   if (!listening) {
     try { await startListening(); } catch (err) { showAnswer(`Could not start the microphone: ${err.message}`); }
     return;
   }
   micMuted = !micMuted;
-  client?.setPaused(micMuted);
+  client?.setPaused(micMuted || walkSpeaking);
   render();
 });
 
+
+// The guided walk speaks its steps out loud: the microphone pauses meanwhile, so a step is never taken for a question.
+let walkSpeaking = false;
+window.addEventListener("basir-walk-speaking", (e) => {
+  walkSpeaking = !!e.detail.on;
+  client?.setPaused(micMuted || walkSpeaking);
+});
 
 // --- the Ask card (not streaming) -------------------------------------------------------------
 
@@ -415,6 +438,21 @@ function toggleVoice() {
   render();
 }
 $("mute").addEventListener("click", toggleVoice);
+
+// docs/40: guidance cues in Settings
+$("cue-sound").addEventListener("click", () => { cues.unlock(); cues.setSound(!cues.sound); render(); });
+$("cue-vibe").addEventListener("click", () => { cues.setVibe(!cues.vibe); vibrate(30); render(); });
+let trying = false;
+$("cue-try").addEventListener("click", async () => {
+  if (trying) return;
+  trying = true;
+  cues.unlock();
+  $("cue-try").disabled = true;
+  await cues.demo((deg) => { $("cue-now").textContent = sayAngle(deg, 2).split(" · ")[0]; });
+  $("cue-now").textContent = "";
+  $("cue-try").disabled = false;
+  trying = false;
+});
 
 function setLang(lang) {
   settings.lang = lang;

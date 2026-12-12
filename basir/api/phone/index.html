@@ -120,6 +120,15 @@
     #calibration { margin-top: 18px; }
     #calibration .row { display: flex; gap: 10px; align-items: center; }
     #cal-distance { width: 6em; min-height: 48px; font-size: 20px; padding: 0 10px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg); color: inherit; direction: ltr; }
+    /* docs/40: the guided test walk's step card, over the camera under the top bar; tap it for the next step */
+    #walk-card { position: fixed; left: 10px; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 30; background: rgba(15,23,42,.88); color: #fff;
+                 border-radius: 16px; padding: 14px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+    #walk-card .count { font-size: 14px; opacity: .75; }
+    #walk-card .say { font-size: 22px; line-height: 1.35; margin: 6px 0; }
+    #walk-card .question { font-size: 20px; color: #facc15; margin: 4px 0 10px; }
+    #walk-card .row { display: flex; gap: 10px; }
+    #walk-card button { flex: 1; min-height: 56px; margin: 0; font-size: 20px; }
+    #walk-pick { width: 100%; min-height: 48px; font-size: 18px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg); color: inherit; margin: 8px 0; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -207,6 +216,15 @@
       <p class="sr-only" id="guide-sr" aria-live="assertive"></p>
       <button id="guide-stop" data-i18n="stop-guide">Stop guiding</button>
     </section>
+    <section id="walk-card" hidden role="region" aria-label="Guided test walk">
+      <div class="count" id="walk-count" aria-live="polite"></div>
+      <p class="say" id="walk-say" dir="auto" aria-live="assertive"></p>
+      <p class="question" id="walk-question" dir="auto" hidden></p>
+      <div class="row">
+        <button class="primary" id="walk-next" data-i18n="walk-next">Next</button>
+        <button id="walk-stop" data-i18n="walk-stop">Stop the walk</button>
+      </div>
+    </section>
     <section id="sensors-needed" hidden role="alertdialog" aria-labelledby="sensors-title">
       <h2 id="sensors-title" data-i18n="sensors-title">Turn on motion sensors</h2>
       <p data-i18n="sensors-steps">Exact directions need the phone's motion sensors.</p>
@@ -226,6 +244,21 @@
     <button class="toggle" id="mute" aria-pressed="false">Spoken answers: on</button>
     <button class="toggle" id="free" aria-pressed="false">Hands-free: off</button>
     <button class="rec" id="record" hidden>● Record</button>
+    <section id="cue-settings">
+      <h3 data-i18n="cues">Directions you hear and feel</h3>
+      <button class="toggle" id="cue-sound" aria-pressed="true">Guidance sound: on</button>
+      <button class="toggle" id="cue-vibe" aria-pressed="true">Guidance vibration: on</button>
+      <button id="cue-try" data-i18n="cue-try">Try the cues</button>
+      <p class="muted" id="cue-help" data-i18n="cue-help"></p>
+      <p class="muted" id="cue-now" aria-live="polite"></p>
+    </section>
+    <section id="walk-settings">
+      <h3 data-i18n="walk">Guided test walk</h3>
+      <p class="muted" data-i18n="walk-help">Basir talks you through a short walk while it records, so the laptop can score it.</p>
+      <select id="walk-pick" aria-label="Walk"></select>
+      <button class="primary" id="walk-start" data-i18n="walk-start">Start</button>
+      <p class="muted" id="walk-status" aria-live="polite"></p>
+    </section>
     <section id="calibration" hidden>
       <h3 data-i18n="calibrate">Calibrate distance</h3>
       <p class="muted" data-i18n="calibrate-text">Stand this far from a flat wall, aim the camera at its middle and tap Measure.</p>
@@ -254,5 +287,6 @@
   </div>
   <script src="/phone/phone.js"></script>
   <script type="module" src="/phone/ask.js"></script>
+  <script type="module" src="/phone/walk.js"></script>
 </body>
 </html>

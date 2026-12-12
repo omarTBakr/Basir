@@ -82,6 +82,7 @@ package "basir.api" {
     needs_sensors(device)
     trust_for(device) → Trust
     record_guide(device, event)
+    record_question(device, record)
   }
   class GuidanceManager {
     headings : dict[device, Heading]
@@ -96,11 +97,22 @@ package "basir.api" {
     route_for(device) → Route
   }
 }
-package "basir.ingest.recorder" {
+package "basir.ingest" {
   class SessionRecorder {
+    walk : str | None
     estimated(t, segment, pose, K, up)
     guide(event)
+    mark(event)
+    question(record)
   }
+  class "walks\nWalk · WalkStep · load_walks() · clean_mark()" as walks <<module>>
+}
+package "basir.guidance.walk_score" {
+  class "score_walk() · draft_labels()\nreport_markdown()" as ws <<module>>
+}
+package "phone page (JS)" {
+  class "cues.js\ncueFor(deg, distance) · createCues()" as cues <<module>>
+  class "walk.js\nsteps · marks · speech" as walkjs <<module>>
 }
 IngestState o-- Trail
 LiveMapRoutes --> pw : walked first
@@ -120,4 +132,10 @@ GuidanceSession o-- Uncertainty
 GuidanceManager o-- Heading : newest per device
 GuidanceManager --> GuidanceSession
 note bottom of sc : scripts/eval_directions.py
+IngestState --> SessionRecorder : record_question (docs/40)
+ws ..> sc : score_events per follow step
+ws ..> walks
+walkjs ..> walks : {"type": "walks"} / mark
+cues ..> Heading : relative_deg → pitch, side, buzz
+note bottom of ws : scripts/score_walk.py (docs/40)
 @enduml

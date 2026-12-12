@@ -15,6 +15,9 @@
         estimated.txt            colour-only frames: the server's estimate, t segment T_world_cam(16) fx fy cx cy
                                  w h up (docs/38)
         guide.jsonl              every guidance event sent to the phone, one JSON object a line (docs/38)
+        marks.jsonl              guided test walk: one line per step the phone moved to (docs/40)
+        questions.jsonl          every Ask question asked from this phone while recording: transcript, tool
+                                 call, result, answer (docs/40)
         intrinsics.json          fx fy cx cy width height depth_scale, from the first frame that has them
         session.json             device, session id, start, frame counts
 
@@ -32,6 +35,7 @@ recording replays exactly like a TUM sequence.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -100,11 +104,15 @@ def depth_png(raw: bytes, meta: dict[str, float], size: tuple[int, int]) -> np.n
 class SessionRecorder:
     """One recording: frames in, TUM files out, on a background thread."""
 
-    def __init__(self, datasets_dir: Path, device: str, session_id: str | None = None) -> None:
+    def __init__(self, datasets_dir: Path, device: str, session_id: str | None = None, walk: str | None = None) -> None:
         self.device = device
+        self.walk = walk  # the guided test walk being recorded (docs/40), or None
         self.session_id = session_id or new_session_id(device)
         self.root = Path(datasets_dir) / self.session_id
         self.resumed = self.root.is_dir()
+        if self.resumed and self.walk is None:  # resuming a guided walk keeps its name (docs/40)
+            with suppress(OSError, ValueError):
+                self.walk = json.loads((self.root / "session.json").read_text()).get("walk")
         (self.root / "rgb").mkdir(parents=True, exist_ok=True)
         (self.root / "depth").mkdir(exist_ok=True)
         self.started = time.time()
@@ -120,7 +128,8 @@ class SessionRecorder:
             name: open(self.root / f"{name}.txt", "a", encoding="utf-8")  # noqa: SIM115 - closed in close()
             for name in names
         }
-        self._files["guide"] = open(self.root / "guide.jsonl", "a", encoding="utf-8")  # noqa: SIM115
+        for name in ("guide", "marks", "questions"):
+            self._files[name] = open(self.root / f"{name}.jsonl", "a", encoding="utf-8")  # noqa: SIM115
         if not self.resumed:
             self._header()
         self._thread = threading.Thread(target=self._run, name=f"recorder-{device}", daemon=True)
@@ -158,6 +167,14 @@ class SessionRecorder:
         """One guidance event sent to the phone (arrow, spoken line, check), as a JSON line."""
         self._put(("guide", json.dumps(event, default=float, ensure_ascii=False)))
 
+    def mark(self, event: dict[str, Any]) -> None:
+        """A guided test walk moved to a step (docs/40): the step as the phone sent it, plus the server's clock."""
+        self._put(("marks", json.dumps({"t_wall": time.time(), **event}, default=float, ensure_ascii=False)))
+
+    def question(self, record: dict[str, Any]) -> None:
+        """One Ask question from this phone while recording (docs/40)."""
+        self._put(("questions", json.dumps({"t_wall": time.time(), **record}, default=str, ensure_ascii=False)))
+
     def _put(self, item: tuple[str, str]) -> None:
         try:
             self._queue.put_nowait(item)
@@ -176,6 +193,7 @@ class SessionRecorder:
             "colour_only": self.depth_frames == 0 and self.pose_frames == 0,
             "dropped": self.dropped,
             "seconds": round(time.time() - self.started, 1),
+            "walk": self.walk,
             "error": self.error,
         }
 
@@ -263,6 +281,7 @@ class SessionRecorder:
             "session": self.session_id,
             "source": "Basir phone page (WebXR, ARCore)",
             "started": self.started,
+            "walk": self.walk,
             "frames": self.written,
             "depth_frames": self.depth_frames,
             "pose_frames": self.pose_frames,

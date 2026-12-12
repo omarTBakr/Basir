@@ -33,6 +33,25 @@ rectangle "Phone app (realme, ARCore)" {
     * Query to first answer in under 2 seconds.
   ]
 }
+  card US4_4 [
+    **US-4.4  Directions I can hear and feel (built 2026-12-12, docs/40)**
+    As a //user who does not look at the screen//, I want the direction to the object as sound and vibration,
+    so that I can follow it eyes-free.
+    ----
+    * Pitch says ahead (high) or behind (low); headphones pan it to the side; a double tick means on track.
+    * Vibration: two short = right, one long = left, three long = behind; more often the further off.
+    * Silent while Basir hears, thinks or speaks; Settings: sound on/off, vibration on/off, Try the cues.
+  ]
+  card US4_5 [
+    **US-4.5  A guided test walk (built 2026-12-12, docs/40)**
+    As a //developer//, I want the phone to talk me through a scripted walk while it records,
+    so that the recording says what was tested and one script scores it.
+    ----
+    * Scripts in eval/walks/*.yaml; each step spoken, shown and marked (marks.jsonl); questions in questions.jsonl.
+    * scripts/score_walk.py: per step found / not found, follow time to found, the exact-heading gate.
+  ]
+US4_3 -[hidden]down- US4_4
+US4_4 -[hidden]down- US4_5
 US4_1 -[hidden]down- US4_2
 US4_2 -[hidden]down- US4_3
 @enduml

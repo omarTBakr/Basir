@@ -42,6 +42,11 @@
       "st-hearing": "Hearing you…", "st-thinking": "Thinking…", "st-speaking": "Speaking… talk or tap to interrupt", "st-speaking-hold": "Speaking… tap to stop",
       "st-offline": "Reconnecting to the laptop…", "st-error": "Something went wrong", found: "found",
       seen: "seen", missed: "Didn't catch that.", looking: "Looking for", you: "You",
+      "cue-sound": "Guidance sound", "cue-vibe": "Guidance vibration", "cue-try": "Try the cues", "cues": "Directions you hear and feel",
+      "cue-help": "High beep = ahead, low = behind; with headphones it comes from the side to turn to. Quick double tick = on track. Buzz: two short = turn right, one long = turn left, three long = behind.",
+      walk: "Guided test walk", "walk-help": "Basir talks you through a short walk while it records, so the laptop can score it.",
+      "walk-start": "Start", "walk-next": "Next", "walk-stop": "Stop the walk", "walk-done": "Walk finished. Saved on the laptop as",
+      "walk-step": "Step", "walk-of": "of", "walk-ask": "Ask:", "walk-none": "No walks on the laptop (eval/walks).", "walk-stream": "Start the camera first.",
     },
     ar: {
       title: "بصير", settings: "الإعدادات", close: "إغلاق", connecting: "جارٍ الاتصال", "connecting-text": "جارٍ الاتصال باللابتوب…",
@@ -66,6 +71,11 @@
       "st-hearing": "أسمعك…", "st-thinking": "أفكر…", "st-speaking": "أتكلم… تكلّم أو اضغط للمقاطعة", "st-speaking-hold": "أتكلم… اضغط للإيقاف",
       "st-offline": "إعادة الاتصال باللابتوب…", "st-error": "حدث خطأ", found: "وجدته",
       seen: "شوهدت", missed: "لم أفهم، أعد من فضلك.", looking: "أبحث عن", you: "أنت",
+      "cue-sound": "صوت الإرشاد", "cue-vibe": "اهتزاز الإرشاد", "cue-try": "جرّب الإشارات", "cues": "اتجاهات تسمعها وتحسّها",
+      "cue-help": "صفارة حادة = أمامك، غليظة = خلفك؛ مع السماعات تأتي من الجهة التي تستدير إليها. نقرتان سريعتان = على الطريق الصحيح. الاهتزاز: قصيران = يمين، طويل = يسار، ثلاثة طويلة = خلفك.",
+      walk: "جولة اختبار موجّهة", "walk-help": "يرشدك بصير خلال جولة قصيرة وهو يسجّل، ليقيّمها اللابتوب.",
+      "walk-start": "ابدأ", "walk-next": "التالي", "walk-stop": "أوقف الجولة", "walk-done": "انتهت الجولة. حُفظت على اللابتوب باسم",
+      "walk-step": "الخطوة", "walk-of": "من", "walk-ask": "اسأل:", "walk-none": "لا توجد جولات على اللابتوب (eval/walks).", "walk-stream": "شغّل الكاميرا أولاً.",
     },
   };
   const uiLang = () => {
@@ -188,7 +198,7 @@
   const sentRotations = new Map();  // frame seq -> the gyroscope rotation sent with it (docs/39)
   let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null, skipped = 0;
   let reconnectStarted = 0, reconnectTimer = null, adaptTimer = null, statusTimer = null;
-  let recording = false, recSession = null, recTimer = null;
+  let recording = false, recSession = null, recWalk = null, recTimer = null;
   const streaming = () => !!(session || stream || resumeAR);
 
   function setStreamText(text) { if ($("overlay-text").textContent !== text) $("overlay-text").textContent = text; }
@@ -209,6 +219,10 @@
         if (m.type === "recording") onRecording(m);
         if (m.type === "calibration") onCalibration(m);
         if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
+        // the guided walk (phone/walk.js) listens to its own replies and to the recording's state
+        if (m.type === "walks" || m.type === "marked" || m.type === "recording") {
+          window.dispatchEvent(new CustomEvent("basir-stream-message", { detail: m }));
+        }
       };
       socket.onclose = (e) => {
         if (ws !== socket) return;
@@ -239,7 +253,7 @@
         reconnectStarted = 0;
         $("mode-text").textContent = modeText();
         setStreamText(statusLine());
-        if (recording) ws.send(JSON.stringify({ type: "record", on: true, session: recSession }));  // resume the same folder
+        if (recording) ws.send(JSON.stringify({ type: "record", on: true, session: recSession, walk: recWalk || undefined }));  // resume the same folder
         sendStatus();
       } catch (e) { reconnect(); }
     }, delay);
@@ -319,7 +333,7 @@
   }
   function onRecording(m) {
     recording = !!m.on;
-    if (m.session && m.on) recSession = m.session;
+    if (m.session && m.on) { recSession = m.session; recWalk = m.walk || null; }
     $("record").classList.toggle("on", recording);
     $("record").textContent = recording ? `${t("recording")} · ${m.frames || 0}` : t("record");
     $("rec-dot").hidden = !recording;
@@ -330,8 +344,15 @@
     $("rec-text").textContent = text; $("rec-text").hidden = !text;
     clearInterval(recTimer);
     if (recording) recTimer = setInterval(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "record_status" })); }, 2000);
-    else recSession = null;
+    else { recSession = null; recWalk = null; }
   }
+  // For phone/walk.js (docs/40): send a control message on the stream socket, and what the stream is doing.
+  window.BasirStream = {
+    send(body) { if (!ws || ws.readyState !== 1) return false; ws.send(JSON.stringify(body)); return true; },
+    streaming: () => streaming() && !!mode,
+    recording: () => recording,
+    session: () => recSession,
+  };
 
   function message(header, jpeg, depth) {
     if (depth) header.jpeg_bytes = jpeg.byteLength;
@@ -667,7 +688,7 @@
     clearTimeout(timer); timer = null;
     clearTimeout(reconnectTimer); reconnectTimer = null; reconnectStarted = 0;
     clearInterval(adaptTimer); clearInterval(statusTimer); clearInterval(recTimer);
-    recording = false; recSession = null; resumeAR = false; mode = null;
+    recording = false; recSession = null; recWalk = null; resumeAR = false; mode = null;
     $("resume").hidden = true; $("rec-text").hidden = true;
     $("record").hidden = true; $("record").classList.remove("on"); $("record").textContent = t("record");
     $("rec-dot").hidden = true;

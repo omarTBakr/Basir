@@ -1,0 +1,59 @@
+# The default guided test walk (docs/40). Change the objects to ones in your room before recording:
+# the `ask` and `follow` steps are scored against them by scripts/score_walk.py.
+title_en: Room walk
+title_ar: جولة في الغرفة
+steps:
+  - id: calibrate
+    kind: calibrate
+    say_en: If this phone is not calibrated yet, open Settings and calibrate against a wall first. Tap to go on.
+    say_ar: إذا لم تتم معايرة الهاتف بعد، افتح الإعدادات وعايره أمام حائط أولاً. اضغط للمتابعة.
+  - id: pan
+    kind: pan
+    say_en: Hold the phone at chest height and turn slowly all the way round.
+    say_ar: أمسك الهاتف عند مستوى الصدر واستدر ببطء دورة كاملة.
+    min_s: 20
+  - id: walk_across
+    kind: walk
+    say_en: Walk slowly to the other side of the room, pointing the phone ahead.
+    say_ar: امش ببطء إلى الجهة الأخرى من الغرفة والهاتف موجه للأمام.
+    min_s: 15
+  - id: ask_bottle
+    kind: ask
+    object: water bottle
+    say_en: Ask where your water bottle is.
+    say_ar: اسأل أين زجاجة الماء.
+    question_en: Where is my water bottle?
+    question_ar: وين زجاجة المية؟
+  - id: ask_chair
+    kind: ask
+    object: chair
+    say_en: Ask where the chair is.
+    say_ar: اسأل أين الكرسي.
+    question_en: Where is the chair?
+    question_ar: وين الكرسي؟
+  - id: ask_laptop
+    kind: ask
+    object: laptop
+    say_en: Ask where the laptop is.
+    say_ar: اسأل أين اللابتوب.
+    question_en: Where is the laptop?
+    question_ar: وين اللابتوب؟
+  - id: turn_around
+    kind: turn
+    say_en: Turn around quickly, then keep still for a moment.
+    say_ar: استدر بسرعة، ثم اثبت لحظة.
+    min_s: 6
+  - id: ask_bottle_again
+    kind: ask
+    object: water bottle
+    say_en: Ask again where your water bottle is.
+    say_ar: اسأل مرة أخرى أين زجاجة الماء.
+    question_en: Where is my water bottle?
+    question_ar: وين زجاجة المية؟
+  - id: follow_bottle
+    kind: follow
+    object: water bottle
+    say_en: Ask where your water bottle is, then follow the sounds and vibrations to it. Basir says when you have found it.
+    say_ar: اسأل أين زجاجة الماء، ثم اتبع الأصوات والاهتزازات إليها. سيخبرك بصير عندما تجدها.
+    question_en: Where is my water bottle?
+    question_ar: وين زجاجة المية؟

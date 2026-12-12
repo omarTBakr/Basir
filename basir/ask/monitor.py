@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import io
 import itertools
@@ -147,6 +148,7 @@ class Conversation:
         self._audio = bytearray()  # the microphone since the last utterance began
         self._released: float | None = None
         self._turn_ids = itertools.count(1)
+        self.on_turn_finished: Callable[[Turn], None] | None = None  # e.g. into the phone's recording (docs/40)
 
     @property
     def current(self) -> Turn | None:
@@ -283,12 +285,14 @@ class Conversation:
             turn.status = "done"
             self._turn_changed(turn)
             self._changed()
+            self._finished(turn)
         elif kind == "interrupted":
             turn.status = "interrupted"
             turn.total_s = now - turn.t0
             self._note(kind, "answer interrupted")
             self._turn_changed(turn)
             self._changed()
+            self._finished(turn)
         elif kind == "turn_error":
             turn.status = "error"
             turn.error = str(data.get("detail", "error"))
@@ -296,10 +300,18 @@ class Conversation:
             self._note(kind, turn.error, level="error")
             self._turn_changed(turn)
             self._changed()
+            self._finished(turn)
         elif kind == "speech_error":
             self._note(kind, str(data.get("detail", "")), level="warning")
 
     # --- publishing ------------------------------------------------------------------------
+
+    def _finished(self, turn: Turn) -> None:
+        if self.on_turn_finished is not None:
+            try:
+                self.on_turn_finished(turn)
+            except Exception:  # a recording problem must never break a conversation
+                logger.exception("Could not hand on a finished turn")
 
     def _note(self, kind: str, message: str, level: str = "info") -> None:
         entry = {"at": time.time(), "kind": kind, "level": level, "message": message}

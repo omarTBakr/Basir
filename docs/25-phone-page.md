@@ -139,3 +139,6 @@ Wire messages on `/ws/stream` (text frames, alongside the binary frames):
   - the camera stream reports battery and its frame rate target;
   - restarting the Console mid-stream: the page showed *Reconnecting to the laptop… (the camera
     keeps running)* and was streaming again 5.6 s later at 9.7 frames/s, without re-pairing.
+
+**2026-12-12:** Settings has *Directions you hear and feel* (guidance sound and vibration, Try the cues) and
+*Guided test walk* (a scripted, recorded walk for scoring): see [docs/40](40-guided-walks-and-cues.md).

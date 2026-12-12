@@ -1,0 +1,45 @@
+@startuml
+!include ../_style.iuml
+title Guided test walk + sound and vibration cues (as built, docs/40, 2026-12-12)
+autonumber "<b>0"
+
+actor User as user
+participant "Phone\nwalk.js" as walk
+participant "Phone\nask.js · cues.js" as ask
+participant "Ingest\n/ws/stream _control" as ingest
+participant "SessionRecorder\nmarks · questions · guide" as rec
+participant "Ask\n/ws/ask · monitor" as askapi
+participant "GuidanceManager" as guide
+participant "scripts/score_walk.py\nwalk_score" as score
+
+user -> walk : Settings → Guided test walk → Start
+walk -> ingest : {"type": "walks"}
+ingest --> walk : eval/walks/*.yaml (validated)
+walk -> ingest : {"type": "record", "on": true, "walk": name}
+ingest -> rec : SessionRecorder(walk=name)
+loop every step
+  walk -> ask : basir-walk-speaking on (mic paused)
+  walk -> user : card + spoken step + buzz
+  walk -> ask : basir-walk-speaking off
+  walk -> ingest : {"type": "mark", step, kind, object, question}
+  ingest -> rec : marks.jsonl
+  opt ask / follow step
+    user -> askapi : "Where is my water bottle?"
+    askapi -> askapi : find_object → answer
+    askapi -> rec : on_turn_finished → questions.jsonl
+    askapi -> guide : found → guide the phone
+    loop guidance
+      guide --> ask : guide {heading.relative_deg, distance}
+      guide -> rec : guide.jsonl
+      ask -> ask : cues.update(angle − own turn, distance)\npitch · stereo side · on-track tick · buzz pattern\n(silent while hearing / thinking / speaking)
+    end
+    guide --> ask : guide_found → chime
+    ask --> walk : basir-ask-event (a follow step moves on)
+  end
+end
+walk -> ingest : mark end, {"type": "record", "on": false}
+ingest -> rec : close → session.json {walk}
+user -> score : score_walk.py --latest <device>
+score -> rec : read marks, questions, guide
+score --> user : report.md · scored.json · labels.yaml (+ MLflow walks)
+@enduml

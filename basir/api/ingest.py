@@ -49,6 +49,7 @@ from basir.core.geometry import WEBXR_UP
 from basir.guidance.reacquire import LiveFrame, Target
 from basir.guidance.session import Trust, TrustLevel
 from basir.ingest.recorder import RecordedFrame, SessionRecorder, new_session_id, valid_session_id
+from basir.ingest.walks import WALK_NAME, clean_mark, load_walks
 from basir.spatial.directions import POSE_MAX_AGE_S, CurrentPose
 from basir.spatial.walked import Trail
 
@@ -124,6 +125,11 @@ class IngestState:
         """A guidance event sent to `device`: into its recording, if one is running (docs/38)."""
         if (recorder := self.recordings.get(device)) is not None:
             recorder.guide(event)
+
+    def record_question(self, device: str, record: dict[str, Any]) -> None:
+        """An Ask question from `device`: into its recording, if one is running (docs/40)."""
+        if (recorder := self.recordings.get(device)) is not None:
+            recorder.question(record)
 
     def trust_for(self, device: str) -> Trust:
         """How far `device`'s pose can be trusted relative to a guidance target's sighting: "rough" when a guessed
@@ -506,8 +512,11 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
 async def _control(websocket: WebSocket, state: IngestState, session: DeviceSession, text: str) -> None:
     """A JSON control message on the stream socket:
 
-    `{"type": "record", "on": bool, "session"?: id}`: start (or resume that session) / stop recording;
-    answered with `{"type": "recording", ...}` (see `SessionRecorder.status`).
+    `{"type": "record", "on": bool, "session"?: id, "walk"?: name}`: start (or resume that session) / stop
+    recording, optionally of a guided test walk; answered with `{"type": "recording", ...}` (`SessionRecorder.status`).
+    `{"type": "walks"}`: the guided test walks (docs/40), answered with `{"type": "walks", "walks": [...]}`.
+    `{"type": "mark", "step", "kind", ...}`: a guided walk moved to a step; into the recording's marks.jsonl,
+    answered with `{"type": "marked", "step", "recording": bool}`.
     `{"type": "record_status"}`: the current recording's numbers.
     `{"type": "status", "battery", "charging", "pressure", "fps_target", ...}`: the phone's own state,
     shown on the Live and Devices tabs.
@@ -561,9 +570,27 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             )
     elif kind == "record":
         if body.get("on"):
-            reply = await _start_recording(state, device, body.get("session"))
+            reply = await _start_recording(state, device, body.get("session"), body.get("walk"))
         else:
             reply = state.stop_recording(device) or {"type": "recording", "on": False}
+        await websocket.send_text(json.dumps(reply))
+    elif kind == "walks":
+        try:
+            walks = [w.model_dump(exclude_none=True) for w in await asyncio.to_thread(load_walks)]
+            reply = {"type": "walks", "walks": walks}
+        except (OSError, ValueError) as e:  # a broken script: say which, do not drop the stream
+            logger.warning("Could not load the guided walks: %s", e)
+            reply = {"type": "walks", "walks": [], "error": f"could not load the walks: {e}"}
+        await websocket.send_text(json.dumps(reply, ensure_ascii=False))
+    elif kind == "mark":
+        mark = clean_mark(body)
+        recorder = state.recordings.get(device)
+        if mark is None:
+            reply = {"error": "a mark needs 'step' (a step id) and 'kind' (a step kind, start or end)"}
+        else:
+            if recorder is not None:
+                recorder.mark(mark)
+            reply = {"type": "marked", "step": mark["step"], "recording": recorder is not None}
         await websocket.send_text(json.dumps(reply))
     elif kind == "calibrate":
         estimator = state.estimators.get(device)
@@ -619,15 +646,17 @@ async def _calibrate(
         state.calibrations.pop(device, None)
 
 
-async def _start_recording(state: IngestState, device: str, session_id: Any) -> dict[str, Any]:
+async def _start_recording(state: IngestState, device: str, session_id: Any, walk: Any = None) -> dict[str, Any]:
     if (current := state.recordings.get(device)) is not None:
         return current.status()
     if state.datasets_dir is None:
         return {"type": "recording", "on": False, "error": "recording is not available on this server"}
     if session_id is not None and not (isinstance(session_id, str) and valid_session_id(session_id, device)):
         return {"type": "recording", "on": False, "error": "unknown session id"}
+    if walk is not None and not (isinstance(walk, str) and WALK_NAME.match(walk)):
+        return {"type": "recording", "on": False, "error": "unknown walk"}
     try:
-        recorder = await asyncio.to_thread(SessionRecorder, state.datasets_dir, device, session_id)
+        recorder = await asyncio.to_thread(SessionRecorder, state.datasets_dir, device, session_id, walk)
     except OSError as e:
         logger.warning("Could not start recording %s: %s", device, e)
         return {"type": "recording", "on": False, "error": f"could not create the folder: {e}"}

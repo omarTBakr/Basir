@@ -42,7 +42,7 @@ from basir.api.middleware import get_request_id
 from basir.api.protocol import valid_device_id
 from basir.api.ui import templates
 from basir.ask import AskSession, ChatLLM, Locator, NoMemoryYet, SpeechClient, SpeechUnavailable, make_llm
-from basir.ask.monitor import AskMonitor, Conversation, attach_log_handler, wav_bytes
+from basir.ask.monitor import AskMonitor, Conversation, Turn, attach_log_handler, wav_bytes
 from basir.ask.speech import Transcript
 from utilities.config import Settings
 
@@ -198,12 +198,44 @@ async def _converse(websocket: WebSocket, mode: str, client: str) -> None:
     session = services.session(send, mode=mode, conversation=conversation, device=client if mode == "phone" else None)
     if mode == "phone":
         services.phones[client] = session
+        if (ingest := _state(websocket)) is not None:  # every question asked while recording goes into it (docs/40)
+            conversation.on_turn_finished = lambda turn: ingest.record_question(client, question_record(turn))
     try:
         await _run_conversation(websocket, services, session, conversation, send)
     finally:
         conversation.close()
         if services.phones.get(client) is session:
             del services.phones[client]
+
+
+def question_record(turn: Turn) -> dict[str, Any]:
+    """One finished Ask turn as a line of a recording's questions.jsonl (docs/40): what was heard, what the tool was
+    asked and found (the best sighting's place and direction only, not its picture), and the answer."""
+    tools = []
+    for tool in turn.tools:
+        raw = tool.get("result")
+        result: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        found: dict[str, Any] = {k: v for k, v in result.items() if v is None or isinstance(v, str | int | float)}
+        sightings = result.get("sightings") or []
+        if sightings and isinstance(sightings[0], dict):
+            best = sightings[0]
+            found["best"] = {
+                k: v for k, v in best.items() if k not in ("image", "mask", "polygon", "url", "picture", "jpeg")
+            }
+        tools.append({"name": tool.get("name"), "arguments": tool.get("arguments"), "result": found})
+    return {
+        "turn": turn.id,
+        "started_at": turn.started_at,
+        "question": turn.question,
+        "lang": turn.lang,
+        "source": turn.source,
+        "status": turn.status,
+        "error": turn.error,
+        "answer": turn.answer,
+        "total_s": turn.total_s,
+        "answer_audio_s": turn.answer_audio_s,
+        "tools": tools,
+    }
 
 
 async def _run_conversation(
