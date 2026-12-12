@@ -9,7 +9,7 @@ rectangle "Phone app (realme, ARCore)" {
     so that I can replay the same scene while I build and test.
     ----
     * One folder per session in the TUM layout; replay.py reads it like any dataset (same Frame type as TUM).
-    * Colour only from the camera stream (enough for Phase 1); AR adds depth and pose.
+    * Colour only from the camera stream (enough for keyframe memory); AR adds depth and pose.
     * Timestamps of RGB, pose and depth line up per frame; t_wall.txt adds the laptop's receipt time.
     * A dropped connection resumes the same folder.
   ]
@@ -23,7 +23,7 @@ rectangle "Phone app (realme, ARCore)" {
     * Screen stays on; frame rate adapts to latency and heat; battery and CPU load shown on the laptop.
   ]
   card US4_3 [
-    **US-4.3  Ask and see the answer on the phone (voice built; keyframe + mask in Phase 1)**
+    **US-4.3  Ask and see the answer on the phone (voice built; keyframe + mask in keyframe memory)**
     As a //user//, I want to type or say my question on the phone and see the reply there,
     so that the phone is the only thing I hold.
     ----

@@ -8,7 +8,7 @@ actor "SigLIP 2\n(text embedding)" as emb <<system>>
 actor "Postgres + pgvector" as pg <<system>>
 actor "Detector\n(Grounding DINO)" as det <<system>>
 actor "Segmenter\n(SAM 2)" as sam <<system>>
-actor "LLM / VLM\n(Phase 5)" as llm <<system>>
+actor "LLM / VLM" as llm <<system>>
 actor "Speech service\n(Whisper, TTS)" as speech <<system>>
 actor "Gemma 4\n(llama.cpp)" as gemma <<system>>
 
@@ -19,16 +19,16 @@ rectangle "Querying" {
   usecase "Hear the answer\nin the question's language (built)" as UC_hear
   usecase "Interrupt the answer\n(built)" as UC_stop
   usecase "Call find_object\n(built; answers 'nothing yet')" as UC_tool
-  usecase "Take the object phrase\n(rule; LLM parse in Phase 5)" as UC_parse
+  usecase "Take the object phrase\n(rule; LLM parse in smart querying)" as UC_parse
   usecase "Retrieve the top-20 keyframes" as UC_retrieve
   usecase "Detect the object\nin those frames" as UC_detect
   usecase "Rank: similarity, detection\nscore, recency" as UC_rank
   usecase "Segment the object\n(box-prompted mask)" as UC_seg
-  usecase "Compute bearing, distance,\nheight (Phase 3)" as UC_dir
+  usecase "Compute bearing, distance,\nheight" as UC_dir
   usecase "Answer: keyframe with box\n+ mask, seen X s ago" as UC_answer
   usecase "Mention older sightings" as UC_others
   usecase "Say it was never seen" as UC_none
-  usecase "Verify the crop (Phase 5)" as UC_verify
+  usecase "Verify the crop" as UC_verify
 }
 
 user --> UC_voice
@@ -37,7 +37,7 @@ user --> UC_stop
 UC_voice ..> UC_ask : <<include>>
 UC_type ..> UC_ask : <<include>>
 UC_ask ..> UC_tool : <<include>>
-UC_tool ..> UC_parse : <<include>>\n[Phase 1 locator]
+UC_tool ..> UC_parse : <<include>>\n[Keyframe memory locator]
 UC_hear .> UC_ask : <<extend>>\n[voice on]
 UC_voice --> speech
 UC_hear --> speech

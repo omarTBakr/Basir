@@ -1,13 +1,13 @@
-# 27 Spatial memory (Phase 3, on TUM)
+# 27 Spatial memory (on TUM)
 
-Phase 1 ([26](26-memory.md)) says *when* and *in which picture* an object was seen. Phase 3 adds *where in the room* it is,
+Keyframe memory ([26](26-memory.md)) says *when* and *in which picture* an object was seen. Spatial memory adds *where in the room* it is,
 and *how to get there from where you stand*:
 
 > "Where is the teddy bear?" → "It is about two metres away, about 30° to your right, lower than your phone. I saw it a
 > minute ago." The picture is on the screen, and an orange sphere marks the bear in the Console's 3D map.
 
 It works for keyframes that carry **depth and a pose**: TUM sequences (from `scripts/remember.py` or `scripts/simulate_phones.py`),
-and the phone in AR mode. Colour-only streams keep the Phase 1 answer, with no directions.
+and the phone in AR mode. Colour-only streams keep the keyframe memory answer, with no directions.
 
 ## How a position is made
 
@@ -21,9 +21,9 @@ At question time, after ranking ([26](26-memory.md)), for up to 5 of the best ke
    between 0.1 and 8 m is back-projected and moved to the world with the keyframe's pose. The **median** point is the
    object's position; fewer than 30 pixels with depth gives no position.
 3. **Places.** `choose()` keeps the best sighting plus others more than **0.5 m** from it. Sightings in another world
-   always count as another place. Without positions, Phase 1's rule applies (at least 2 minutes apart).
+   always count as another place. Without positions, keyframe memory's rule applies (at least 2 minutes apart).
 
-Phase 4 ([29](29-guidance.md)) turns these one-off directions into live guidance to the object; Phase 5
+Guidance ([29](29-guidance.md)) turns these one-off directions into live guidance to the object; smart querying
 ([30](30-smart-querying.md)) picks which one when several alike were seen.
 
 ## Worlds and the up axis

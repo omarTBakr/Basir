@@ -6,7 +6,7 @@ title Use cases — Basir (whole system, 2026-12-10)
 actor "User\n(low vision, phone)" as user
 actor "Carer\n(Console)" as carer
 actor Developer as dev
-actor "Robot operator\n(later phase)" as robot
+actor "Robot operator\n(later)" as robot
 actor "Phone sensors\n(ARCore depth + pose, or colour\n+ gyroscope + gravity)" as phone <<system>>
 actor "Vision models\n(OWLv2, Grounding DINO, SAM 2,\nSigLIP 2, Depth Anything V2)" as vision <<system>>
 actor "Local LLM + speech\n(Gemma 4 via llama.cpp,\nWhisper, Piper / tiny-voca)" as llm <<system>>

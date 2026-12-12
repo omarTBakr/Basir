@@ -16,7 +16,7 @@ uv run dvc add datasets/rgbd_dataset_freiburg1_desk    # record a new version af
 uv run dvc push                                        # upload that version to the remote
 ```
 
-On this machine `uv run dvc pull` replaces the two Phase 0 downloads in the [quickstart](../README.md#quickstart).
+On this machine `uv run dvc pull` replaces the two geometry check downloads in the [quickstart](../README.md#quickstart).
 
 ## What's tracked
 

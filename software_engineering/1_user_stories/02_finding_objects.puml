@@ -34,7 +34,7 @@ rectangle "Finding objects" {
     so that I can ask while walking, in the language I speak.
     ----
     * Whisper transcribes Arabic or English; Gemma 4 answers in the same language, written and spoken.
-    * Gemma calls find_object; until Phase 1 it honestly says nothing is remembered yet.
+    * Gemma calls find_object; until keyframe memory it honestly says nothing is remembered yet.
     * Talking over the answer stops it. Typed questions work when the speech service is down.
   ]
   card US2_4 [

@@ -54,7 +54,7 @@ flowchart LR
 2. Move them into frame *j* with `T_cam_world` of *j* and project them with *j*'s intrinsics.
 3. Where a point lands inside *j*'s image on a valid depth pixel, compare its predicted depth with what *j* actually measured.
 
-It returns a `DepthConsistency` with the **median** and **90th percentile** of the absolute residual in cm, the **fraction within 5 cm**, and how many points were compared (or `None` if the two views share no valid pixels). With correct poses, intrinsics and axes the residual is sensor noise of a few cm; a pose or axis bug shows up as tens of cm. The Phase 0 gate built on it is described in [Replay and point clouds](05-replay-and-pointcloud.md#the-phase-0-gate).
+It returns a `DepthConsistency` with the **median** and **90th percentile** of the absolute residual in cm, the **fraction within 5 cm**, and how many points were compared (or `None` if the two views share no valid pixels). With correct poses, intrinsics and axes the residual is sensor noise of a few cm; a pose or axis bug shows up as tens of cm. The geometry gate built on it is described in [Replay and point clouds](05-replay-and-pointcloud.md#the-geometry-gate).
 
 ## Camera intrinsics
 
@@ -75,4 +75,4 @@ All are 640x480 with a **depth factor of 5000** (`TUM_DEPTH_FACTOR`): a TUM dept
 
 ## Tests
 
-The geometry tests are mandatory: every later phase depends on them. They cover the round trips (project ∘ backproject, transform ∘ inverse), hand-checked rotations, agreement with SciPy, axis directions, points behind the camera, and a deliberate pose-sign bug that the consistency score must catch. See [`tests/test_geometry.py`](../tests/test_geometry.py).
+The geometry tests are mandatory: every later feature depends on them. They cover the round trips (project ∘ backproject, transform ∘ inverse), hand-checked rotations, agreement with SciPy, axis directions, points behind the camera, and a deliberate pose-sign bug that the consistency score must catch. See [`tests/test_geometry.py`](../tests/test_geometry.py).

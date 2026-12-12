@@ -1,6 +1,6 @@
-# Replay and the Phase 0 point-cloud check
+# Replay and the point-cloud check
 
-Phase 0 is done when a real recorded room comes out as **one clean point cloud**, and the numbers agree with what you see. Two scripts get there: `replay.py` plays a sequence back so you can look at it, and `visualize_pointcloud.py` fuses it into a cloud and scores it.
+Geometry check is done when a real recorded room comes out as **one clean point cloud**, and the numbers agree with what you see. Two scripts get there: `replay.py` plays a sequence back so you can look at it, and `visualize_pointcloud.py` fuses it into a cloud and scores it.
 
 ## Replay
 
@@ -28,7 +28,7 @@ Each run is logged to MLflow, experiment **`phase0-replay`**: params `dataset`, 
 ## The point-cloud check
 
 ```bash
-uv run python scripts/visualize_pointcloud.py fr1/room                    # the Phase 0 check
+uv run python scripts/visualize_pointcloud.py fr1/room                    # the geometry check
 uv run python scripts/visualize_pointcloud.py fr1/desk --every 10 --voxel 0.01
 uv run python scripts/visualize_pointcloud.py fr1/room --no-window        # save files only, no viewer
 ```
@@ -67,14 +67,14 @@ The script prints the frame and point counts, the consistency numbers with **PAS
 
 **Metrics logged:** `frames_used`, `points_raw`, `points_downsampled`, `seconds`, `consistency_median_cm`, `consistency_p90_cm`, `consistency_within_5cm`, `consistency_pairs`, and `passes` (1.0 or 0.0).
 
-## The Phase 0 gate
+## The geometry gate
 
 | Target | Value |
 |---|---|
 | Median consistency residual | **≤ 3 cm** |
 | Points within 5 cm | **≥ 80 %** |
 
-Both must hold (`meets_targets` in [`fusion.py`](../basir/spatial/fusion.py)). The same check is the `gate` step of the [Phase 0 pipeline](07-pipelines.md), which fails if any cloud misses it.
+Both must hold (`meets_targets` in [`fusion.py`](../basir/spatial/fusion.py)). The same check is the `gate` step of the [Geometry check pipeline](07-pipelines.md), which fails if any cloud misses it.
 
 **Visual pass criteria:** the cloud of `fr1/room` shows walls, desk and floor sharp, with no doubled or ghost surfaces, and the red trajectory follows the walk.
 

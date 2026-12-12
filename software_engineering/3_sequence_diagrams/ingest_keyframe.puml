@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Ingest — from a streamed frame to a keyframe row in pgvector (Phase 1, as built)
+title Ingest — from a streamed frame to a keyframe row in pgvector (as built)
 autonumber "<b>0"
 
 participant "Phone ingest\n(basir/api/ingest.py)" as ing

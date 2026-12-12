@@ -44,7 +44,7 @@ fork
 fork again
   :docs/NN (what it does, numbers);
 fork again
-  :PLAN.md §0 (local) + memory note;
+  :living status (local plan) + memory note;
 end fork
 :git commit (trailer) → push origin colour_only;
 :Console restarted and left running;

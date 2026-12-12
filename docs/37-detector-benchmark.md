@@ -99,7 +99,7 @@ eval/phase5/tum_queries.yaml`, 14 described questions on TUM, Gemma parsing and 
 The instance labels of that set are Grounding DINO's own boxes, so two OWLv2 answers (the light blue book, at the
 edge of a frame Grounding DINO never boxed it on) were right but scored "unlabelled": about 79 % in truth. The other
 misses are real: the wrong book for "thick" and "dark blue", the office chair for "with the teddy bear" and "next to
-the window", the white book itself for "next to the white book". Phase 5's description ranking (weights, the picture
+the window", the white book itself for "next to the white book". Smart querying's description ranking (weights, the picture
 check's margin) was tuned with Grounding DINO's boxes and scores, and 14 questions are too few to re-tune it
 without overfitting. `eval_query.py` now saves a picture of every miss (`reports/eval_query/<set>/misses/`).
 

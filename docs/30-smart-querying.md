@@ -1,15 +1,15 @@
-# 30 Smart querying (Phase 5): "the white book, not the blue one"
+# 30 Smart querying: "the white book, not the blue one"
 
-Up to Phase 4, "where is the book?" found *a* book. Each keyframe kept only its single best detection, and the colour,
+Up to guidance, "where is the book?" found *a* book. Each keyframe kept only its single best detection, and the colour,
 the thing next to it and the room were dropped.
 
-Phase 5 understands which one you mean:
+Smart querying understands which one you mean:
 
 - **Attributes:** "the white book", «الكرسي الخشب» (the wooden chair), "the thick book".
 - **Relations:** "the chair with the teddy bear on it", "the book next to the lamp".
 - **Place:** "the keys in the kitchen" (a soft preference, not a filter).
 
-Plain questions ("where is the laptop?") take exactly the Phase 3 path, with the same latency.
+Plain questions ("where is the laptop?") take exactly the spatial memory path, with the same latency.
 
 ## How it runs
 
@@ -21,7 +21,7 @@ Plain questions ("where is the laptop?") take exactly the Phase 3 path, with the
 2. **Candidates.** With a description, every distinct box of a keyframe is a candidate (up to 4, IoU ≤ 0.5), so the
    white book can win even when the blue one beside it scores higher. The keyframe search also adds frames close to
    the described text ("white book"), without pushing out frames that match only the noun.
-3. **Scores** (`basir/memory/describe.py`), added to the Phase 3 score for the best 12 candidates:
+3. **Scores** (`basir/memory/describe.py`), added to the spatial memory score for the best 12 candidates:
 
    | Part | How | Weight |
    |---|---|---|
@@ -68,7 +68,7 @@ Nothing leaves the laptop:
 `scripts/eval_query.py <set>` (MLflow `phase5-querying`):
 - **Memory.** It replays the set's sequences into the throwaway database.
 - **Passes.** It asks every query in four passes:
-  - `baseline`: the Phase 3 locator, noun only;
+  - `baseline`: the spatial memory locator, noun only;
   - `hybrid`: the expected description, scores only;
   - `full`: with the picture check;
   - `e2e`: Gemma parses the question itself, as in Ask.
@@ -84,14 +84,14 @@ Nothing leaves the laptop:
 - wooden chairs and dark office chairs, one with the teddy bear on it;
 - 4 of the queries in Arabic.
 
-| | Baseline (Phase 3) | Scores | Scores + picture check | End to end |
+| | Baseline | Scores | Scores + picture check | End to end |
 |---|---|---|---|---|
 | First run | 57 % | 93 % | 86 % | 71 % (parsed right 29 %) |
 | Check only within the 0.2 margin, parse fallback | 57 % | 93 % | **93 %** | **93 %** (parsed right 86 %) |
 
 - Locate time, described questions: 0.13 s with scores only; 0.47 s p50 with the check (it runs on about 60 % of
   them, 1.1–1.4 s each).
-- Plain questions are unchanged (Phase 3 `eval_spatial.py` reproduces: median 11 cm, bearings 100 %).
+- Plain questions are unchanged (Spatial memory `eval_spatial.py` reproduces: median 11 cm, bearings 100 %).
 
 What the runs showed:
 

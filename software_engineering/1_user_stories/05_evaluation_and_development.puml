@@ -19,7 +19,7 @@ rectangle "Evaluation and development" {
     * project ∘ backproject = identity; transform ∘ inverse = identity; bearing cases left / right / behind.
   ]
   card US5_3 [
-    **US-5.3  Measure every phase**
+    **US-5.3  Measure every feature**
     As a //developer//, I want one command that scores the system on the eval set,
     so that I know whether a change helped.
     ----

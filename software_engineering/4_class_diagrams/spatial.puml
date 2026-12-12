@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Spatial memory — basir/spatial (as built, Phase 3 on TUM)
+title Spatial memory — basir/spatial (as built, on TUM)
 
 package "basir.spatial.locate3d" {
   class ObjectPosition {

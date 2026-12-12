@@ -30,7 +30,7 @@ Console Ask tab (mic, text) ── WS /ws/ask, POST /api/ask (:18000) ───�
    Arabic or English. Arabic goes to the Arabic-dialect Whisper when its model is installed.
 3. **Answering.** Gemma 4 E4B gets a system prompt in the question's language. It calls
    `find_object(phrase, phrase_en)` when you ask where something is (`phrase_en` is the name in
-   English, for the detector). Since Phase 5 it may add `attributes`, `near` and `place` (English) when
+   English, for the detector). Since smart querying it may add `attributes`, `near` and `place` (English) when
    you describe which one ("the white book", «الكرسي الخشب»); the result then carries `described`, `checked`
    (`match` / `no_match`) and `why` from the picture check ([30](30-smart-querying.md)). The tool's answer comes
    from the `MemoryLocator`, or `NoMemoryYet` when the memory is off. Thinking is off, because a spoken answer

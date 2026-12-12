@@ -28,5 +28,5 @@ loop each session
   end
 end
 metrics --> eval : Recall@1 / @5, 3D error (m), bearing error (°),\nre-acquisition rate, mask IoU, latency p50 / p95
-eval --> dev : report (per phase "done when" targets)
+eval --> dev : report (per feature "done when" targets)
 @enduml

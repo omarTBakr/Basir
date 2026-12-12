@@ -55,7 +55,7 @@ The language and voice settings are shared with the bubble and remembered on the
 **Vibration** marks a press, the start of an answer, an interruption and errors. Every
 question also shows up live on the Console's **Conversations** tab ([Ask](24-ask-voice.md)).
 
-## Recording a session (Phase 0b)
+## Recording a session
 
 In any stream, tap **● Record**. The laptop writes every frame into a new folder in the TUM
 RGB-D layout, so it replays like the TUM sequences:
@@ -69,11 +69,11 @@ datasets/phone_<device>_<YYYYmmdd-HHMMSS>/
 - **Colour only for now.** The camera stream sends colour only: no depth, no pose, no camera
   intrinsics. Its recordings fill `rgb.txt` and `t_wall.txt` only, `session.json` says
   `"intrinsics": "unknown (camera mode)"`, and `replay.py` plays them, reporting "colour only".
-  That is all Phase 1 needs (keyframes, SigLIP 2 embeddings, detection and masks run on colour;
+  That is all keyframe memory needs (keyframes, SigLIP 2 embeddings, detection and masks run on colour;
   see [26](26-memory.md));
-  depth and poses matter again for 3D positions and guidance (Phase 3). An AR stream adds the
+  depth and poses matter again for 3D positions and guidance. An AR stream adds the
   rest. Frames with depth go into `depth.txt` and `associations.txt`, frames with depth and a
-  pose into `associations_with_gt.txt`, which is what the Phase 0 gate replays.
+  pose into `associations_with_gt.txt`, which is what the geometry gate replays.
 - **Colour** is the JPEG exactly as the phone sent it (640 px wide).
 - **Depth** is 16-bit millimetres (`depth_scale` 1000 in `intrinsics.json`). It is upsampled
   with nearest-neighbour from the phone's 160×120 to the colour size, so distances are never
