@@ -31,7 +31,7 @@ class WebcamSource {
   ' no pose / depth: L1 only
 }
 class ROS2Source {
-  ' later phase: /camera, /depth, /tf
+  ' later: /camera, /depth, /tf
 }
 
 FrameSource <|.. TUMDatasetSource
@@ -61,7 +61,7 @@ class SLAMProvider {
   ' later / fallback: RTAB-Map, ORB-SLAM3
 }
 class ROS2TFProvider {
-  ' later phase: robot odometry via /tf
+  ' later: robot odometry via /tf
 }
 LocalizationProvider <|.. FramePoseProvider
 LocalizationProvider <|.. SLAMProvider

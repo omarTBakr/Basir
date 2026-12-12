@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Memory — basir/memory (as built, Phase 1 + Phase 3 positions)
+title Memory — basir/memory (as built, keyframe memory + spatial memory positions)
 
 package "basir.memory.gate" {
   class CandidateGate {

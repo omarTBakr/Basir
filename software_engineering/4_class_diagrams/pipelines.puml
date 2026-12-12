@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Pipelines (basir.pipelines, dags/) — the Phase 0 DAG on Airflow, the colour-only evaluation on the laptop
+title Pipelines (basir.pipelines, dags/) — the geometry-check DAG on Airflow, the colour-only evaluation on the laptop
 
 package "dags/ (parsed by Airflow)" {
   class "phase0.py" as dagfile <<Airflow DAG>> {

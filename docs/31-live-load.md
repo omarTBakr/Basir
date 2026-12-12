@@ -1,6 +1,6 @@
-# 31 The live pipeline under load (Phase 6)
+# 31 The live pipeline under load
 
-PLAN's Phase 6 budget:
+PLAN's live pipeline budget:
 - query → answer under 2 s;
 - at least 2 keyframes/s;
 - with phones streaming and guidance running at the same time.
@@ -14,9 +14,9 @@ This page is the measurement, what was changed, and the native-app decision.
 1. It streams N simulated phones (TUM fr1_room / fr1_desk at 15 fps, with depth and pose, like ARCore).
 2. Meanwhile it asks a question every 4 s through `POST /api/ask`, from a fixed mix:
    - plain where-questions;
-   - two described ones (the Phase 5 picture check);
+   - two described ones (the smart querying picture check);
    - small talk.
-3. A found answer starts Phase 4 guidance on the phone that moved last. With several phones, several are guided at
+3. A found answer starts guidance on the phone that moved last. With several phones, several are guided at
    once.
 4. It diffs Prometheus before and after each run and reports:
    - answer time p50/p95 per kind;
@@ -39,7 +39,7 @@ and question-time detection, segmentation and embeddings. It was served first co
 | Live batches above keyframes | The first order put live batches last. Dropped live frames at 3 phones rose from 5 % to 27 %, and the phone page lowers its frame rate when its frames go unanswered. A live batch is ~3 ms; keyframes have their own queue and lose nothing by waiting. |
 | **Shared guidance budget** (`GUIDANCE_TOTAL_CHECK_HZ` = 4) | A guidance check is ~110 ms of GPU. Four guided phones at 2 Hz kept the GPU about 60 % busy on guidance alone, and plain answers at 4 phones went to 2.27 s p50. Past 4 checks/s in total, each guided phone's check rate drops (2 phones: 2 Hz each; 4 phones: 1 Hz each). |
 | No WebSocket compression (`ws_per_message_deflate=False`, `scripts/serve.py`) | py-spy on the Console under load showed ~7 % of its samples compressing WebSocket messages, mostly the Live tab's JPEG frames, which do not compress. |
-| Picture check warm at start | The first picture check after a start timed out (1.5 s); one tiny check at start-up fixed it (Phase 5). |
+| Picture check warm at start | The first picture check after a start timed out (1.5 s); one tiny check at start-up fixed it. |
 
 ## Results
 

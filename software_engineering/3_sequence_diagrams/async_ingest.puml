@@ -50,7 +50,7 @@ loop forever
   ingest --> phoneB : JSON FrameResult
 end
 
-== Sharing the GPU worker (Phase 6) ==
+== Sharing the GPU worker ==
 note over worker
   One request on the pipe at a time (PriorityLock, basir/core/priority.py).
   Waiting requests go in caller order: question (locate, picture) >

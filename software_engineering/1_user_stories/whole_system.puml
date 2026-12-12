@@ -40,7 +40,7 @@ rectangle "Epic 4 — Phone app" as E4 {
 rectangle "Epic 5 — Evaluation and development" as E5 {
   card "US-5.1 Replay datasets as if live" as US51 <<done>>
   card "US-5.2 Geometry tested first" as US52 <<done>>
-  card "US-5.3 Measure every phase\n(MLflow runs, Langfuse traces + prompt versions)" as US53 <<doing>>
+  card "US-5.3 Measure every feature\n(MLflow runs, Langfuse traces + prompt versions)" as US53 <<doing>>
   card "US-5.4 Runs on my laptop" as US54 <<done>>
 }
 rectangle "Epic 6 — Robot integration (later)" as E6 {

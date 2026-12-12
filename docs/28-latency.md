@@ -1,6 +1,6 @@
 # 28 Latency: "where is X?" heard in about 1 s
 
-Before Phase 4 (which adds detection and SAM 2 tracking on live frames) every step of a question was measured on the
+Before guidance (which adds detection and SAM 2 tracking on live frames) every step of a question was measured on the
 running stack (RTX 4060 laptop, 8 GB) and the slow ones fixed **without adding GPU memory**: the GPU sits at 7.4 of 8 GB
 (llama.cpp 4.07 GB, speech 1.24 GB, Basir's worker 1.9 GB), so nothing else can be loaded.
 
@@ -74,7 +74,7 @@ GPU memory with everything loaded: 7.40 of 8 GB (unchanged).
 | ONNX / TensorRT | export fails: `aten::isin` unsupported (TorchScript exporter, opset 17); the dynamo exporter fails decomposing the graph. Would need rewriting parts of Hugging Face's Grounding DINO; not pursued |
 
 `scripts/bench_perception.py [--compile]` re-runs the model timings (stop the Console first); keep using it for
-Phase 4's live-frame budget.
+Guidance's live-frame budget.
 
 ## Known
 

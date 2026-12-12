@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Guidance — four-arrow directions, "Found it", mask tracking (as built: Phase 4, arrows 2026-12-08)
+title Guidance — four-arrow directions, "Found it", mask tracking (as built, arrows 2026-12-08)
 autonumber "<b>0"
 
 participant "Phone (AR or camera)\nphone.js / ask.js" as phone

@@ -35,7 +35,7 @@ Shared fixtures are in [`tests/conftest.py`](../tests/conftest.py):
 
 Datasets come from the [toy dataset](03-datasets.md#the-toy-dataset), MLflow writes to a temporary SQLite store, and Langfuse stays off.
 
-There's **one test file per module**. **The geometry tests are mandatory**: every later phase depends on them (see [Geometry](02-geometry.md#tests)).
+There's **one test file per module**. **The geometry tests are mandatory**: every later feature depends on them (see [Geometry](02-geometry.md#tests)).
 
 ## Lint and format
 

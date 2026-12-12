@@ -24,7 +24,7 @@ UC_label <-- dev
 UC_eval <-- dev
 UC_profile <-- dev
 
-UC_cloud .> UC_replay : <<extend>>\n[Phase 0 check]
+UC_cloud .> UC_replay : <<extend>>\n[geometry check]
 UC_eval ..> UC_replay : <<include>>
 UC_eval ..> UC_report : <<include>>
 UC_vismem .> UC_eval : <<extend>>

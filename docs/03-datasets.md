@@ -46,7 +46,7 @@ An already prepared folder is left alone (`--overwrite` redoes it); a half-extra
 
 Notes:
 
-- **Datasets are big and git-ignored.** They go to `datasets/` (or `$DATA_DIR/datasets`). The two Phase 0 sequences are versioned with DVC instead, see [Data versioning](04-data-versioning.md).
+- **Datasets are big and git-ignored.** They go to `datasets/` (or `$DATA_DIR/datasets`). The two geometry check sequences are versioned with DVC instead, see [Data versioning](04-data-versioning.md).
 - **A preset that isn't downloaded yet** makes `replay.py`, `visualize_pointcloud.py` and `simulate_phones.py` stop with the exact download command to run. The Airflow pipeline downloads it itself.
 
 ## Presets
@@ -55,8 +55,8 @@ Notes:
 
 | Key | Size | Scene |
 |---|---|---|
-| `fr1/desk` | ~328 MB | Desk with monitor, mugs, books (**Phase 0**) |
-| `fr1/room` | ~746 MB | Handheld traversal of a whole office room (**Phase 0**) |
+| `fr1/desk` | ~328 MB | Desk with monitor, mugs, books (**geometry check**) |
+| `fr1/room` | ~746 MB | Handheld traversal of a whole office room (**geometry check**) |
 | `fr1/desk2` | ~333 MB | Second desk sequence |
 | `fr1/xyz` | ~427 MB | Translation along 3 principal axes |
 | `fr1/rpy` | ~391 MB | Rotation around roll, pitch, yaw |
@@ -78,7 +78,7 @@ The URLs point at `https://cvg.cit.tum.de/rgbd/dataset/` (TUM moved the benchmar
 
 ## The TUM format
 
-A prepared folder looks like this. Anything saved in the same layout works with every script, including phone sessions recorded with **Record** on the phone page ([The phone page](25-phone-page.md#recording-a-session-phase-0b)).
+A prepared folder looks like this. Anything saved in the same layout works with every script, including phone sessions recorded with **Record** on the phone page ([The phone page](25-phone-page.md#recording-a-session)).
 
 ```text
 rgbd_dataset_freiburg1_desk/
@@ -99,7 +99,7 @@ rgbd_dataset_freiburg1_desk/
 
 [`TUMDatasetSource`](../basir/ingest/sources/tum.py) reads `associations_with_gt.txt` (or `associations.txt` without poses) and yields `Frame`s: RGB, depth in metres, intrinsics and the ground-truth pose. Options: `stride` (every Nth frame), `max_frames`, and `require_pose` (default on; frames without a pose are skipped). `intrinsics_source` says where the camera came from.
 
-It implements the [`FrameSource`](../basir/ingest/sources/base.py) interface (`intrinsics`, `__iter__`, `__len__`, `close`), which phone recordings and the live ARCore stream will also implement, so later phases don't care where frames come from.
+It implements the [`FrameSource`](../basir/ingest/sources/base.py) interface (`intrinsics`, `__iter__`, `__len__`, `close`), which phone recordings and the live ARCore stream will also implement, so later features don't care where frames come from.
 
 ## The toy dataset
 

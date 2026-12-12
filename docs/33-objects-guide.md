@@ -1,4 +1,4 @@
-# 33 The Objects tab and the Guide me tab (Phases 2 and 4 in the Console)
+# 33 The Objects tab and the Guide me tab
 
 Both tabs were greyed placeholders. They now use the keyframe memory: a background catalogue of what is in the home,
 and a way to send a phone to any of it from the Console.
@@ -105,4 +105,4 @@ that place with where they stand.
 
 - Remembered answers use the noun list's labels; an object outside the list is remembered only once guidance has
   found it.
-- Catalogue recall and position error against the Phase 3 labels have not been measured.
+- Catalogue recall and position error against the spatial memory labels have not been measured.

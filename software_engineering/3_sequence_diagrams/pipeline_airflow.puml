@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Pipelines — Phase 0 as an Airflow DAG, mirrored in MLflow and the Console
+title Pipelines — geometry check as an Airflow DAG, mirrored in MLflow and the Console
 autonumber "<b>0"
 
 actor Developer as dev

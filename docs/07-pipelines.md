@@ -1,6 +1,6 @@
 # Pipelines
 
-Multi-step jobs run as **Apache Airflow DAGs** (Airflow 3.3, in the [local stack](08-local-stack.md)). The first one is the whole Phase 0 check, the DAG `phase0`. Airflow records every task's state, attempts, timing and log, so a pipeline that fails halfway shows exactly where and why. The Airflow UI and the Console's Pipelines tab show it live, and every run is mirrored in MLflow as one parent run with a child run per step.
+Multi-step jobs run as **Apache Airflow DAGs** (Airflow 3.3, in the [local stack](08-local-stack.md)). The first one is the whole geometry check, the DAG `phase0`. Airflow records every task's state, attempts, timing and log, so a pipeline that fails halfway shows exactly where and why. The Airflow UI and the Console's Pipelines tab show it live, and every run is mirrored in MLflow as one parent run with a child run per step.
 
 The code:
 
@@ -86,7 +86,7 @@ flowchart LR
 | `prepare_dataset[d]` | Finds the dataset on disk, **downloading and indexing it first if needed**; logs its path and frame count | 2 retries, 10 s apart; 2 h |
 | `replay` | Plays the first dataset headless, as fast as possible; logs fps and depth coverage | 1 retry; 30 min |
 | `pointcloud[d]` | Fuses, scores and saves the cloud exactly as [`visualize_pointcloud.py`](05-replay-and-pointcloud.md#the-point-cloud-check) does | 1 retry; 1 h |
-| `gate` | Passes only if **every** cloud meets the [Phase 0 targets](05-replay-and-pointcloud.md#the-phase-0-gate); otherwise fails with `GateFailed`, naming each cloud and number that missed | None: the verdict is deterministic; 10 min |
+| `gate` | Passes only if **every** cloud meets the [Geometry check targets](05-replay-and-pointcloud.md#the-geometry-gate); otherwise fails with `GateFailed`, naming each cloud and number that missed | None: the verdict is deterministic; 10 min |
 | `close_pipeline_run` | Marks the parent run `succeeded` (the gate returned) or `failed` (anything else) and ends it | 3 retries; 10 min |
 
 Data errors (a missing dataset, a bad param, a failed gate: `FileNotFoundError`, `ValueError`, `StepFailed`) fail the task at once, without retries. Other errors (MLflow unreachable, a killed process) use the retries above. Every timeout is at least 10 minutes, because the first step on a cold start imports torch, open3d and MLflow from a slow disk.
@@ -140,7 +140,7 @@ More in [Experiment tracking](06-experiment-tracking.md#pipeline-runs-parent-and
 
 Planned DAGs follow the same pattern: dataset preparation, post-session processing of recorded phone sessions, evaluations. A scheduled DAG only needs `schedule=` (a cron string or an asset).
 
-**GPU steps.** The Airflow image has CPU torch and no GPU, which is enough for Phase 0. A step that needs the GPU has two routes. The first is a `DockerOperator` (`apache-airflow-providers-docker`) that starts a Basir image with the NVIDIA runtime (`device_requests=[DeviceRequest(count=-1, capabilities=[["gpu"]])]`), mounting the Docker socket into the worker. The second is an HTTP call from a plain task to the Basir server, which already owns the GPU worker. The HTTP route fits when the model is the server's; the container fits batch jobs that would compete with live frames.
+**GPU steps.** The Airflow image has CPU torch and no GPU, which is enough for geometry check. A step that needs the GPU has two routes. The first is a `DockerOperator` (`apache-airflow-providers-docker`) that starts a Basir image with the NVIDIA runtime (`device_requests=[DeviceRequest(count=-1, capabilities=[["gpu"]])]`), mounting the Docker socket into the worker. The second is an HTTP call from a plain task to the Basir server, which already owns the GPU worker. The HTTP route fits when the model is the server's; the container fits batch jobs that would compete with live frames.
 
 ## Where to look
 
@@ -162,6 +162,6 @@ BASIR_DATA_DIR=$PWD docker compose -f Docker/docker-compose.yml --env-file env/s
     python -m pytest --noconftest -p no:cacheprovider -o addopts= /opt/basir/tests/test_dags.py
 ```
 
-With the stack up, `uv run pytest -m network tests/test_airflow_e2e.py` triggers Phase 0 for real and checks that the parent run has seven child runs with the right `basir.depends_on`.
+With the stack up, `uv run pytest -m network tests/test_airflow_e2e.py` triggers geometry check for real and checks that the parent run has seven child runs with the right `basir.depends_on`.
 
 Why pipelines run on Airflow while live frames don't is explained in [Async processing](10-async-processing.md).

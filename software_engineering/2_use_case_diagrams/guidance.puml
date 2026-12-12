@@ -1,7 +1,7 @@
 @startuml
 !include ../_style.iuml
 left to right direction
-title Use cases — Guidance and re-acquisition (as built: Phase 4, within one world)
+title Use cases — Guidance and re-acquisition (as built, within one world)
 
 actor User as user
 actor "Phone in AR\n(live pose + depth)" as phone <<system>>

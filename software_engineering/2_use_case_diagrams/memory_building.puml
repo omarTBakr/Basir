@@ -1,7 +1,7 @@
 @startuml
 !include ../_style.iuml
 left to right direction
-title Use cases — Building the memory (Phase 1)
+title Use cases — Building the memory
 
 actor User as user
 actor "ARCore" as arcore <<system>>

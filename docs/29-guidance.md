@@ -1,7 +1,7 @@
-# 29 Guidance (Phase 4, on TUM): guide me to it, "Found it", keep the mask on it
+# 29 Guidance (on TUM): guide me to it, "Found it", keep the mask on it
 
-Phase 3 ([27](27-spatial-memory.md)) answers "where is the teddy bear?" with a position and one set of directions.
-Phase 4 keeps going after the answer:
+Spatial memory ([27](27-spatial-memory.md)) answers "where is the teddy bear?" with a position and one set of directions.
+Guidance keeps going after the answer:
 
 1. **Live directions.** As the phone moves, "Turn right, about 2.0 metres" updates, with an arrow on the screen and an
    occasional spoken hint.
@@ -61,13 +61,13 @@ models: **no new GPU memory** (7.40 of 8 GB with guidance running, the same as b
 
 `scripts/eval_guidance.py` (MLflow `phase4-guidance`), on fr1_room and fr1_desk:
 
-- **Memory.** Both sequences, as in Phase 3. Each of the 10 labelled objects is asked for, and the locator's estimate
+- **Memory.** Both sequences, as in spatial memory. Each of the 10 labelled objects is asked for, and the locator's estimate
   is the target.
 - **Replay.** Each sequence in which the object comes into view is replayed frame by frame through a
   `GuidanceSession`, in replay time with a check every 0.5 s.
 - **Visibility.** The ground-truth position, projected with the ground-truth pose and depth, says when the object is
   really in view.
-- **Ground-truth masks.** [`eval/phase4/masks.yaml`](../eval/phase4/masks.yaml): the 20 Phase 3 label frames, each with
+- **Ground-truth masks.** [`eval/phase4/masks.yaml`](../eval/phase4/masks.yaml): the 20 spatial memory label frames, each with
   a hand-placed box and the label click, turned into a mask by SAM 2 and checked by eye (`--labels-only` writes
   `gt_*.jpg`). On those frames a check is forced and the mask the user would see is compared. No mask scores 0.
   Because the reference is SAM's, IoU measures "the right object, the right extent", not edge quality.
@@ -108,10 +108,10 @@ What the runs showed:
 ## Known
 
 - **The 3 false "found"s are all the cereal box in fr1_room.** The memory places it 0.43 m from its true position
-  (a Phase 3 error), right next to another carton, and that carton is within 0.5 m of the estimate. Guidance cannot fix
+  (a spatial memory error), right next to another carton, and that carton is within 0.5 m of the estimate. Guidance cannot fix
   a wrong memory. Two remedies:
-  - better placement in Phase 3 (more masks, or tracking objects across keyframes);
-  - attribute checks (a VLM, Phase 5).
+  - better placement in spatial memory (more masks, or tracking objects across keyframes);
+  - attribute checks (a VLM, smart querying).
 - **The book** is found 0.25–0.31 m from its label: the desk has several books, and the found one is a neighbour within
   the 0.5 m radius. It counts as found, not false.
 - The ground-truth frames where the mask scores 0 are moments between checks with no mask shown (lost, or not yet

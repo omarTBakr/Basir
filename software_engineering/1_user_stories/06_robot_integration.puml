@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Epic 6 — Robot integration (later phase)
+title Epic 6 — Robot integration (later)
 
 rectangle "Robot (ROS 2)" {
   card US6_1 [

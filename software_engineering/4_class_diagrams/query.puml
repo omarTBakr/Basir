@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Smart querying — classes (as built: Phase 5)
+title Smart querying — classes (as built)
 
 package basir.ask.tools {
   class Description <<frozen dataclass>> {

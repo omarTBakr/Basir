@@ -35,7 +35,7 @@ Browsers start audio only after a tap. Start, the bubble, Try the cues and the w
 
 ## Guided test walks
 
-Most gates in PLAN.md §0 wait on a real walk. A free-form recording doesn't say what you meant to test: which object,
+Most of the remaining checks wait on a real walk. A free-form recording doesn't say what you meant to test: which object,
 when you asked, where you turned. A guided walk does.
 
 **Scripts:** `eval/walks/<name>.yaml` (`basir/ingest/walks.py` checks them):

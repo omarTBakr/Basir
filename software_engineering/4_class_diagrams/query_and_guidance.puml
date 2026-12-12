@@ -3,7 +3,7 @@
 title Query and guidance — answering and guiding to the object
 
 class Locator {
-  ' Phase 1
+  ' keyframe memory
   -retriever: Retriever
   -detector: Detector  ' Grounding DINO, query time only
   -segmenter: Segmenter  ' SAM 2 box prompt
@@ -14,7 +14,7 @@ class Locator {
 
 class QueryEngine {
   -locator: Locator
-  -parser: QueryParser  ' Phase 5
+  -parser: QueryParser  ' smart querying
   -retriever: Retriever
   -reranker: Reranker
   -directions: DirectionsPlanner
@@ -36,7 +36,7 @@ class Retriever {
 class Reranker {
   -vlm: LLMClient
   -keyframes: KeyframeStore
-  +verify(query, sightings): list[float]  ' Phase 5
+  +verify(query, sightings): list[float]  ' smart querying
 }
 
 class DirectionsPlanner {
@@ -84,8 +84,8 @@ class Tracker {
 class Server {
   ' the Console (basir.api, built: see api_console)
   +ws_stream(socket)   ' built
-  +ws_query(socket)    ' Phase 1
-  +get_keyframe(id)    ' Phase 1
+  +ws_query(socket)    ' keyframe memory
+  +get_keyframe(id)    ' keyframe memory
 }
 
 QueryEngine --> Locator

@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Query — "where is the teddy bear?" (as built: Phase 1 memory, Phase 3 position and directions, Phase 5 descriptions)
+title Query — "where is the teddy bear?" (as built: keyframe memory, spatial-memory position and directions, smart querying descriptions)
 autonumber "<b>0"
 
 actor User as user
@@ -42,7 +42,7 @@ gpu --> loc : text vector
 loc -> loc : scope(from_device): SEPARATE_SESSIONS → the phone's current session\n(else its latest; the Console: every session)
 loc -> store : nearest(vector, k = 20, since, session)\n(HNSW cosine; the session and its .sN segments)
 store --> loc : keyframes + similarity
-opt described (Phase 5)
+opt described
   loc -> store : nearest(vector of "wooden chair", k) → up to k/2 more keyframes
 end
 loc -> store : cached_boxes(ids, phrase_en, grounding-dino-tiny)
@@ -57,7 +57,7 @@ opt keyframes without a cached result (two stages)
   loc -> store : cache_boxes (a miss is cached as [])
 end
 loc -> loc : rank(): frames with det ≥ 0.35 (described: every distinct box, ≤ 4 a frame);\nscore = 0.4·sim + 0.4·det + 0.2·recency
-opt described (Phase 5, basir/memory/describe.py), best 12 candidates
+opt described (basir/memory/describe.py), best 12 candidates
   loc -> gpu : embed_images(crops) + embed_text("a photo of a wooden chair", "a photo of a chair")
   loc -> loc : + 0.5·attribute (described minus plain, spread 0–1)
   loc -> gpu : detect(keyframes, near) (cached like the noun)

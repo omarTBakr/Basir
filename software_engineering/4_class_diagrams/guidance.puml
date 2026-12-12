@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title basir.guidance — classes (as built: Phase 4)
+title basir.guidance — classes (as built)
 
 package basir.guidance {
   class GuidanceManager {

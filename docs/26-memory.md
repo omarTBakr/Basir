@@ -1,7 +1,7 @@
-# 26 Keyframe memory: "where is my mouse?" (Phase 1)
+# 26 Keyframe memory: "where is my mouse?"
 
 Basir remembers what the phone's camera saw and answers "where is …?" with **when** it last saw the object and
-**the picture**, with the object outlined. This is Phase 1, L1 temporal memory. It finds the object in a frame,
+**the picture**, with the object outlined. This is keyframe memory, L1 temporal memory. It finds the object in a frame,
 not yet in 3D.
 
 ```
@@ -45,7 +45,7 @@ dropped, error) and `basir_keyframes`.
   Debian (glibc) pgvector image would silently corrupt their text indexes.
 - `basir/memory/schema.sql`, applied on every Console start:
   - `keyframes`: id, device, session, time, the JPEG path, the AR pose and intrinsics, and the depth PNG path when
-    present (for Phase 3), size, and `embedding vector(768)` with an HNSW cosine index.
+    present (for spatial memory), size, and `embedding vector(768)` with an HNSW cosine index.
   - `detections`: a cache of Grounding DINO boxes per (keyframe, phrase, model). A miss is cached as `[]`. Deleting
     a keyframe deletes its rows.
 - **Files**: `KEYFRAME_DIR` (default `~/.local/share/basir/keyframes`, on the laptop's own disk, not the USB drive),
@@ -150,7 +150,7 @@ marker, deselected by default: the real models on fr1_room).
 
 - The formal evaluation: 30 labelled queries over 3 recorded sessions, Recall@3, as an Airflow DAG (PLAN §7).
 - Retention: keyframes are kept until a session is forgotten from the Devices tab.
-- Small objects that never reach the top 20 (Phase 2: tile embeddings, larger k).
+- Small objects that never reach the top 20 (Small objects: tile embeddings, larger k).
 
 ## Why image embeddings, not Gemma captions (measured 2026-12-06)
 
@@ -179,7 +179,7 @@ captions cannot keep up, and they would hold the llama.cpp slots that Ask needs.
 
 **Decision:**
 - Keep SigLIP 2 image embeddings as the index.
-- Gemma captions can come later (Phase 5) as background enrichment of stored keyframes, when the
+- Gemma captions can come later as background enrichment of stored keyframes, when the
   GPU is idle, for keyword and hybrid search ("the mug I had this morning").
 - Add a **sharpness check** to the keyframe filter (built: see [the gate](#1-which-frames-become-keyframes)).
   Blur ruined one of the 8 sampled frames.

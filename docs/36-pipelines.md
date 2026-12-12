@@ -1,7 +1,7 @@
-# 36 Pipelines: Phase 0 on Airflow, the colour-only evaluation on the laptop
+# 36 Pipelines: Geometry check on Airflow, the colour-only evaluation on the laptop
 
 **Why the Pipelines tab looked stale.** The tab is live, not a fixed page. It shows Airflow's DAG runs and the MLflow
-runs tagged `basir.pipeline`, each drawn from its `dag.json`. The only pipeline was Phase 0 (`dags/phase0.py`, TUM
+runs tagged `basir.pipeline`, each drawn from its `dag.json`. The only pipeline was geometry check (`dags/phase0.py`, TUM
 replay and point clouds from the sensor's depth), and nobody had run it since November. The new work runs inside the
 server, and its evaluations went to the Experiments tab without that tag, so the tab had nothing new to show.
 
@@ -22,7 +22,7 @@ check_env -> replay_tum:fr1/desk ----\
 - **Where it runs:** on the laptop, not Airflow. The Airflow container has no GPU and no route to the memory
   database.
 - **What it logs:** a parent run in MLflow experiment `colour-only-pipeline`, tagged `basir.pipeline=colour_only`
-  with `dag.json`, plus one child run per step. The tab draws it next to Phase 0.
+  with `dag.json`, plus one child run per step. The tab draws it next to geometry check.
 
 Run it:
 
