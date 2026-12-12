@@ -36,6 +36,13 @@ mlruns/
 mlflow.db
 mlartifacts/
 outputs/
+# generated benchmark and evaluation reports (results are in MLflow and docs/); reports/cleanup.md and
+# reports/phone_ui/ are tracked
+reports/bench_*/
+reports/colour_only/
+reports/eval_*/
+reports/load_live/
+reports/walks/
 
 
 # Private planning documents (kept locally, not published)

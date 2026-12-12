@@ -1,6 +1,6 @@
 [project]
 name = "basir"
-version = "0.1.0"
+version = "0.6.0"
 description = "Spatial memory for a moving camera: remembers where it saw your things and guides you back to them."
 readme = "README.md"
 license = "LicenseRef-Proprietary"
@@ -87,3 +87,9 @@ clip = { git = "https://github.com/ultralytics/CLIP.git", rev = "7ffa84b3bfa40c4
 # Every third-party package imported by basir/, utilities/ and scripts/ ships type information
 # (py.typed or stubs; tqdm via types-tqdm), so no ignore_missing_imports is needed. Add an
 # override here, per module, only for a new dependency that has none.
+
+# ultralytics (YOLO-World / YOLOE in basir/bench/detectors.py) is in the optional `bench` group,
+# which CI does not install: without this mypy fails there on the import.
+[[tool.mypy.overrides]]
+module = ["ultralytics", "ultralytics.*"]
+ignore_missing_imports = true

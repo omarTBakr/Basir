@@ -95,7 +95,9 @@ class Settings(BaseModel):
         default="local", description="Who answers Ask: the local llama.cpp server, or Claude through the Anthropic API"
     )
     anthropic_api_key: SecretStr | None = Field(default=None, description="Anthropic API key (llm_provider=anthropic)")
-    anthropic_model: str = Field(default="claude-sonnet-5-5", description="Claude model for Ask (llm_provider=anthropic)")
+    anthropic_model: str = Field(
+        default="claude-sonnet-5-5", description="Claude model for Ask (llm_provider=anthropic)"
+    )
     llm_url: str = Field(default="http://127.0.0.1:18085", description="llama.cpp server (OpenAI-compatible API)")
     llm_model: str = Field(default="gemma-4-e4b", description="Model name sent to the LLM server (its alias)")
     llm_max_tokens: int = Field(default=400, ge=16, description="Longest answer, in tokens")
