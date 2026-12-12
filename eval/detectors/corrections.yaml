@@ -1,0 +1,127 @@
+# By-eye corrections to the pooled draft (boxes_draft.yaml), per frame number as on the sheets
+# (reports/bench_detectors/labels/). Applied by `scripts/bench_detectors.py fix` -> boxes_checked.yaml.
+0: {drop: [4]}  # the book is not a letter tray
+1: {drop: [4, 6]}  # a 14 px strip is not a checkable trash can; the chessboard is not a game controller
+2: {drop: [4, 6, 10], relabel: {8: telephone}, add: [[cereal box, 232, 318, 305, 395]]}
+3: {drop: [5], relabel: {6: book, 9: telephone, 11: book, 12: book}}  # the red-and-blue gadget is not a game controller; the black gamepad is
+4: {drop: [3, 6, 10, 12, 13], relabel: {4: telephone, 5: book, 11: book}, add: [[cup, 420, 182, 458, 232]]}
+5: {drop: [2, 6, 10, 12], relabel: {8: telephone, 13: book}, add: [[cereal box, 352, 268, 425, 372]]}
+6: {drop: [1, 9], relabel: {6: telephone, 8: monitor}, add: [[book, 0, 195, 130, 385]]}
+7:
+  drop: [1, 6]
+  relabel: {2: book, 5: book, 7: book}
+  add: [[monitor, 185, 15, 282, 255], [monitor, 322, 0, 447, 240], [telephone, 282, 272, 392, 382],
+        [keyboard, 168, 160, 238, 250], [book, 440, 85, 502, 122], [cereal box, 450, 290, 508, 362]]
+# A laptop's built-in keyboard is part of the laptop, not a "keyboard"; a monitor seen edge-on is a monitor.
+8: {drop: [2, 6, 7], relabel: {5: monitor, 8: telephone}, add: [[keyboard, 210, 255, 300, 365], [mouse, 195, 385, 240, 432]]}
+9: {drop: [5, 6, 8], relabel: {1: monitor, 3: mouse}, add: [[telephone, 505, 405, 640, 480]]}
+10: {drop: [2, 3, 7, 9], relabel: {5: book, 8: book}, add: [[cup, 495, 58, 548, 120]]}
+11: {drop: [3, 4, 7, 8], relabel: {6: book}, add: [[telephone, 552, 85, 640, 165], [cup, 518, 22, 570, 90]]}
+12: {drop: [4, 6, 7, 8, 9, 10], add: [[cup, 575, 90, 632, 160]]}
+13: {drop: [4, 5, 7, 8], add: [[cup, 532, 95, 592, 165]]}
+14: {drop: [2, 3], relabel: {4: book}, add: [[chair, 0, 160, 235, 480]]}
+15: {drop: [2, 5, 6], relabel: {4: telephone}, add: [[book, 505, 118, 640, 255], [chair, 0, 200, 165, 480]]}
+16: {drop: [4, 5, 8, 11, 12, 13], relabel: {3: monitor, 9: book, 10: book, 14: cup}}
+17:
+  drop: [1, 7, 10, 12, 13]
+  relabel: {4: book, 5: monitor, 8: book, 9: cup, 11: book}
+  add: [[monitor, 286, 35, 356, 260], [keyboard, 232, 168, 300, 258], [mouse, 258, 292, 292, 322]]
+18: {drop: [4, 5, 7], relabel: {6: book}, add: [[monitor, 500, 95, 640, 350], [telephone, 382, 318, 522, 480], [cup, 560, 340, 640, 480]]}
+19: {drop: [3, 8, 9, 10], relabel: {5: book, 11: book, 12: telephone}, add: [[monitor, 495, 40, 640, 300], [cup, 565, 295, 630, 370]]}
+20: {drop: [11], relabel: {6: cereal box, 7: book, 9: telephone}, add: [[cup, 352, 188, 395, 248]]}
+21:
+  drop: [8]
+  relabel: {5: telephone, 6: book}
+  add: [[cereal box, 303, 172, 352, 252], [teddy bear, 555, 355, 640, 480], [book, 38, 145, 108, 205]]
+22: {drop: [9], relabel: {7: telephone, 8: book, 10: cereal box}, add: [[monitor, 295, 70, 360, 200], [book, 100, 193, 188, 250]]}
+23: {relabel: {8: book, 10: book}, add: [[telephone, 112, 255, 178, 332]]}
+24:
+  drop: [8, 9, 10, 11]
+  relabel: {12: book}
+  add: [[telephone, 62, 188, 128, 290], [cereal box, 133, 265, 207, 372], [book, 0, 222, 52, 322]]
+25: {drop: [3]}  # loose papers are not a book
+27: {drop: [2, 3, 4, 6, 9]}
+28: {drop: [1]}
+29: {drop: [2, 7], relabel: {4: telephone}}
+30: {drop: [3, 4], relabel: {2: monitor}}
+31: {drop: [1, 4]}
+32:
+  drop: [2, 5, 6, 8, 9, 10, 11]
+  relabel: {7: book, 13: book}
+  add: [[telephone, 365, 100, 442, 165], [cup, 355, 45, 400, 102]]
+33:
+  drop: [5, 6, 8, 11, 12]
+  relabel: {2: monitor, 3: book, 10: mouse}
+  add: [[telephone, 366, 180, 456, 242], [cup, 425, 105, 472, 165]]
+35:
+  drop: [1, 4, 5, 7]
+  relabel: {6: book, 12: book}
+  add: [[cereal box, 380, 162, 452, 268], [cup, 355, 135, 402, 195]]
+36: {drop: [5], relabel: {4: telephone, 6: cabinet}, add: [[book, 228, 178, 326, 252]]}
+37: {drop: [7], add: [[window, 555, 0, 640, 85], [window, 0, 0, 140, 65]]}
+38: {drop: [3, 4, 6]}
+39: {add: [[letter tray, 150, 145, 228, 218]]}
+40: {drop: [1]}
+41: {drop: [1]}  # a laser scanner on a robot
+42: {drop: [0, 2, 3, 4, 5, 6, 7]}  # shelf of binders: two groups kept as books
+43: {drop: [7, 8, 10, 11]}
+44: {drop: [2, 7, 8, 10]}
+45: {drop: [5, 6, 8, 9, 10]}  # the yellow pot is part of the plant
+46: {drop: [7, 9]}
+47: {drop: [0, 1, 2, 3], add: [[shelf, 488, 55, 640, 480], [cabinet, 198, 165, 300, 480]]}
+48: {drop: [1]}
+49: {drop: [0], add: [[cabinet, 0, 0, 545, 455]]}
+50: {drop: [0, 2, 3, 6, 7], add: [[chair, 470, 205, 640, 480], [cabinet, 0, 120, 175, 330]]}  # a juice carton is not a cereal box
+51: {drop: [1, 2, 3, 4], add: [[chair, 540, 210, 640, 480], [cabinet, 0, 40, 180, 345]]}
+52: {drop: [0, 5, 6, 7]}
+53:
+  drop: [5, 8, 10]
+  relabel: {3: monitor, 6: book, 9: book}
+  add: [[telephone, 490, 175, 582, 232], [cup, 486, 125, 528, 185]]
+54: {drop: [8, 11], relabel: {2: monitor, 5: book, 7: book, 9: telephone}}
+55: {drop: [0, 1, 2], relabel: {4: telephone}, add: [[book, 132, 88, 382, 272]]}
+56: {drop: [4, 5], relabel: {7: monitor, 8: monitor}}
+57: {drop: [6, 7]}
+58:
+  drop: [3, 10]
+  relabel: {5: book, 9: telephone}
+  add: [[book, 0, 280, 122, 400], [monitor, 378, 48, 476, 100]]
+59: {drop: [5, 7], relabel: {8: monitor, 10: telephone}, add: [[cup, 255, 130, 302, 195]]}
+# The realme recording (portrait 640x853). A whiteboard is not a window; a printer and a whiteboard are not labelled.
+60: {drop: [3, 4, 5]}  # the windows were inside a painting; the left screen is a monitor with its own keyboard
+61: {add: [[book, 478, 755, 640, 853], [lamp, 0, 535, 140, 780]]}
+62: {relabel: {1: book}, add: [[book, 32, 588, 100, 672]]}
+63: {add: [[book, 445, 755, 640, 853]]}
+64: {drop: [1, 2, 4]}  # cardboard boxes are not cereal boxes
+65: {drop: [1, 2, 3], add: [[blanket, 532, 728, 640, 853]]}
+66: {drop: [2], relabel: {3: window}, add: [[blanket, 0, 745, 600, 853]]}  # the glazed shutters above the bed: a window
+67: {relabel: {0: window, 1: pillow}, add: [[bed, 0, 455, 215, 853]]}
+68: {drop: [4, 5]}
+69: {drop: [3, 4]}
+70: {drop: [2, 3]}
+71: {drop: [1]}
+73: {drop: [0, 1], add: [[monitor, 478, 85, 640, 800]]}
+74: {drop: [0]}
+76: {drop: [1], add: [[book, 10, 718, 95, 822]]}
+77: {drop: [1]}
+78: {add: [[book, 250, 650, 378, 853]]}
+79: {add: [[book, 520, 775, 640, 853]]}
+80: {drop: [1], add: [[book, 358, 628, 452, 735]]}
+81: {drop: [1, 3], add: [[book, 352, 618, 442, 722]]}
+82: {drop: [1, 3], add: [[book, 385, 640, 472, 748]]}
+83: {drop: [2], add: [[book, 391, 637, 506, 757]]}
+84: {drop: [3], relabel: {0: book}, add: [[book, 438, 688, 542, 805]]}
+85: {add: [[book, 0, 575, 215, 853], [book, 498, 630, 602, 725]]}
+86: {drop: [1, 2, 6, 7]}  # a large cardboard box; the kettle is not a labelled word
+87: {drop: [0, 2]}
+88: {drop: [1], add: [[book, 165, 678, 312, 805]]}
+89: {drop: [4, 6, 7], add: [[pillow, 118, 505, 515, 608], [book, 533, 600, 640, 745]]}
+90: {drop: [3, 4, 9], relabel: {2: bed, 6: window}, add: [[book, 292, 572, 378, 700]]}  # the carved headboard is a second bed
+91: {drop: [1, 7], relabel: {3: window, 4: bed, 6: bed}}
+92: {drop: [2]}
+93: {drop: [5]}
+95: {drop: [3]}
+96: {drop: [3]}
+97: {drop: [3], add: [[book, 528, 695, 640, 853], [book, 508, 450, 562, 525]]}
+98: {drop: [2], add: [[book, 515, 645, 640, 853], [book, 490, 475, 545, 548]]}
+99: {add: [[book, 520, 628, 640, 853], [book, 500, 458, 555, 532]]}

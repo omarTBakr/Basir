@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Pipelines (basir.pipelines, dags/) — the Phase 0 DAG on Airflow
+title Pipelines (basir.pipelines, dags/) — the Phase 0 DAG on Airflow, the colour-only evaluation on the laptop
 
 package "dags/ (parsed by Airflow)" {
   class "phase0.py" as dagfile <<Airflow DAG>> {
@@ -46,6 +46,14 @@ package "basir.pipelines" {
     ..
     execute(task, payload)  — used by the runner
     run_locally(params, workflow_id)  — no Airflow
+  }
+  class colour_only <<module>> {
+    PIPELINE = "colour_only", EXPERIMENT colour-only-pipeline
+    ColourOnlyParams(tum, phone, hz = 4)
+    colour_only_dag(tum, phone): Dag
+    replay_one(name, kind, hz): ReplaySummary
+    gate(results): missed targets
+    run_locally(params): results  (GateFailed)
   }
   class StepFailed <<exception>>
   class GateFailed <<exception>>
@@ -116,4 +124,6 @@ note bottom of airflow_task
   payload and a JSON result, so Basir's code never imports Airflow
   and the DAG file imports only basir.pipelines.
 end note
+colour_only ..> Dag
+colour_only ..> experiment
 @enduml

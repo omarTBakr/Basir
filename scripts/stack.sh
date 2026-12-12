@@ -2,6 +2,8 @@
 # Manage Basir's local stack (MLflow, Airflow, Postgres, Prometheus, Grafana).
 #
 #   scripts/stack.sh up        # build, start and wait until healthy
+#   scripts/stack.sh up --voice   # also the Ask feature's llm and speech services (GPU)
+#   scripts/stack.sh up --langfuse   # also Langfuse (Ask traces, versioned prompts); flags combine
 #   scripts/stack.sh down      # stop (volumes are kept)
 #   scripts/stack.sh status    # containers, URLs and Prometheus target health
 #   scripts/stack.sh logs [service...]
@@ -62,6 +64,7 @@ ensure_env_file() {
         chmod 600 "$ENV_FILE"
     fi
     ensure_airflow_secrets
+    ensure_langfuse_secrets
 }
 
 # Fill in Airflow's secrets: on a new env/stack.env (the example has them blank) and on one made
@@ -84,25 +87,83 @@ ensure_airflow_secrets() {
     done
 }
 
+# Langfuse's secrets and the project keys its first start creates. Existing values are never changed.
+ensure_langfuse_secrets() {
+    local key value
+    for key in LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LANGFUSE_ENCRYPTION_KEY LANGFUSE_CLICKHOUSE_PASSWORD \
+        LANGFUSE_REDIS_PASSWORD LANGFUSE_MINIO_PASSWORD LANGFUSE_ADMIN_PASSWORD LANGFUSE_INIT_PUBLIC_KEY \
+        LANGFUSE_INIT_SECRET_KEY; do
+        [[ -n "$(sed -n "s/^${key}=//p" "$ENV_FILE" | tail -n 1)" ]] && continue
+        case "$key" in
+            LANGFUSE_ENCRYPTION_KEY) value="$(openssl rand -hex 32)" ;;  # exactly 64 hex characters
+            LANGFUSE_INIT_PUBLIC_KEY) value="pk-lf-$(openssl rand -hex 16)" ;;
+            LANGFUSE_INIT_SECRET_KEY) value="sk-lf-$(openssl rand -hex 16)" ;;
+            *) value="$(openssl rand -hex 16)" ;;
+        esac
+        if grep -q "^${key}=" "$ENV_FILE"; then
+            sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
+        else
+            printf '%s=%s\n' "$key" "$value" >>"$ENV_FILE"
+        fi
+    done
+}
+
+# The Console reads LANGFUSE_* from env/.env: fill in the stack's project keys there when they are blank
+# or missing (keys someone set by hand, e.g. for Langfuse Cloud, are kept).
+link_langfuse_keys() {
+    local app="$ROOT/env/.env" key from value
+    [[ -f "$app" ]] || return 0
+    for key in LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY LANGFUSE_BASE_URL; do
+        [[ -n "$(sed -n "s/^${key}=//p" "$app" | tail -n 1)" ]] && continue
+        case "$key" in
+            LANGFUSE_PUBLIC_KEY) from=LANGFUSE_INIT_PUBLIC_KEY ;;
+            LANGFUSE_SECRET_KEY) from=LANGFUSE_INIT_SECRET_KEY ;;
+            *) from="" ;;
+        esac
+        if [[ -n "$from" ]]; then value="$(sed -n "s/^${from}=//p" "$ENV_FILE" | tail -n 1)"; else value="http://127.0.0.1:13001"; fi
+        if grep -q "^${key}=" "$app"; then
+            sed -i "s|^${key}=.*|${key}=${value}|" "$app"
+        else
+            printf '%s=%s\n' "$key" "$value" >>"$app"
+        fi
+        echo "Set $key in env/.env (restart the Console to use it)"
+    done
+}
+
 print_urls() {
     local pg_port
     pg_port="$(sed -n 's/^POSTGRES_PORT=//p' "$ENV_FILE")"
     cat <<EOF
 
-  MLflow          http://127.0.0.1:5000
-  Airflow         http://127.0.0.1:8080   (user admin, AIRFLOW_ADMIN_PASSWORD in env/stack.env)
-  Grafana         http://127.0.0.1:3000   (admin login in env/stack.env)
-  Prometheus      http://127.0.0.1:9090
-  Postgres        127.0.0.1:${pg_port:-5433}
+  MLflow          http://127.0.0.1:15000
+  Airflow         http://127.0.0.1:18080   (user admin, AIRFLOW_ADMIN_PASSWORD in env/stack.env)
+  Grafana         http://127.0.0.1:13000   (admin login in env/stack.env)
+  Langfuse (--langfuse) http://127.0.0.1:13001 (admin@basir.local, LANGFUSE_ADMIN_PASSWORD in env/stack.env)
+  Prometheus      http://127.0.0.1:19090
+  Postgres        127.0.0.1:${pg_port:-15433}
+  LLM (--voice)   http://127.0.0.1:18085   (llama.cpp, OpenAI API)
+  Speech (--voice) http://127.0.0.1:18090  (Whisper + TTS)
 EOF
+}
+
+# The voice services need most of the 8 GB GPU; notebookllm-minus's Ollama and speech service
+# hold ~7 GB while they run. Warn rather than stop someone else's processes.
+warn_gpu_holders() {
+    local holders
+    holders="$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader 2>/dev/null |
+        grep -E 'ollama|llama-server|notebookllm' || true)"
+    if [[ -n "$holders" ]]; then
+        echo "Warning: other processes hold GPU memory (stop them if llm or speech run out of memory):" >&2
+        echo "$holders" | sed 's/^/  /' >&2
+    fi
 }
 
 print_targets() {
     local targets
     echo
     echo "Prometheus targets:"
-    if ! targets="$(curl -sf http://127.0.0.1:9090/api/v1/targets)"; then
-        echo "  Prometheus is not answering on :9090"
+    if ! targets="$(curl -sf http://127.0.0.1:19090/api/v1/targets)"; then
+        echo "  Prometheus is not answering on :19090"
         return
     fi
     python3 -c '
@@ -126,16 +187,26 @@ shift
 case "$command" in
     up)
         ensure_engine
-        compose up -d --build --wait --wait-timeout 600
+        profiles=()
+        langfuse=0
+        for flag in "$@"; do
+            case "$flag" in
+                --voice) profiles+=(--profile voice); warn_gpu_holders ;;
+                --langfuse) profiles+=(--profile langfuse); langfuse=1 ;;
+                *) usage ;;
+            esac
+        done
+        compose "${profiles[@]}" up -d --build --wait --wait-timeout 1200
+        [[ "$langfuse" == 1 ]] && link_langfuse_keys
         print_urls
         ;;
     down)
         ensure_engine
-        compose down
+        compose --profile voice --profile langfuse down
         ;;
     status)
         ensure_engine
-        compose ps --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
+        compose --profile voice --profile langfuse ps --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
         print_urls
         print_targets
         ;;

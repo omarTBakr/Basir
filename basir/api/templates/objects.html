@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<form class="inline objects-filter" hx-get="/partials/objects" hx-target="#objects" hx-trigger="input changed delay:300ms from:input, change from:select">
+  <input name="label" value="{{ label }}" placeholder="filter: keys, mug, chair…" aria-label="Filter by object">
+  <input name="world" placeholder="world (all)" aria-label="Filter by world">
+</form>
+<div id="objects" hx-get="/partials/objects{% if label %}?label={{ label | urlencode }}{% endif %}" hx-trigger="load, every 5s" hx-include=".objects-filter" hx-swap="innerHTML">
+  <p class="muted">Loading…</p>
+</div>
+{% endblock %}

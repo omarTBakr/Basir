@@ -1,0 +1,31 @@
+@startuml
+!include ../_style.iuml
+title Relocalising a session into the home world (as built, docs/32)
+autonumber "<b>0"
+
+participant "ColourOnlyEstimator" as est
+participant "Relocaliser\n(basir/memory/relocaliser.py)" as rel
+database "MemoryStore\n(Postgres + pgvector)" as db
+participant "WorkerPerception\n(SigLIP 2)" as gpu
+participant "relocalise.py\nlocate_in_view · SessionAligner" as geo
+
+est -> rel : offer(device, segment, jpeg, K, T_session_cam)
+rel -> db : world_up(HOME_WORLD)
+alt nobody in home yet
+  rel -> db : join_world(segment, home, up, identity)
+  rel --> est : Joined(home, I)   (this session claims home)
+else
+  rel -> gpu : embed_images([jpeg])
+  rel -> db : nearest_views(embedding, home, 5)\n(keyframes with depth and pose)
+  loop each stored view
+    rel -> db : depth, session_transform(view session)
+    rel -> geo : locate_in_view(rgb, K, view)\nORB matches → 3D from stored depth → PnP + RANSAC (≥ 30 inliers)
+    geo --> rel : Fix(T_home_cam) | None
+    rel -> geo : aligner.add(fix, T_session_cam)
+    alt two keyframes agree (20 cm, 5°)
+      rel -> db : join_world(segment, home, home up, T_home_session)
+      rel --> est : Joined(home, T_home_session)
+    end
+  end
+end
+@enduml

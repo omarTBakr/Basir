@@ -78,7 +78,7 @@ The URLs point at `https://cvg.cit.tum.de/rgbd/dataset/` (TUM moved the benchmar
 
 ## The TUM format
 
-A prepared folder looks like this. Anything saved in the same layout, such as a future phone recording, works with every script.
+A prepared folder looks like this. Anything saved in the same layout works with every script, including phone sessions recorded with **Record** on the phone page ([The phone page](25-phone-page.md#recording-a-session-phase-0b)).
 
 ```text
 rgbd_dataset_freiburg1_desk/

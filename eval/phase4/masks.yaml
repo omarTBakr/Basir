@@ -1,0 +1,25 @@
+# Phase 4 ground-truth masks: the Phase 3 label frames (eval/phase3/objects.yaml), each with a box placed by
+# hand around the whole object and the label point as a positive click; SAM 2.1 tiny turns box + click into the mask.
+# Check them by eye: scripts/eval_guidance.py --labels-only writes reports/eval_guidance/gt_*.jpg.
+# The mask is SAM's, so IoU against it measures "the right object, the right extent", not edge quality.
+frames:
+  - {phrase: teddy bear, seq: fr1/room, rgb: 1305031925.769246, box: [0, 208, 258, 480], points: [[130, 360]]}
+  - {phrase: teddy bear, seq: fr1/room, rgb: 1305031924.265335, box: [0, 352, 192, 480], points: [[90, 420]]}
+  - {phrase: plant, seq: fr1/room, rgb: 1305031933.269079, box: [400, 62, 532, 268], points: [[475, 240]]}
+  - {phrase: plant, seq: fr1/room, rgb: 1305031934.769124, box: [0, 0, 148, 160], points: [[100, 130]]}
+  - {phrase: water bottle, seq: fr1/room, rgb: 1305031922.765373, box: [220, 212, 257, 292], points: [[238, 275]]}
+  - {phrase: water bottle, seq: fr1/room, rgb: 1305031923.433112, box: [36, 222, 72, 328], points: [[52, 300]]}
+  - {phrase: red letter tray, seq: fr1/room, rgb: 1305031922.765373, box: [262, 135, 372, 255], points: [[318, 200]]}
+  - {phrase: red letter tray, seq: fr1/room, rgb: 1305031924.265335, box: [0, 152, 82, 258], points: [[40, 200]]}
+  - {phrase: book, seq: fr1/room, rgb: 1305031948.269041, box: [310, 362, 485, 480], points: [[400, 420]]}
+  - {phrase: book, seq: fr1/desk, rgb: 1305031463.195657, box: [390, 165, 600, 295], points: [[495, 235]]}
+  - {phrase: game controller, seq: fr1/room, rgb: 1305031955.772963, box: [358, 365, 462, 468], points: [[400, 410]]}
+  - {phrase: game controller, seq: fr1/desk, rgb: 1305031472.795640, box: [238, 380, 402, 480], points: [[310, 430]]}
+  - {phrase: laptop, seq: fr1/room, rgb: 1305031946.769059, box: [25, 150, 248, 340], points: [[140, 290]]}
+  - {phrase: laptop, seq: fr1/desk, rgb: 1305031461.591690, box: [5, 172, 268, 472], points: [[130, 380]]}
+  - {phrase: telephone, seq: fr1/room, rgb: 1305031919.765060, box: [262, 148, 362, 248], points: [[305, 195]]}
+  - {phrase: telephone, seq: fr1/desk, rgb: 1305031455.191655, box: [152, 168, 252, 278], points: [[200, 215]]}
+  - {phrase: fan, seq: fr1/room, rgb: 1305031927.269153, box: [430, 45, 640, 420], points: [[570, 110]]}
+  - {phrase: fan, seq: fr1/room, rgb: 1305031928.769202, box: [0, 0, 190, 370], points: [[95, 75]]}
+  - {phrase: cereal box, seq: fr1/desk, rgb: 1305031471.995573, box: [315, 5, 408, 172], points: [[360, 110]]}
+  - {phrase: cereal box, seq: fr1/room, rgb: 1305031954.272870, box: [252, 232, 330, 358], points: [[290, 300]]}

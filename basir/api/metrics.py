@@ -27,6 +27,51 @@ MAP_VOXELS = Gauge("basir_map_voxels", "Voxels in a phone's live map", ["device"
 KEYFRAMES_FUSED = Counter("basir_keyframes_fused", "Keyframes fused into the live map", ["device"])
 MAP_UPDATE_SECONDS = Histogram("basir_map_update_seconds", "Time to fuse one keyframe", buckets=_LATENCY_BUCKETS)
 
+# Ask: questions by voice or text. Times run from the end of the question (final transcript or
+# typed text) to the first answer token and to the first spoken sentence being sent.
+_ASK_BUCKETS = (0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 20.0, 30.0)
+ASK_QUESTIONS = Counter("basir_ask_questions", "Questions asked", ["lang", "mode"])
+ASK_TOOL_CALLS = Counter("basir_ask_tool_calls", "Tool calls made by the Ask LLM", ["tool", "status"])
+ASK_FIRST_TOKEN = Histogram("basir_ask_first_token_seconds", "Question to first answer token", buckets=_ASK_BUCKETS)
+ASK_FIRST_AUDIO = Histogram("basir_ask_first_audio_seconds", "Question to first spoken sentence", buckets=_ASK_BUCKETS)
+ASK_ANSWER_AUDIO = Histogram(
+    "basir_ask_answer_audio_seconds", "Question to the answer's first spoken sentence", buckets=_ASK_BUCKETS
+)
+LOCATE_SECONDS = Histogram(
+    "basir_locate_seconds", "Time per step of finding an object in memory", ["step"], buckets=_LATENCY_BUCKETS
+)
+
+DETECTION_CACHE = Counter(
+    "basir_detection_cache", "Keyframes looked up in the question-time detections cache, by hit or miss", ["result"]
+)
+QUERY_RERANK_SECONDS = Histogram(
+    "basir_query_rerank_seconds",
+    "Time of the Phase 5 picture check (local Gemma over the top crops)",
+    buckets=_LATENCY_BUCKETS,
+)
+QUERY_RERANK_TOTAL = Counter(
+    "basir_query_rerank", "Phase 5 picture checks by outcome (pick, none, timeout, error, skipped)", ["outcome"]
+)
+
+GUIDANCE_CHECK_SECONDS = Histogram(
+    "basir_guidance_check_seconds", "One guidance perception check", ["kind"], buckets=_LATENCY_BUCKETS
+)
+GUIDANCE_EVENTS = Counter("basir_guidance_events", "Guidance events sent", ["kind"])
+DIRECTION_ERROR = Histogram(
+    "basir_direction_error_degrees",
+    "Guidance bearing from the pose minus the bearing the camera sees (absolute), per check that saw the object",
+    ["trust"],
+    buckets=(5, 10, 20, 30, 45, 60, 90, 135, 180),
+)
+DIRECTION_ARROWS = Counter(
+    "basir_direction_arrows", "Checks that saw the object: was the pose's arrow the picture's arrow", ["result"]
+)
+GUIDANCE_TIME_TO_FOUND = Histogram(
+    "basir_guidance_time_to_found_seconds",
+    "From the start of guidance to 'Found it'",
+    buckets=(1, 2, 5, 10, 20, 30, 60, 120),
+)
+
 router = APIRouter()
 
 

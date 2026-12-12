@@ -1,0 +1,46 @@
+# The Ask feature's speech service (speech/): Whisper speech to text and tiny-voca / Piper text to
+# speech, Arabic and English, on 127.0.0.1:18090. Profile `voice`: scripts/stack.sh up --voice.
+#
+# Whisper uses the GPU while it has SPEECH_GPU_MIN_FREE_MB free (else the CPU). Models download
+# into the `speech-models` volume on first start (about 2 GB). /health answers at once and says
+# "loading" until they are ready, so the container is healthy before the models are.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  speech:
+    build: ../../speech
+    image: basir/speech:0.1.0
+    profiles: [voice]
+    restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, utility] # utility: nvidia-smi, which the device policy reads
+    environment:
+      SPEECH_DEVICE: ${SPEECH_DEVICE:-auto}
+      SPEECH_GPU_MIN_FREE_MB: ${SPEECH_GPU_MIN_FREE_MB:-1500}
+      SPEECH_CPU_THREADS: ${SPEECH_CPU_THREADS:-8}
+      SPEECH_ARABIC_WHISPER: ${SPEECH_ARABIC_WHISPER:-auto}
+    volumes:
+      - speech-models:/models
+    ports:
+      - 127.0.0.1:18090:8000
+    mem_limit: 4g
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+volumes:
+  speech-models:

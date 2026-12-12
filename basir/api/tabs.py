@@ -33,12 +33,19 @@ TABS = (
     Tab("live", "Live", "◉", "Operate", "Colour and depth from a phone, side by side"),
     Tab("map", "3D map", "△", "Operate", "The live map fused from keyframes, and saved runs"),
     Tab("devices", "Devices", "▦", "Operate", "Connected phones, pairing and tokens"),
+    Tab("ask", "Ask", "?", "Operate", "Ask by voice or text, in Arabic or English"),
+    Tab(
+        "conversations",
+        "Conversations",
+        "≋",
+        "Observe",
+        "Every Ask conversation live: transcripts, LLM calls, tools, audio, timings",
+    ),
     Tab("dashboards", "Dashboards", "▤", "Observe", "Grafana: server, host, GPU, Postgres, Airflow"),
     Tab("experiments", "Experiments", "⚖", "Observe", "MLflow runs"),
+    Tab("objects", "Objects", "▣", "Operate", "Every object seen, with its mask, place and last-seen time"),
+    Tab("guide", "Guide me", "➤", "Operate", "Lead a phone to an object along a floor path"),
     Tab("pipelines", "Pipelines", "⇄", "Observe", "Airflow DAG runs and their task states"),
-    Tab("ask", "Ask", "?", "Coming later", "Where did I last see my keys? Ask by text or photo", phase=1),
-    Tab("objects", "Objects", "▣", "Coming later", "Every object seen, with masks and last-seen time", phase=2),
-    Tab("guide", "Guide me", "➤", "Coming later", "Bearing and distance back to an object", phase=4),
     Tab("robot", "Robot", "⚙", "Coming later", "ROS 2 bridge and Nav2 paths to remembered objects", phase=7),
 )
 

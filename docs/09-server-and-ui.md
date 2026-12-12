@@ -7,7 +7,7 @@ The code is in [`basir/api`](../basir/api/__init__.py).
 ## Run it
 
 ```bash
-uv run python scripts/serve.py                         # Console http://127.0.0.1:8000 + phone listener https://<lan-ip>:8001
+uv run python scripts/serve.py                         # Console http://127.0.0.1:18000 + phone listener https://<lan-ip>:18001
 uv run python scripts/serve.py --no-lan                # no phone listener on the LAN
 ```
 
@@ -19,10 +19,10 @@ On start-up the app spawns the GPU worker and waits until its model is loaded, t
 
 | Listener | Address | Serves |
 |---|---|---|
-| Console | `127.0.0.1:8000` | Every page, `/metrics`, the Live and map sockets, and `/ws/stream` **without** a token for local programs (the simulator); browsers on other sites are refused (see [Security](#security)) |
-| Phones | `INGEST_HOST:INGEST_PORT` (`0.0.0.0:8001`), HTTPS | Only the phone page (`/`), pairing (`/pair`), `/ws/stream/{device_id}` (token required) and `/healthz` |
-| MLflow UI | `127.0.0.1:8002` | A frameable copy of MLflow for the Experiments tab |
-| Airflow UI | `127.0.0.1:8003` | A frameable copy of the Airflow UI for the Pipelines tab |
+| Console | `127.0.0.1:18000` | Every page, `/metrics`, the Live and map sockets, and `/ws/stream` **without** a token for local programs (the simulator); browsers on other sites are refused (see [Security](#security)) |
+| Phones | `INGEST_HOST:INGEST_PORT` (`0.0.0.0:18001`), HTTPS | Only the phone page (`/`), pairing (`/pair`), `/ws/stream/{device_id}` (token required) and `/healthz` |
+| MLflow UI | `127.0.0.1:18002` | A frameable copy of MLflow for the Experiments tab |
+| Airflow UI | `127.0.0.1:18003` | A frameable copy of the Airflow UI for the Pipelines tab |
 
 All four run in one process and share one state (frame queues, devices, live maps), built by `basir.api.app.create_app`; `basir.api.ingest.create_ingest_app` and `basir.api.embed.create_proxy_app` make the other three. Nothing but the phone stream is reachable from the network.
 
@@ -30,7 +30,7 @@ All four run in one process and share one state (frame queues, devices, live map
 
 Nothing is installed on the phone: the phone listener serves a **phone page** that pairs and streams from Chrome ([`basir/api/phone`](../basir/api/phone/index.html)). The **Devices** tab walks through it one step at a time and moves to the next step by itself:
 
-1. **Open Basir on the phone.** Same Wi-Fi as the laptop; scan the QR code on the Devices tab (it holds `https://<lan-ip>:8001/`). Chrome warns once about the self-signed certificate: *Advanced*, *Proceed*. The step completes when the phone opens the page.
+1. **Open Basir on the phone.** Same Wi-Fi as the laptop; scan the QR code on the Devices tab (it holds `https://<lan-ip>:18001/`). Chrome warns once about the self-signed certificate: *Advanced*, *Proceed*. The step completes when the phone opens the page.
 2. **Approve the phone.** The page asks to pair (`POST /pair` with its device ID) and shows a 4-digit code; the Devices tab shows the same code with **Approve** / **Deny**. On approval the phone collects its token (`GET /pair/{id}`, handed over once) and keeps it in the browser.
 3. **Start streaming on the phone.** **Start AR stream** sends colour, depth and the phone's position (WebXR `immersive-ar` with `camera-access` and `depth-sensing`, about 5 frames/s); **Start camera stream** sends colour only (any browser, about 10 frames/s).
 4. **Done.** Links to Live and the 3D map. Next time the phone opens the page with its stored token and only has to tap Start; a forgotten phone pairs again by itself.
@@ -45,7 +45,7 @@ Nothing is installed on the phone: the phone listener serves a **phone page** th
 
 **Which network.** The phone joins the same Wi-Fi as the laptop: the router the laptop is on, or a hotspot the laptop shares. The Devices tab shows one QR code per network the laptop is on, and the certificate covers every one of those addresses.
 
-**Firewall.** On Fedora, a hotspot the laptop shares (NetworkManager zone `nm-shared`) blocks its clients until the port is allowed once: `sudo firewall-cmd --zone=nm-shared --add-port=8001/tcp` (add `--permanent` to keep it). For the router's network the Workstation zone already allows high ports; otherwise `sudo firewall-cmd --add-port=8001/tcp`. "This site can't be reached" on the phone means the firewall or the network, not the page.
+**Firewall.** On Fedora, a hotspot the laptop shares (NetworkManager zone `nm-shared`) blocks its clients until the port is allowed once: `sudo firewall-cmd --zone=nm-shared --add-port=18001/tcp` (add `--permanent` to keep it). For the router's network the Workstation zone already allows high ports; otherwise `sudo firewall-cmd --add-port=18001/tcp`. "This site can't be reached" on the phone means the firewall or the network, not the page.
 
 **Embedded MLflow and Airflow.** MLflow sends `X-Frame-Options: SAMEORIGIN` and both UIs load assets from absolute paths, so the Console can neither frame them directly nor host them under a prefix. Each gets its own loopback port that forwards requests and replaces the upstream frame headers with a CSP `frame-ancestors` that names only the Console's origins ([`embed.py`](../basir/api/embed.py), see [Security](#security)). The MLflow copy runs only when `MLFLOW_TRACKING_URI` is an HTTP server. Airflow's UI works at the root of its port with no `base_url` set (it takes its base path from the request); log in once inside the frame as `admin`, and the session cookie (127.0.0.1, `SameSite=Lax`) is shared with the Console's site.
 
@@ -73,13 +73,15 @@ The sidebar comes from one registry, [`tabs.py`](../basir/api/tabs.py). **Adding
 |---|---|---|
 | Operate | **Live** (`/live`, also `/`) | The chosen phone's **colour and depth side by side** (depth colourised, near = red, with a range slider), a stats bar (received / shown fps, latency, dropped, queue, pose), and every phone's numbers below |
 | Operate | **3D map** (`/map`) | The phone's **live map** growing as it walks, with the camera trail; or a saved run's `.ply` from MLflow; or a local `.ply`. Point size, colour (camera / height), up axis (Z for TUM, Y for ARCore), trail, follow. **Save** writes `.ply` + trajectory and an MLflow run; **Reset** clears the map |
+| Operate | **Ask** (`/ask`) | Questions by voice (hold to talk, or the space bar) or text, in Arabic or English; the answer is written and spoken. Language picker (auto / English / العربية) and voice on / off ([Ask](24-ask-voice.md)) |
 | Operate | **Devices** (`/devices`) | A step-by-step guide to connect a phone (QR code, approve with a code, start), connected phones and paired phones (forget) |
+| Observe | **Conversations** (`/conversations`) | Every Ask conversation live, from phones, the Ask tab and the API: transcript, question audio, the messages sent to Gemma, tool calls and results, the answer, each spoken sentence with audio, timings, errors; the llm and speech services' status; the Ask server log ([Ask](24-ask-voice.md#watching-and-debugging-the-conversations-tab)) |
 | Observe | **Dashboards** (`/dashboards`) | Grafana panels and whole dashboards, embedded in kiosk mode, plus whether Grafana, Prometheus and its scrape of this server are up. Panels are listed in [`grafana.py`](../basir/api/grafana.py) |
 | Observe | **Experiments** (`/experiments`) | MLflow summary: what runs now, the latest run per experiment with pass / fail and key metrics. **Full UI** shows MLflow itself in the page; **Open in new tab** links to it |
 | Observe | **Pipelines** (`/pipelines`) | Airflow DAG runs (running first) with each task's state, then recent pipeline runs from MLflow with their DAG drawn and every step coloured by its Airflow state (queued, running, up for retry, failed, upstream failed, ...), linking to the run in Airflow and MLflow. **Full UI** shows the Airflow UI in the page ([Pipelines](07-pipelines.md)) |
-| Coming later | Ask (Phase 1), Objects (Phase 2), Guide me (Phase 4), Robot (Phase 7) | What each will do |
+| Coming later | Objects (Phase 2), Guide me (Phase 4), Robot (Phase 7) | What each will do |
 
-The header shows a dot per service (MLflow, Airflow, Grafana, Prometheus) and the GPU utilization, refreshed every 15 s. Every external service is optional: when one is down its section says *not reachable* and the rest still works. Pages are server-rendered Jinja2 with [HTMX](https://htmx.org) 2.0.4; the 3D map uses [three.js](https://threejs.org) 0.160.0 (both pinned, from a CDN); light and dark themes.
+The header shows a dot per service (MLflow, Airflow, Grafana, Prometheus, LLM, Speech) and the GPU utilization, refreshed every 15 s. Every external service is optional: when one is down its section says *not reachable* and the rest still works. Pages are server-rendered Jinja2 with [HTMX](https://htmx.org) 2.0.4; the 3D map uses [three.js](https://threejs.org) 0.160.0 (both pinned, from a CDN); light and dark themes.
 
 ## Live view
 
@@ -99,9 +101,43 @@ Each phone that sends **depth, pose and intrinsics** gets a live map ([`mapping.
 
 1. **Keyframe gate.** A frame is fused only when the camera moved at least `MAP_KEYFRAME_M` (5 cm) or turned at least `MAP_KEYFRAME_DEG` (5°) since the last keyframe.
 2. **Fusion off the ingest path.** One task per phone fuses in a thread; while it works, only the newest waiting frame is kept (latest wins), so the stream never waits for the map.
-3. **Points.** Depth is back-projected at its own resolution (the colour image is resized to it; intrinsics are scaled), between 0.2 and 4 m, with a pixel stride that keeps about 160 columns, then moved to the world with the pose.
-4. **Voxel map.** Points are averaged per `MAP_VOXEL_M` (2 cm) voxel, up to `MAP_MAX_POINTS` (2 M). Each insert returns only the **new** voxels.
-5. **Streaming.** **`/ws/map/{device_id}`** sends `{"type": "meta", "voxels", "keyframes", "voxel_m", "trail"}`, the whole map as binary `P` messages (`"P"` + uint32 count + float32 xyz + uint8 rgb, little-endian), then per keyframe the new voxels and `{"type": "stats", "voxels", "keyframes", "camera", "fuse_ms"}`. `{"type": "reset"}` follows a reset; `{"type": "resync"}` asks a stalled browser to reconnect.
+3. **Points.** Depth is back-projected at its own resolution (intrinsics are scaled), between 0.2 and 4 m (3.5 m for depth estimated by the laptop), with a pixel stride that keeps about 160 columns, then moved to the world with the pose. Two filters keep the cloud clean:
+   - **Depth edges:** a pixel is kept only if its 4 neighbours are within 4 % of its depth. Pixels at a step (a table edge in front of a wall) would otherwise smear into streaks between the two surfaces.
+   - **Colour:** each point takes its colour from the full-size picture, not from a copy shrunk to the depth's size.
+4. **Voxel map.** Points are averaged per `MAP_VOXEL_M` (2 cm) voxel, up to `MAP_MAX_POINTS` (2 M). A voxel is **shown only once `MAP_MIN_OBS` (2) keyframes saw it**, so a one-frame outlier never appears. Each insert returns only the voxels that just became shown, with their averaged position and colour.
+5. **Streaming.** **`/ws/map/{device_id}`** sends `{"type": "meta", "voxels", "voxels_shown", "keyframes", "voxel_m", "trail", "up"}`, the whole map as binary `P` messages (`"P"` + uint32 count + float32 xyz + uint8 rgb, little-endian), then per keyframe the new voxels and `{"type": "stats", "voxels", "keyframes", "camera", "fuse_ms"}`. `{"type": "reset"}` follows a reset; `{"type": "resync"}` asks a stalled browser to reconnect; `{"type": "up", "up"}` follows a change of the world's up axis (a colour-only phone's gravity settling).
+
+6. **Worlds and pacing.** Each tracking segment of a colour-only phone is fused into its own map, off screen.
+   - **The screen keeps the map that shows the most.** It moves to another segment only once that segment has
+     `MAP_SWITCH_KEYFRAMES` (5) keyframes **and** more shown voxels than the map on screen. A short segment after a
+     tracking loss no longer blanks the view for a fragment.
+   - **A merge folds in.** When the tracker merges a segment back (docs/32), every voxel of it (with its observation
+     counts) is moved into the parent map by the merge transform. Viewers get only the voxels that became visible,
+     as an append, not a reset. If the merged segment was the one on screen, the merged map replaces it in one go.
+   - Up to 6 segments are kept off screen. The smallest go first; the largest is never dropped.
+   - A new connection replaces the map at once.
+   - `up` goes out at most every 2 s, and only when it turned ≥ 2°.
+   - A viewer whose queue (256) is full loses queued text first. It is told to `resync` only when points overflow.
+
+**The viewer** (`static/map.js`, three.js):
+
+- Messages are handled in animation frames, about 8 ms' worth at a time, so a burst never stalls the socket. On a `resync` the old points stay on screen until the new snapshot arrives.
+- **Navigation** (a help line sits at the bottom of the map):
+  - drag turns around the target; right-drag pans;
+  - **the wheel flies towards the point under the pointer** (20 % of the way per notch). With nothing under the
+    pointer it flies through, so it never gets stuck at the orbit centre;
+  - the page never scrolls under the map;
+  - **double-click** a point to look at it and orbit around it;
+  - **W A S D** or the arrow keys fly, **Q E** go down and up, and Shift is faster;
+  - **Frame all** shows the whole map again.
+- **Follow camera** moves the view with the phone, keeping the user's angle. Any drag, wheel or key turns it off.
+- Only the first map of a phone or file moves the camera. Later segment switches, merges and reconnects keep the
+  view. A dropped socket reconnects and keeps the points until the new snapshot arrives.
+
+- **Up: Auto** (the default) turns the map so the server's `up` is the screen's up, so the floor lies on the grid for any phone. *Z* and *Y* force an axis for saved clouds.
+- Camera colours are converted from sRGB to linear before drawing; before, they looked washed out.
+- Points are soft round discs about 1.6 voxels wide (the size slider scales them), not square sprites that alias at a distance.
+- New voxels are uploaded as a partial buffer range instead of the whole buffer.
 
 | Endpoint | Does |
 |---|---|
@@ -120,7 +156,9 @@ Each phone that sends **depth, pose and intrinsics** gets a live map ([`mapping.
 | `--dataset` | `fr1/desk` | Preset key or dataset folder |
 | `--duration` | 30 | Seconds to stream |
 | `--max-frames` | 300 | Frames loaded and looped |
-| `--url` | `ws://127.0.0.1:8000` | Server WebSocket base URL |
+| `--url` | `ws://127.0.0.1:18000` | Server WebSocket base URL |
+| `--colour-only` | off | Send only the colour picture and the gravity from the sequence's `accelerometer.txt`, like a phone without AR ([docs/32](32-colour-only.md)) |
+| `--device` | | One phone with this device id instead of `phone-1`, `phone-2`, … |
 
 It prints per phone: frames sent and fps, results, dropped, errors, mean and max batch size, server latency p50 / p95 and round trip p50 / p95.
 
@@ -143,7 +181,7 @@ flowchart LR
 - **A separate GPU process** ([`worker.py`](../basir/api/worker.py)). The worker is started with `spawn`; torch is imported and the model loaded only there, once, with a warm-up call. The server process never initialises CUDA. Batches go over a pipe as lists of JPEG bytes, one batch in flight at a time.
 - **Results go back on the same socket**, tagged with the phone's own `seq`.
 - **Swappable.** The queues sit behind the `FrameBus` interface and the worker behind `InferenceBackend`, so Redis Streams or a second GPU can replace them without touching the WebSocket code.
-- **Stub model until Phase 1.** `StubModel` decodes each JPEG, resizes it to 224x224 and runs one 3x3 convolution on the GPU (CPU if there is none), so the timings are realistic while perception isn't built yet.
+- **Stub model plus the perception models.** `StubModel` decodes each JPEG, resizes it to 224x224 and runs one 3x3 convolution, so the live frame timings stay comparable. With `PERCEPTION_MODEL=siglip` (the default) the same process also holds SigLIP 2, Grounding DINO and SAM 2 and answers typed requests (`embed_images`, `embed_text`, `detect`, `segment`) through `ProcessBackend.request`, for the keyframe memory ([26](26-memory.md)). Tests use `PERCEPTION_MODEL=stub`.
 
 ## Wire protocol
 
@@ -168,6 +206,8 @@ Each phone holds one WebSocket at **`/ws/stream/{device_id}`**. The format is de
 | `intrinsics` | no | `{"fx", "fy", "cx", "cy", "width", "height"}` of the colour image |
 | `depth` | no | `{"width", "height", "scale"}`; `scale` = metres per unit (ARCore DEPTH16: `0.001`) |
 | `jpeg_bytes` | with `depth` | Length of the JPEG part, so the depth that follows can be found |
+| `up` | no | The world's up direction, 3 numbers (default `[0, 1, 0]`, WebXR; TUM replays send `[0, 0, 1]`) |
+| `world` | no | Name of the world the pose is in (`[A-Za-z0-9_-]`, up to 64); default: the session itself. Positions are compared and directions given only within one world ([27](27-spatial-memory.md)) |
 
 Without `depth`, everything after the header is the JPEG. The live map needs `depth`, `pose` and `intrinsics`.
 

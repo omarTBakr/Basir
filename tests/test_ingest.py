@@ -122,3 +122,110 @@ def test_connection_gauge_follows_connections(client: TestClient) -> None:
     with client.websocket_connect("/ws/stream/gauge-a"):
         assert gauge() == before + 1
     wait_until(lambda: gauge() == before)
+
+
+def test_the_current_pose_is_the_latest_and_expires() -> None:
+    import time as _time
+
+    import numpy as np
+
+    from basir.api.ingest import IngestState
+    from basir.spatial.directions import CurrentPose
+
+    state = IngestState(None, None, "cpu", None, None, None, None)  # type: ignore[arg-type]
+    now = _time.time()
+    state.poses["a"] = CurrentPose("a", "s-a", np.eye(4), now - 5, (0.0, 1.0, 0.0), "s-a")
+    state.poses["b"] = CurrentPose("b", "s-b", np.eye(4), now - 1, (0.0, 0.0, 1.0), "tum-freiburg1")
+    assert state.current_pose("a").device == "a"  # type: ignore[union-attr]
+    assert state.current_pose().device == "b"  # type: ignore[union-attr]  # the most recent phone
+    assert state.current_pose("a", max_age_s=2) is None and state.current_pose("nobody") is None
+
+
+def test_posed_frames_reach_guidance_with_the_phone_world(client: TestClient) -> None:
+    class Recorder:
+        def __init__(self) -> None:
+            self.got: list[tuple[str, int, str]] = []
+
+        def submit(self, frame, world: str, session: str = "") -> None:  # type: ignore[no-untyped-def]
+            self.got.append((frame.device, frame.header.seq, world))
+            self.session = session
+
+        def view(self, device: str) -> None:
+            return None
+
+    state = client.app.state.ingest  # type: ignore[attr-defined]
+    recorder = state.guidance = Recorder()
+    pose = np.eye(4).reshape(-1).tolist()
+    with client.websocket_connect("/ws/stream/guide-a") as ws:
+        ws.send_bytes(message(0))  # no pose: nothing to guide with
+        ws.receive_text()
+        ws.send_bytes(encode_frame(FrameHeader(seq=1, timestamp=1.0, pose=pose, world="tum-freiburg1"), JPEG))
+        ws.receive_text()
+    state.guidance = None
+    assert recorder.got == [("guide-a", 1, "tum-freiburg1")]
+    assert recorder.session  # the memory session of the pose, for how far guidance can trust it (docs/38)
+    assert len(state.trails["guide-a"]) == 1  # where the phone has walked, for walked paths
+
+
+def test_an_ar_restart_gets_its_own_memory_session() -> None:
+    from basir.api.ingest import OriginSessions
+    from basir.memory.store import session_root
+
+    origins = OriginSessions("phone_a_1")
+    assert origins.session("xr_abc_1") == "phone_a_1"  # the first origin keeps the plain session
+    assert origins.session("xr_abc_1") == "phone_a_1"
+    assert origins.session("xr_abc_2") == "phone_a_1.r1"  # AR restarted: a new origin, a new memory session
+    assert session_root("phone_a_1.r1") == "phone_a_1"  # still the same phone session for questions
+    assert OriginSessions("s").session(None) == "s"
+
+
+def test_calibration_measures_while_the_stream_keeps_receiving(client: TestClient) -> None:
+    """The bug the realme hit: `calibrate` was awaited inside the receive loop, so no frame arrived to measure."""
+    from basir.api.estimate import ColourOnlyEstimator
+    from basir.estimate.depth import encode_depth, small_size
+    from basir.estimate.tracker import Track
+
+    class StillTracker:
+        def __init__(self, k) -> None:  # type: ignore[no-untyped-def]
+            self.intrinsics, self.segment, self.restarts = k, 0, 0
+
+        def track(self, rgb, depth_m, t=None):  # type: ignore[no-untyped-def]
+            return Track(np.eye(4), self.segment, True, False)
+
+        def restart(self) -> None:
+            self.segment += 1
+            self.restarts += 1
+
+    async def depth(jpeg: bytes, width: int):  # type: ignore[no-untyped-def]
+        w, h = small_size(64, 48, width)
+        return encode_depth(np.full((h, w), 1.5, np.float32))  # the wall "looks" 1.5 m away
+
+    state = client.app.state.ingest  # type: ignore[attr-defined]
+    made: list[ColourOnlyEstimator] = []
+
+    def factory(device, session, sink):  # type: ignore[no-untyped-def]
+        made.append(
+            ColourOnlyEstimator(device, session, depth, sink, hz=200, depth_width=64, tracker_factory=StillTracker)
+        )
+        return made[-1]
+
+    state.estimate = factory
+    texts: list[dict] = []
+    with client.websocket_connect("/ws/stream/cal-a") as ws:
+        ws.send_bytes(message(0))
+        ws.receive_text()
+        ws.send_text(json.dumps({"type": "calibrate", "distance_m": 1.2}))
+        for seq in range(1, 60):
+            time.sleep(0.02)
+            ws.send_bytes(message(seq))
+            while True:
+                m = json.loads(ws.receive_text())
+                texts.append(m)
+                if m.get("seq") == seq or m.get("type") == "calibration":
+                    break
+            if any(t.get("type") == "calibration" for t in texts):
+                break
+    result = next(t for t in texts if t.get("type") == "calibration")
+    assert result["ok"] and result["scale"] == pytest.approx(0.8) and result["was"] == 1.0
+    assert any(t.get("type") == "calibration_progress" for t in texts)
+    assert made[0].tracker.restarts == 1  # the new scale starts a new tracking segment

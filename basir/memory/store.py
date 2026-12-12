@@ -1,0 +1,697 @@
+"""The keyframe memory in Postgres (pgvector): keyframe rows with their SigLIP 2 embedding, and a
+cache of Grounding DINO results per (keyframe, phrase).
+
+The JPEG (and the AR depth PNG) of each keyframe live on disk under `keyframe_dir`, at
+`<session>/<t_wall>.jpg`; the row keeps the path relative to that folder, so the folder can move.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+import json
+import logging
+from pathlib import Path
+import re
+from typing import Any
+import uuid
+
+import numpy as np
+
+from basir.core.geometry import WEBXR_UP
+from basir.pipelines.airflow_client import STACK_ENV
+from utilities.config import Settings, parse_env_file
+
+logger = logging.getLogger("basir.memory.store")
+
+SCHEMA = Path(__file__).with_name("schema.sql")
+
+
+def memory_dsn(settings: Settings, stack_env: Path = STACK_ENV) -> str:
+    """`memory_db_url`, or the stack's Postgres (env/stack.env credentials) with database `basir`."""
+    if settings.memory_db_url:
+        return settings.memory_db_url
+    env = parse_env_file(stack_env)
+    user, password = env.get("POSTGRES_USER", "basir"), env.get("POSTGRES_PASSWORD", "")
+    port = env.get("POSTGRES_PORT", "15433")
+    return f"postgresql://{user}:{password}@127.0.0.1:{port}/basir"
+
+
+UP_UPDATE_DEG = 1.0
+
+
+def _angle_deg(a: Sequence[float], b: Sequence[float]) -> float:
+    u, v = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    cos = float(np.dot(u, v) / max(np.linalg.norm(u) * np.linalg.norm(v), 1e-12))
+    return float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
+
+
+_DERIVED = re.compile(r"(\.r\d+)?(\.s\d+)?(\.h)?$")
+
+
+def session_root(session: str) -> str:
+    """The phone session a memory session belongs to: `x.r1` (AR restart), `x.s2` (tracking segment) and `x.s2.h`
+    (relocalised) -> `x`."""
+    return _DERIVED.sub("", session, count=1)
+
+
+@dataclass(frozen=True)
+class Keyframe:
+    """One stored keyframe (without its embedding, which stays in the database)."""
+
+    id: str
+    device: str
+    session: str
+    t_wall: float  # seconds since the epoch
+    jpeg_path: str  # relative to keyframe_dir
+    width: int
+    height: int
+    pose: list[float] | None = None
+    depth_path: str | None = None
+    similarity: float = 0.0  # to the query text, when returned by `nearest`
+    intrinsics: dict[str, float] | None = None  # of the JPEG (and the depth PNG, stored at the same size)
+
+    @property
+    def K(self) -> np.ndarray | None:
+        k = self.intrinsics
+        if not k:
+            return None
+        return np.array([[k["fx"], 0.0, k["cx"]], [0.0, k["fy"], k["cy"]], [0.0, 0.0, 1.0]])
+
+    @property
+    def pose_matrix(self) -> np.ndarray | None:
+        return np.asarray(self.pose, dtype=np.float64).reshape(4, 4) if self.pose else None
+
+
+@dataclass(frozen=True)
+class NewKeyframe:
+    device: str
+    session: str
+    t_wall: float
+    t_sensor: float | None
+    jpeg: bytes
+    width: int
+    height: int
+    embedding: np.ndarray
+    pose: list[float] | None = None
+    intrinsics: dict[str, float] | None = None
+    depth_png: bytes | None = None
+    up: list[float] | None = None  # the pose's world up; stored per session
+    world: str | None = None  # the pose's world frame; None = the session's own
+
+
+@dataclass(frozen=True)
+class Remembered:
+    """One stored sighting of an object, its position moved into its session's current world (docs/33)."""
+
+    id: int
+    label: str
+    world: str
+    xyz: tuple[float, float, float]
+    score: float
+    t_wall: float
+    device: str
+    session: str
+    keyframe_id: str | None
+    box: tuple[float, ...]
+    source: str
+    camera: tuple[float, float, float] | None = None  # where the camera stood when it saw it, in `world`
+
+
+@dataclass(frozen=True)
+class CatalogueObject:
+    """One thing in the object catalogue: a label at a place in a world, with its best view (docs/33)."""
+
+    id: str
+    world: str
+    label: str
+    xyz: tuple[float, ...] | None  # None: seen in a keyframe without depth or pose
+    first_seen: float
+    last_seen: float
+    sightings: int
+    keyframe_id: str | None
+    box: tuple[float, ...]
+    score: float
+    thumb_path: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "world": self.world,
+            "label": self.label,
+            "xyz": [round(v, 3) for v in self.xyz] if self.xyz is not None else None,
+            "first_seen": self.first_seen,
+            "last_seen": self.last_seen,
+            "sightings": self.sightings,
+            "keyframe_id": self.keyframe_id,
+            "box": list(self.box),
+            "score": round(self.score, 3),
+            "has_thumb": self.thumb_path is not None,
+        }
+
+
+@dataclass(frozen=True)
+class SessionFrame:
+    """The world a session's poses are in, and that world's up axis."""
+
+    world: str
+    up: tuple[float, float, float]
+
+
+class MemoryStore:
+    """Async access to the `basir` database. `open()` before use, `close()` at shutdown."""
+
+    def __init__(self, dsn: str, keyframe_dir: Path) -> None:
+        self.dsn = dsn
+        self.keyframe_dir = Path(keyframe_dir)
+        self._pool: Any = None
+        self._sessions_known: dict[str, tuple[float, ...]] = {}  # session -> the world up recorded for it
+
+    async def open(self) -> None:
+        """Create the `basir` database if needed, apply the schema, and open the pool."""
+        import psycopg
+        from psycopg_pool import AsyncConnectionPool
+
+        await _ensure_database(self.dsn)
+        async with await psycopg.AsyncConnection.connect(self.dsn, autocommit=True) as conn:
+            await conn.execute(SCHEMA.read_text())
+        self._pool = AsyncConnectionPool(self.dsn, min_size=1, max_size=4, open=False, configure=_configure)
+        await self._pool.open(wait=True, timeout=10)
+        self.keyframe_dir.mkdir(parents=True, exist_ok=True)
+
+    async def close(self) -> None:
+        if self._pool is not None:
+            await self._pool.close()
+            self._pool = None
+
+    # --- writing --------------------------------------------------------------------------
+
+    async def insert(self, frame: NewKeyframe) -> Keyframe:
+        """Write the keyframe's files, then its row."""
+        kid = str(uuid.uuid4())
+        stamp = f"{frame.t_wall:.3f}"
+        rel = f"{frame.session}/{stamp}.jpg"
+        folder = self.keyframe_dir / frame.session
+        folder.mkdir(parents=True, exist_ok=True)
+        (self.keyframe_dir / rel).write_bytes(frame.jpeg)
+        depth_rel = None
+        if frame.depth_png is not None:
+            depth_rel = f"{frame.session}/{stamp}.png"
+            (self.keyframe_dir / depth_rel).write_bytes(frame.depth_png)
+        async with self._pool.connection() as conn:
+            up = tuple(float(v) for v in (frame.up or WEBXR_UP))
+            known = self._sessions_known.get(frame.session)
+            if frame.pose is not None and known is None:
+                await conn.execute(
+                    "INSERT INTO memory_sessions (session, device, world, world_up) VALUES (%s, %s, %s, %s)"
+                    " ON CONFLICT (session) DO NOTHING",
+                    (frame.session, frame.device, frame.world or frame.session, list(up)),
+                )
+                self._sessions_known[frame.session] = up
+            elif frame.pose is not None and known is not None and _angle_deg(known, up) > UP_UPDATE_DEG:
+                # a colour-only phone's up settles as gravity readings come in (docs/32): keep the latest
+                await conn.execute(
+                    "UPDATE memory_sessions SET world_up = %s WHERE session = %s", (list(up), frame.session)
+                )
+                self._sessions_known[frame.session] = up
+            await conn.execute(
+                "INSERT INTO keyframes (id, device, session, t_wall, t_sensor, jpeg_path, depth_path, pose,"
+                " intrinsics, width, height, embedding) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    kid,
+                    frame.device,
+                    frame.session,
+                    datetime.fromtimestamp(frame.t_wall, UTC),
+                    frame.t_sensor,
+                    rel,
+                    depth_rel,
+                    frame.pose,
+                    json.dumps(frame.intrinsics) if frame.intrinsics else None,
+                    frame.width,
+                    frame.height,
+                    np.asarray(frame.embedding, dtype=np.float32),
+                ),
+            )
+        return Keyframe(
+            kid,
+            frame.device,
+            frame.session,
+            frame.t_wall,
+            rel,
+            frame.width,
+            frame.height,
+            frame.pose,
+            depth_rel,
+            intrinsics=frame.intrinsics,
+        )
+
+    async def cache_boxes(self, keyframe_id: str, phrase: str, model: str, boxes: list[dict[str, Any]]) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO detections (keyframe_id, phrase, model, boxes) VALUES (%s,%s,%s,%s)"
+                " ON CONFLICT (keyframe_id, phrase, model) DO UPDATE SET boxes = EXCLUDED.boxes",
+                (keyframe_id, phrase, model, json.dumps(boxes)),
+            )
+
+    async def clear_detections(self) -> int:
+        """Forget every cached detection (e.g. to time detection from scratch); returns the rows removed."""
+        async with self._pool.connection() as conn:
+            cursor = await conn.execute("DELETE FROM detections")
+            return int(cursor.rowcount or 0)
+
+    async def delete_session(self, session: str) -> int:
+        """Remove a session's rows (detections cascade) and files; returns the keyframes removed."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute("DELETE FROM keyframes WHERE session = %s", (session,))
+            removed = cur.rowcount
+            await conn.execute("DELETE FROM memory_sessions WHERE session = %s", (session,))
+        self._sessions_known.pop(session, None)
+        folder = self.keyframe_dir / session
+        if folder.is_dir() and folder.resolve().parent == self.keyframe_dir.resolve():
+            for path in folder.iterdir():
+                path.unlink(missing_ok=True)
+            folder.rmdir()
+        return int(removed)
+
+    # --- reading --------------------------------------------------------------------------
+
+    async def nearest(
+        self, text_embedding: np.ndarray, k: int, since: float | None = None, session: str | None = None
+    ) -> list[Keyframe]:
+        """The `k` keyframes most similar to the text embedding (cosine), optionally since a wall time.
+
+        `session`: only that phone session's keyframes (its tracking segments included, see `session_root`)."""
+        query = (
+            "SELECT id, device, session, extract(epoch from t_wall), jpeg_path, width, height, pose, depth_path,"
+            " 1 - (embedding <=> %s) AS similarity, intrinsics FROM keyframes"
+        )
+        vector = np.asarray(text_embedding, dtype=np.float32)
+        params: list[Any] = [vector]
+        where: list[str] = []
+        if since is not None:
+            where.append("t_wall >= %s")
+            params.append(datetime.fromtimestamp(since, UTC))
+        if session is not None:
+            where.append("(session = %s OR left(session, %s) = %s)")
+            params += [session, len(session) + 1, session + "."]
+        if where:
+            query += " WHERE " + " AND ".join(where)
+        query += " ORDER BY embedding <=> %s LIMIT %s"
+        params += [vector, k]
+        async with self._pool.connection() as conn:
+            rows = await (await conn.execute(query, params)).fetchall()
+        return [_keyframe(r[:9], similarity=float(r[9]), intrinsics=r[10]) for r in rows]
+
+    async def similarities(self, keyframe_ids: list[str], text_embedding: np.ndarray) -> dict[str, float]:
+        """Cosine of each listed keyframe to a text embedding (Phase 5 place prior)."""
+        if not keyframe_ids:
+            return {}
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT id, 1 - (embedding <=> %s) FROM keyframes WHERE id = ANY(%s::uuid[])",
+                    (np.asarray(text_embedding, dtype=np.float32), keyframe_ids),
+                )
+            ).fetchall()
+        return {str(r[0]): float(r[1]) for r in rows}
+
+    async def cached_boxes(self, keyframe_ids: list[str], phrase: str, model: str) -> dict[str, list[dict[str, Any]]]:
+        if not keyframe_ids:
+            return {}
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT keyframe_id, boxes FROM detections"
+                    " WHERE keyframe_id = ANY(%s) AND phrase = %s AND model = %s",
+                    (keyframe_ids, phrase, model),
+                )
+            ).fetchall()
+        return {str(r[0]): r[1] for r in rows}
+
+    async def get(self, keyframe_id: str) -> Keyframe | None:
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT id, device, session, extract(epoch from t_wall), jpeg_path, width, height, pose,"
+                    " depth_path, intrinsics FROM keyframes WHERE id = %s",
+                    (keyframe_id,),
+                )
+            ).fetchone()
+        if row is None:
+            return None
+        return _keyframe(row[:9], intrinsics=row[9])
+
+    async def latest_session(self, device: str) -> str | None:
+        """The phone session `device` streamed most recently (its root, without segment suffixes)."""
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT session FROM keyframes WHERE device = %s ORDER BY t_wall DESC LIMIT 1", (device,)
+                )
+            ).fetchone()
+        return session_root(row[0]) if row else None
+
+    async def session_frame(self, session: str) -> SessionFrame:
+        """The session's world and up axis (its own world, WebXR up, if it was never recorded)."""
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute("SELECT world, world_up FROM memory_sessions WHERE session = %s", (session,))
+            ).fetchone()
+        if row is None:
+            return SessionFrame(session, WEBXR_UP)
+        up = [float(v) for v in row[1]]
+        return SessionFrame(row[0], (up[0], up[1], up[2]))
+
+    async def depth(self, keyframe: Keyframe) -> np.ndarray | None:
+        """The keyframe's depth in metres (float32), or None."""
+        if not keyframe.depth_path:
+            return None
+        import cv2
+
+        mm = cv2.imread(str(self.keyframe_dir / keyframe.depth_path), cv2.IMREAD_UNCHANGED)
+        return None if mm is None else mm.astype(np.float32) / 1000.0
+
+    async def count(self) -> int:
+        async with self._pool.connection() as conn:
+            row = await (await conn.execute("SELECT count(*) FROM keyframes")).fetchone()
+        return int(row[0]) if row else 0
+
+    async def sessions(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Sessions, newest first: device, keyframes, first and last time, the latest keyframe id."""
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT session, min(device), count(*),"
+                    " extract(epoch from min(t_wall)), extract(epoch from max(t_wall)),"
+                    " (array_agg(id ORDER BY t_wall DESC))[1:6] FROM keyframes GROUP BY session"
+                    " ORDER BY max(t_wall) DESC LIMIT %s",
+                    (limit,),
+                )
+            ).fetchall()
+        return [
+            {
+                "session": r[0],
+                "device": r[1],
+                "keyframes": r[2],
+                "first": float(r[3]),
+                "last": float(r[4]),
+                "latest": [str(i) for i in r[5]],
+            }
+            for r in rows
+        ]
+
+    def path(self, keyframe: Keyframe) -> Path:
+        return self.keyframe_dir / keyframe.jpeg_path
+
+    # --- the object catalogue (docs/33) ---------------------------------------------------
+
+    async def uncatalogued(self, limit: int, newest: bool = False) -> list[Keyframe]:
+        """Keyframes the catalogue has not scanned yet, oldest first (newest first while a phone explores)."""
+        order = "DESC" if newest else "ASC"
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT id, device, session, extract(epoch from t_wall), jpeg_path, width, height, pose,"
+                    f" depth_path, intrinsics FROM keyframes WHERE catalogued_at IS NULL ORDER BY t_wall {order}"
+                    " LIMIT %s",
+                    (limit,),
+                )
+            ).fetchall()
+        return [_keyframe(r[:9], intrinsics=r[9]) for r in rows]
+
+    async def uncatalogued_count(self) -> int:
+        async with self._pool.connection() as conn:
+            row = await (await conn.execute("SELECT count(*) FROM keyframes WHERE catalogued_at IS NULL")).fetchone()
+        return int(row[0]) if row else 0
+
+    async def mark_catalogued(self, keyframe_id: str) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute("UPDATE keyframes SET catalogued_at = now() WHERE id = %s", (keyframe_id,))
+
+    async def objects(
+        self, world: str | None = None, label: str | None = None, limit: int = 200
+    ) -> list[CatalogueObject]:
+        """Catalogued objects, most recently seen first, optionally of one world and/or label."""
+        query = (
+            "SELECT id, world, label, xyz, extract(epoch from first_seen), extract(epoch from last_seen), sightings,"
+            " keyframe_id, box, score, thumb_path FROM objects"
+        )
+        where: list[str] = []
+        params: list[Any] = []
+        if world is not None:
+            where.append("world = %s")
+            params.append(world)
+        if label is not None:
+            where.append("label = %s")
+            params.append(label)
+        if where:
+            query += " WHERE " + " AND ".join(where)
+        query += " ORDER BY last_seen DESC LIMIT %s"
+        params.append(limit)
+        async with self._pool.connection() as conn:
+            rows = await (await conn.execute(query, params)).fetchall()
+        return [_object(r) for r in rows]
+
+    async def get_object(self, object_id: str) -> CatalogueObject | None:
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT id, world, label, xyz, extract(epoch from first_seen), extract(epoch from last_seen),"
+                    " sightings, keyframe_id, box, score, thumb_path FROM objects WHERE id = %s",
+                    (object_id,),
+                )
+            ).fetchone()
+        return _object(row) if row else None
+
+    async def save_object(self, obj: CatalogueObject) -> None:
+        """Insert or update one object (by id)."""
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO objects (id, world, label, xyz, first_seen, last_seen, sightings, keyframe_id, box,"
+                " score, thumb_path) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET"
+                " xyz = EXCLUDED.xyz, last_seen = EXCLUDED.last_seen, sightings = EXCLUDED.sightings,"
+                " keyframe_id = EXCLUDED.keyframe_id, box = EXCLUDED.box, score = EXCLUDED.score,"
+                " thumb_path = EXCLUDED.thumb_path",
+                (
+                    obj.id,
+                    obj.world,
+                    obj.label,
+                    list(obj.xyz) if obj.xyz is not None else None,
+                    datetime.fromtimestamp(obj.first_seen, UTC),
+                    datetime.fromtimestamp(obj.last_seen, UTC),
+                    obj.sightings,
+                    obj.keyframe_id,
+                    list(obj.box),
+                    obj.score,
+                    obj.thumb_path,
+                ),
+            )
+
+    MEMORY_TABLES = ("object_sightings", "objects", "detections", "keyframes", "memory_sessions")
+
+    async def table_counts(self) -> dict[str, int]:
+        """Rows in each memory table."""
+        async with self._pool.connection() as conn:
+            return {
+                t: int((await (await conn.execute(f"SELECT count(*) FROM {t}")).fetchone() or (0,))[0])
+                for t in self.MEMORY_TABLES
+            }
+
+    async def forget_all(self) -> dict[str, int]:
+        """Empty every memory table in one transaction (start clean); returns the rows each held. The keyframe files
+        on disk are the caller's to remove (`scripts/forget.py`)."""
+        counts = await self.table_counts()
+        async with self._pool.connection() as conn, conn.transaction():
+            await conn.execute(f"TRUNCATE {', '.join(self.MEMORY_TABLES)} RESTART IDENTITY CASCADE")
+        return counts
+
+    async def clear_objects(self) -> int:
+        """Forget the catalogue (objects and the scanned marks), e.g. after changing the noun list."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute("DELETE FROM objects")
+            await conn.execute("UPDATE keyframes SET catalogued_at = NULL")
+        return int(cur.rowcount or 0)
+
+    async def add_sighting(
+        self,
+        session: str,
+        device: str,
+        label: str,
+        xyz: Sequence[float],
+        score: float,
+        t_wall: float,
+        keyframe_id: str | None = None,
+        box: Sequence[float] | None = None,
+        source: str = "explore",
+    ) -> None:
+        """Remember that `label` was at `xyz` (in `session`'s own coordinates) at `t_wall`."""
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO object_sightings (session, device, label, xyz, score, keyframe_id, box, t_wall, source)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    session,
+                    device,
+                    label,
+                    [float(v) for v in xyz],
+                    float(score),
+                    keyframe_id,
+                    [float(v) for v in box] if box is not None else None,
+                    datetime.fromtimestamp(t_wall, UTC),
+                    source,
+                ),
+            )
+
+    async def remembered(
+        self, labels: Sequence[str], root: str | None = None, since: float | None = None, limit: int = 50
+    ) -> list[Remembered]:
+        """Fresh (not stale) sightings of any of `labels`, newest first, within phone session `root` (and its
+        segments) when given; positions moved by the session's t_world_session into its world."""
+        sql = (
+            "SELECT s.id, s.label, coalesce(m.world, s.session), s.xyz, s.score, extract(epoch from s.t_wall),"
+            " s.device, s.session, s.keyframe_id::text, s.box, s.source, m.t_world_session, k.pose"
+            " FROM object_sightings s LEFT JOIN memory_sessions m ON m.session = s.session"
+            " LEFT JOIN keyframes k ON k.id = s.keyframe_id"
+            " WHERE s.label = ANY(%s) AND NOT s.stale"
+        )
+        args: list[Any] = [list(labels)]
+        if root is not None:
+            sql += " AND (s.session = %s OR s.session LIKE %s)"
+            args += [root, f"{root}.%"]
+        if since is not None:
+            sql += " AND s.t_wall >= %s"
+            args.append(datetime.fromtimestamp(since, UTC))
+        sql += " ORDER BY s.t_wall DESC LIMIT %s"
+        args.append(limit)
+        async with self._pool.connection() as conn:
+            rows = await (await conn.execute(sql, args)).fetchall()
+        out = []
+        for r in rows:
+            xyz = np.asarray(r[3], dtype=np.float64)
+            t = np.asarray(r[11], dtype=np.float64).reshape(4, 4) if r[11] is not None else np.eye(4)
+            xyz = t[:3, :3] @ xyz + t[:3, 3]
+            camera = None
+            if len(r) > 12 and r[12] is not None and len(r[12]) == 16:
+                c = t @ np.asarray(r[12], dtype=np.float64).reshape(4, 4)[:, 3]
+                camera = (float(c[0]), float(c[1]), float(c[2]))
+            out.append(
+                Remembered(
+                    int(r[0]),
+                    r[1],
+                    r[2],
+                    (float(xyz[0]), float(xyz[1]), float(xyz[2])),
+                    float(r[4]),
+                    float(r[5]),
+                    r[6],
+                    r[7],
+                    r[8],
+                    tuple(float(v) for v in (r[9] or [])),
+                    r[10],
+                    camera,
+                )
+            )
+        return out
+
+    async def mark_stale(self, ids: Sequence[int]) -> None:
+        """Guidance went to these places and the object was not there."""
+        if not ids:
+            return
+        async with self._pool.connection() as conn:
+            await conn.execute("UPDATE object_sightings SET stale = true WHERE id = ANY(%s)", (list(ids),))
+
+    async def session_transform(self, session: str) -> np.ndarray | None:
+        """T_world_session of a relocalised session (docs/32), None = identity / not relocalised."""
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute("SELECT t_world_session FROM memory_sessions WHERE session = %s", (session,))
+            ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        return np.asarray(row[0], dtype=np.float64).reshape(4, 4)
+
+    async def join_world(
+        self, session: str, device: str, world: str, up: Sequence[float], T_world_session: np.ndarray
+    ) -> None:
+        """Relocalisation: the session's poses are now in `world` through `T_world_session` (row made if new)."""
+        transform = [float(v) for v in np.asarray(T_world_session).flatten()]
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO memory_sessions (session, device, world, world_up, t_world_session)"
+                " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (session) DO UPDATE SET world = EXCLUDED.world,"
+                " world_up = EXCLUDED.world_up, t_world_session = EXCLUDED.t_world_session",
+                (session, device, world, list(up), transform),
+            )
+        self._sessions_known[session] = tuple(float(v) for v in up)
+
+    async def world_up(self, world: str) -> tuple[float, float, float] | None:
+        """The up axis of a world (from its first session), or None when no session is in it yet."""
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT world_up FROM memory_sessions WHERE world = %s ORDER BY created LIMIT 1", (world,)
+                )
+            ).fetchone()
+        if row is None:
+            return None
+        up = [float(v) for v in row[0]]
+        return (up[0], up[1], up[2])
+
+    async def nearest_views(self, image_embedding: np.ndarray, world: str, k: int) -> list[Keyframe]:
+        """The `k` keyframes of `world` that look most like an image and have depth and a pose (relocalisation)."""
+        vector = np.asarray(image_embedding, dtype=np.float32)
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT k.id, k.device, k.session, extract(epoch from k.t_wall), k.jpeg_path, k.width, k.height,"
+                    " k.pose, k.depth_path, 1 - (k.embedding <=> %s), k.intrinsics FROM keyframes k"
+                    " JOIN memory_sessions s ON s.session = k.session WHERE s.world = %s"
+                    " AND k.depth_path IS NOT NULL AND k.pose IS NOT NULL ORDER BY k.embedding <=> %s LIMIT %s",
+                    (vector, world, vector, k),
+                )
+            ).fetchall()
+        return [_keyframe(r[:9], similarity=float(r[9]), intrinsics=r[10]) for r in rows]
+
+
+def _object(r: Any) -> CatalogueObject:
+    return CatalogueObject(
+        id=str(r[0]),
+        world=r[1],
+        label=r[2],
+        xyz=tuple(float(v) for v in r[3]) if r[3] else None,
+        first_seen=float(r[4]),
+        last_seen=float(r[5]),
+        sightings=int(r[6]),
+        keyframe_id=str(r[7]) if r[7] else None,
+        box=tuple(float(v) for v in r[8]),
+        score=float(r[9]),
+        thumb_path=r[10],
+    )
+
+
+def _keyframe(r: Any, similarity: float = 0.0, intrinsics: Any = None) -> Keyframe:
+    """A Keyframe from (id, device, session, epoch, jpeg_path, width, height, pose, depth_path)."""
+    pose = [float(v) for v in r[7]] if r[7] else None
+    return Keyframe(str(r[0]), r[1], r[2], float(r[3]), r[4], r[5], r[6], pose, r[8], similarity, intrinsics or None)
+
+
+async def _configure(conn: Any) -> None:
+    from pgvector.psycopg import register_vector_async
+
+    await register_vector_async(conn)
+
+
+async def _ensure_database(dsn: str) -> None:
+    """Create the database named in `dsn` (on an older volume, init-databases.sh never made it)."""
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    info = conninfo_to_dict(dsn)
+    name = str(info.get("dbname") or "basir")
+    admin = make_conninfo(dsn, dbname="postgres")
+    async with await psycopg.AsyncConnection.connect(admin, autocommit=True) as conn:
+        exists = await (await conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,))).fetchone()
+        if not exists:
+            await conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+            logger.info("Created database %s", name)

@@ -32,8 +32,18 @@ SERVICES = {
     "prometheus",
     "grafana",
 }
+VOICE_SERVICES = {"llm", "speech"}  # profile `voice`: scripts/stack.sh up --voice
+# profile `langfuse`: scripts/stack.sh up --langfuse (all in Docker/langfuse/compose.yml)
+LANGFUSE_SERVICES = {
+    "langfuse-db",
+    "langfuse-web",
+    "langfuse-worker",
+    "langfuse-clickhouse",
+    "langfuse-minio",
+    "langfuse-redis",
+}
 # Compose folders: the five airflow-* services share Docker/airflow/compose.yml.
-FOLDERS = SERVICES - {s for s in SERVICES if s.startswith("airflow-")} | {"airflow"}
+FOLDERS = SERVICES - {s for s in SERVICES if s.startswith("airflow-")} | {"airflow", "langfuse"} | VOICE_SERVICES
 ONE_SHOT = {"airflow-init"}  # runs `airflow db migrate` and exits; the others wait for it
 DASHBOARDS = {
     "host": "basir-host",
@@ -44,13 +54,12 @@ DASHBOARDS = {
 }
 
 
-@pytest.fixture(scope="module")
-def compose_config() -> dict[str, Any]:
+def _compose_config(*profile: str) -> dict[str, Any]:
     if shutil.which("docker") is None:
         pytest.skip("docker is not installed")
     files = ["-f", str(DOCKER / "docker-compose.yml"), "--env-file", str(STACK_ENV_EXAMPLE)]
     result = subprocess.run(
-        ["docker", "compose", *files, "config", "--format", "json"],
+        ["docker", "compose", *files, *profile, "config", "--format", "json"],
         cwd=PROJECT_ROOT,
         env={k: v for k, v in os.environ.items() if k != "MLFLOW_ARTIFACTS_DIR"}  # the example's default
         | {"BASIR_DATA_DIR": str(PROJECT_ROOT)}  # exported by scripts/stack.sh
@@ -65,8 +74,56 @@ def compose_config() -> dict[str, Any]:
     return json.loads(result.stdout)
 
 
+@pytest.fixture(scope="module")
+def compose_config() -> dict[str, Any]:
+    return _compose_config()
+
+
+@pytest.fixture(scope="module")
+def voice_config() -> dict[str, Any]:
+    """The stack as `scripts/stack.sh up --voice` starts it."""
+    return _compose_config("--profile", "voice")
+
+
+def test_langfuse_profile_stays_on_loopback_and_uses_the_stack_postgres() -> None:
+    config = _compose_config("--profile", "langfuse")
+    assert set(config["services"]) == SERVICES | LANGFUSE_SERVICES
+    published = {
+        name: {(p["host_ip"], p["published"]) for p in service.get("ports", [])}
+        for name, service in config["services"].items()
+        if name in LANGFUSE_SERVICES
+    }
+    assert published["langfuse-web"] == {("127.0.0.1", "13001")}
+    assert not any(published[name] for name in LANGFUSE_SERVICES - {"langfuse-web"})  # no host ports
+    web = config["services"]["langfuse-web"]["environment"]
+    assert web["DATABASE_URL"].endswith("@postgres:5432/langfuse") and web["TELEMETRY_ENABLED"] == "false"
+    assert "--maxmemory-policy noeviction" in " ".join(config["services"]["langfuse-redis"]["command"])
+
+
 def test_compose_defines_every_service(compose_config: dict[str, Any]) -> None:
     assert set(compose_config["services"]) == SERVICES
+
+
+def test_voice_profile_adds_only_llm_and_speech(voice_config: dict[str, Any]) -> None:
+    assert set(voice_config["services"]) == SERVICES | VOICE_SERVICES
+
+
+def test_voice_services_use_the_gpu_on_loopback_ports(voice_config: dict[str, Any]) -> None:
+    published = {}
+    for name in VOICE_SERVICES:
+        service = voice_config["services"][name]
+        devices = service["deploy"]["resources"]["reservations"]["devices"]
+        assert any(d["driver"] == "nvidia" for d in devices), f"{name} has no GPU"
+        published[name] = {(p["host_ip"], p["published"]) for p in service["ports"]}
+    assert published == {"llm": {("127.0.0.1", "18085")}, "speech": {("127.0.0.1", "18090")}}
+    assert {"llm-models", "speech-models"} <= set(voice_config["volumes"])
+
+
+def test_llm_serves_gemma_4_with_tool_calls(voice_config: dict[str, Any]) -> None:
+    command = voice_config["services"]["llm"]["command"]
+    assert command[command.index("--hf-repo") + 1] == "ggml-org/gemma-4-E4B-it-GGUF"
+    assert "--jinja" in command  # the chat template, which carries tool calls
+    assert voice_config["services"]["llm"]["image"].startswith("ghcr.io/ggml-org/llama.cpp:server-cuda")
 
 
 def test_each_service_has_its_own_folder_and_is_included() -> None:
@@ -110,14 +167,26 @@ def test_airflow_runs_basir_steps_with_host_paths(compose_config: dict[str, Any]
         assert targets[str(PROJECT_ROOT / "datasets")] == str(PROJECT_ROOT / "datasets")  # same path inside
         assert targets["/opt/basir/dags"] == str(PROJECT_ROOT / "dags")
         assert service["depends_on"]["airflow-init"]["condition"] == "service_completed_successfully"
-    assert services["airflow-api-server"]["ports"][0]["published"] == "8080"
+    assert services["airflow-api-server"]["ports"][0]["published"] == "18080"
     assert services["airflow-init"]["depends_on"]["postgres"]["condition"] == "service_healthy"
     assert "temporal" not in json.dumps(compose_config).lower()
 
 
-def test_postgres_creates_the_airflow_database() -> None:
+def test_postgres_creates_the_airflow_and_memory_databases() -> None:
     script = (DOCKER / "postgres" / "init-databases.sh").read_text()
-    assert "for db in mlflow airflow; do" in script and "temporal" not in script
+    assert "for db in mlflow airflow basir langfuse; do" in script and "temporal" not in script
+
+
+def test_postgres_stays_on_alpine_with_a_pinned_pgvector(compose_config: dict[str, Any]) -> None:
+    """The volume's en_US.utf8 collation is musl's: a Debian (glibc) image would corrupt text indexes."""
+    service = compose_config["services"]["postgres"]
+    dockerfile = (DOCKER / "postgres" / "Dockerfile").read_text()
+    assert service["image"] == "basir/postgres:17.10-pgvector0.8.7"
+    assert "FROM postgres:17.10-alpine" in dockerfile
+    assert (
+        "PGVECTOR_VERSION=v0.8.7" in dockerfile
+        and "PGVECTOR_COMMIT=f37c13f68b57d2c3472b2214fbcff699d6d34876" in dockerfile
+    )
 
 
 def test_mlflow_artifacts_default_to_the_project_folder(compose_config: dict[str, Any]) -> None:
@@ -125,15 +194,15 @@ def test_mlflow_artifacts_default_to_the_project_folder(compose_config: dict[str
     assert sources["/mlartifacts"] == str(PROJECT_ROOT / "mlartifacts")
 
 
-def test_every_service_is_healthchecked_and_pinned(compose_config: dict[str, Any]) -> None:
-    for name, service in compose_config["services"].items():
+def test_every_service_is_healthchecked_and_pinned(voice_config: dict[str, Any]) -> None:
+    for name, service in voice_config["services"].items():
         assert name in ONE_SHOT or service.get("healthcheck", {}).get("test"), f"{name} has no healthcheck"
         image = service["image"]
         assert ":" in image and not image.endswith(":latest"), f"{name} image is not pinned: {image}"
 
 
-def test_ports_bind_to_loopback_only(compose_config: dict[str, Any]) -> None:
-    for name, service in compose_config["services"].items():
+def test_ports_bind_to_loopback_only(voice_config: dict[str, Any]) -> None:
+    for name, service in voice_config["services"].items():
         for port in service.get("ports", []):
             assert port["host_ip"] == "127.0.0.1", f"{name} publishes {port} beyond loopback"
 
@@ -144,7 +213,7 @@ def test_data_lives_in_named_volumes(compose_config: dict[str, Any]) -> None:
 
 def test_prometheus_scrapes_every_exporter_and_the_server() -> None:
     jobs = set(re.findall(r"job_name:\s*(\S+)", (DOCKER / "prometheus" / "prometheus.yml").read_text()))
-    assert jobs == {"prometheus", "node", "gpu", "postgres", "airflow", "basir"}
+    assert jobs == {"prometheus", "node", "gpu", "postgres", "airflow", "basir", "llm"}
 
 
 @pytest.mark.parametrize(("name", "uid"), DASHBOARDS.items())
@@ -174,9 +243,9 @@ def test_stack_script_parses() -> None:
 
 @pytest.mark.network
 def test_running_stack_targets_are_up() -> None:
-    """Every Prometheus target except the Basir server (up only while it runs) reports UP."""
+    """Every Prometheus target except the Basir server and the llm (up only while they run) reports UP."""
     with urllib.request.urlopen(f"{get_settings().prometheus_url}/api/v1/targets", timeout=10) as response:
         targets = json.load(response)["data"]["activeTargets"]
     health = {t["labels"]["job"]: t["health"] for t in targets}
-    assert {job for job, state in health.items() if state != "up"} <= {"basir"}
+    assert {job for job, state in health.items() if state != "up"} <= {"basir", "llm"}
     assert set(health) >= {"node", "gpu", "postgres", "airflow"}

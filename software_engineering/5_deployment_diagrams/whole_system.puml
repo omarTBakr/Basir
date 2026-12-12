@@ -1,0 +1,53 @@
+@startuml
+!include ../_style.iuml
+title Deployment — Basir (whole system, 2026-12-10): where every part runs
+left to right direction
+
+node "Phones on the home Wi-Fi" as phones {
+  component "Phone page (browser)\nARCore: colour + depth + pose\nor colour + gyroscope + gravity" as page
+}
+
+node "Laptop — Fedora, RTX 4060 8 GB, 31 GB RAM" as laptop {
+  node "scripts/serve.py (one Python process + GPU worker)" as serve {
+    component "Phone listener\n0.0.0.0:18001 TLS" as listener
+    component "Console\n127.0.0.1:18000" as console
+    component "GPU worker\nDAv2 · SigLIP 2 · OWLv2 ·\nGrounding DINO · SAM 2" as worker
+    component "Embed proxies\n:18002 MLflow · :18003 Airflow\n· :18004 Langfuse" as proxies
+  }
+  node "Docker project `basir` (scripts/stack.sh)" as stack {
+    database "Postgres + pgvector\n:15433\nmlflow · airflow · basir · langfuse" as pg
+    component "Experiments\nMLflow :15000" as mlflow
+    component "Pipelines\nAirflow 3 :18080" as airflow
+    component "Monitoring\nPrometheus :19090 ·\nGrafana :13000 · exporters" as mon
+    component "Voice (--voice)\nllm :18085 Gemma 4 E4B ·\nspeech :18090 Whisper + TTS" as voice
+    component "Tracing + prompts (--langfuse)\nLangfuse :13001\n+ ClickHouse · Redis · MinIO" as langfuse
+  }
+  folder "USB drive (project folder)" as drive {
+    artifact "datasets/ outputs/\nkeyframes/ recordings" as files
+    artifact "env/.env · env/stack.env\n(secrets, git-ignored)" as secrets
+  }
+}
+
+page --> listener : HTTPS + WebSocket\n/ws/stream, /ws/ask
+listener --> console : shared state
+console --> worker : prioritised jobs
+console --> pg : memory (pgvector)
+console --> voice : Ask
+console --> langfuse : traces, prompt versions
+console --> mlflow
+console --> airflow
+mon --> console : /metrics
+proxies --> mlflow
+proxies --> airflow
+proxies --> langfuse
+mlflow --> pg
+airflow --> pg
+langfuse --> pg
+worker ..> files
+serve ..> secrets
+
+note bottom of stack
+  Every port binds to 127.0.0.1 except the phone listener.
+  Detailed view: local_stack.png.
+end note
+@enduml

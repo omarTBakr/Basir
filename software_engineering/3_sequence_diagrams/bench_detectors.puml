@@ -1,0 +1,41 @@
+@startuml
+!include ../_style.iuml
+title Detector benchmark — labels, then every candidate timed and scored (as built, docs/37)
+autonumber "<b>0"
+
+actor Developer as dev
+participant "scripts/bench_detectors.py" as cli
+participant "basir.bench.detectors\nDetector(spec)" as det
+participant "basir.bench.scoring\nscore() · Scored" as sc
+database "eval/detectors/\nboxes_draft · corrections · boxes" as lab
+database "reports/bench_detectors/\n+ MLflow bench-detectors" as out
+
+== Ground truth ==
+dev -> cli : frames
+cli -> lab : 30 fr1/desk + 30 fr1/room + 40 realme frames\n(the sharpest of each stretch) → boxes_draft.yaml
+dev -> cli : draft (Console stopped)
+loop 5 models (GDINO base, MM-GDINO, LLMDet, OWLv2, YOLOE)
+  cli -> det : detect(frame, 25 words)
+end
+cli -> lab : boxes two models agree on (IoU ≥ 0.5)
+dev -> cli : sheet → numbered overlays, 4 frames a sheet
+dev -> lab : corrections.yaml: drop / relabel / add per frame (checked by eye)
+dev -> cli : fix → boxes.yaml (579 boxes, 24 words, 10 absent words)
+
+== Benchmark ==
+dev -> cli : run (Console stopped; Gemma and speech stay loaded)
+loop each candidate
+  cli -> det : load (load time, CUDA peak)
+  opt scan job
+    cli -> det : detect(frame, 80 nouns + 10 absent words), each frame
+  end
+  opt question job
+    cli -> det : detect(frame, one word), every labelled and absent word, each frame
+  end
+  cli -> out : <model>.json (ms per frame, every box with its score)
+end
+dev -> cli : report [MLflow]
+cli -> sc : score(labels, boxes): match per word at IoU ≥ 0.5,\nabsent words = false alarms, other words ignored
+sc --> cli : recall at ≤ 0.1 false alarms / frame (per-model cut-off), AP50, curve\n(all, TUM, phone)
+cli -> out : results.md, summary.json, curve_scan.png, curve_question.png
+@enduml

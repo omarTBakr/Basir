@@ -1,6 +1,8 @@
-# Basir local stack: experiment tracking, pipeline orchestration (Airflow) and monitoring.
+# Basir local stack: experiment tracking, pipeline orchestration (Airflow) and monitoring, and
+# (profile `voice`) the Ask feature's LLM and speech services, (profile `langfuse`) Langfuse.
 #
 #   scripts/stack.sh up       # start (creates env/stack.env on first run)
+#   scripts/stack.sh up --voice   # also llm (llama.cpp, Gemma 4) and speech (Whisper, TTS)
 #   scripts/stack.sh status   # URLs, container health, Prometheus targets
 #
 # Each service lives in its own folder (Docker/<service>/compose.yml) next to its config
@@ -8,7 +10,7 @@
 # Variables come from env/stack.env (passed with --env-file by scripts/stack.sh).
 #
 # Every port binds to 127.0.0.1. Prometheus, Grafana and node-exporter use the host
-# network so they can reach loopback-only services (the Basir server on :8000) and
+# network so they can reach loopback-only services (the Basir server on :18000) and
 # report the laptop's real network interfaces.
 
 name: basir
@@ -23,3 +25,6 @@ include:
   - postgres-exporter/compose.yml
   - prometheus/compose.yml
   - grafana/compose.yml
+  - llm/compose.yml
+  - speech/compose.yml
+  - langfuse/compose.yml

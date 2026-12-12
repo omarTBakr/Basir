@@ -2,12 +2,12 @@
 """Run the Basir Console: the web UI and APIs on loopback, the phone stream alone on the LAN.
 
 Listeners (one process, one shared state):
-    127.0.0.1:8000   Console: pages, /metrics, live view and map sockets, /ws/stream without a token
-    0.0.0.0:8001     phones only, HTTPS (self-signed): the phone page at /, /pair and
+    127.0.0.1:18000   Console: pages, /metrics, live view and map sockets, /ws/stream without a token
+    0.0.0.0:18001     phones only, HTTPS (self-signed): the phone page at /, /pair and
                      /ws/stream/{device_id} with the token as the first message or a Bearer
                      header (INGEST_HOST / INGEST_PORT / INGEST_TLS)
-    127.0.0.1:8002   MLflow UI, frameable copy for the Experiments tab (MLFLOW_EMBED_PORT)
-    127.0.0.1:8003   Airflow UI, frameable copy for the Pipelines tab (AIRFLOW_EMBED_PORT)
+    127.0.0.1:18002   MLflow UI, frameable copy for the Experiments tab (MLFLOW_EMBED_PORT)
+    127.0.0.1:18003   Airflow UI, frameable copy for the Pipelines tab (AIRFLOW_EMBED_PORT)
 
 Usage:
     python scripts/serve.py               # all of the above
@@ -23,6 +23,7 @@ from contextlib import suppress
 import logging
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -33,6 +34,7 @@ from basir.api.app import create_app
 from basir.api.embed import create_proxy_app
 from basir.api.ingest import create_ingest_app
 from basir.api.lan import lan_addresses
+from basir.api.langfuse_view import langfuse_url
 from basir.api.middleware import redact_uvicorn_logs
 from basir.api.tls import ensure_certificate
 from utilities.config import get_settings
@@ -53,7 +55,7 @@ async def serve(servers: list[uvicorn.Server]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--port", type=int, default=8000, help="Console port (always on 127.0.0.1).")
+    parser.add_argument("--port", type=int, default=18000, help="Console port (always on 127.0.0.1).")
     parser.add_argument("--no-lan", action="store_true", help="Do not start the phone listener.")
     args = parser.parse_args(argv)
     logging.basicConfig(
@@ -67,7 +69,15 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("%-11s %s://%s:%d", name, "https" if tls else "http", host, port)
         cert, key = tls if tls else (None, None)
         config = uvicorn.Config(
-            app, host=host, port=port, log_level="info", ws_max_size=32 * 2**20, ssl_certfile=cert, ssl_keyfile=key
+            app,
+            host=host,
+            port=port,
+            log_level="info",
+            ws_max_size=32 * 2**20,
+            # Frames are JPEG and PNG: compressing them again cost ~7 % of the Console's CPU under load (docs/31)
+            ws_per_message_deflate=False,
+            ssl_certfile=cert,
+            ssl_keyfile=key,
         )
         return uvicorn.Server(config)
 
@@ -96,6 +106,15 @@ def main(argv: list[str] | None = None) -> int:
             "Airflow UI",
         )
     )
+    if settings.langfuse_enabled and urlsplit(langfuse_url(settings)).hostname in ("127.0.0.1", "localhost"):
+        servers.append(
+            server(
+                create_proxy_app(langfuse_url(settings), console_port=args.port),
+                "127.0.0.1",
+                settings.langfuse_embed_port,
+                "Langfuse UI",
+            )
+        )
     # Ctrl+C reaches one server's signal handler; `serve` then stops the others.
     with suppress(KeyboardInterrupt):
         asyncio.run(serve(servers))

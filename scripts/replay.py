@@ -87,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         root = dataset_dir(args.dataset)
-        source = TUMDatasetSource(root, stride=args.stride, max_frames=args.max_frames)
+        # Colour-only phone recordings have no poses; replay shows whatever each frame has.
+        source = TUMDatasetSource(root, stride=args.stride, max_frames=args.max_frames, require_pose=False)
     except (FileNotFoundError, ValueError) as e:
         logger.error("%s", e)
         return 1
@@ -107,7 +108,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"Replayed {stats.frames} frames from {root.name} in {stats.wall_seconds:.1f} s "
-        f"({stats.fps:.1f} FPS), valid depth {stats.depth_valid_pct:.1f}%"
+        f"({stats.fps:.1f} FPS), "
+        + (f"valid depth {stats.depth_valid_pct:.1f}%" if stats.depth_frames else "colour only (no depth)")
     )
     return 0
 

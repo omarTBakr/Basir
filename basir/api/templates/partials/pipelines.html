@@ -26,6 +26,10 @@
 {% endif %}
 
 <h2>Pipeline runs</h2>
+<p class="muted">Phase 0 runs on Airflow. The colour-only evaluation (TUM desk and room at the phone's 4 Hz, and the
+newest phone recording) runs on this laptop, since it needs the GPU.
+<button class="btn" hx-post="/api/pipelines/colour_only/run" hx-target="#colour-only-run" hx-swap="innerHTML">Run colour-only eval</button>
+<span id="colour-only-run">{{ colour_only or "" }}</span></p>
 {% if not mlflow.reachable %}
 {{ unreachable("MLflow", mlflow.error) }}
 {% elif not mlflow.pipelines %}

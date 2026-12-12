@@ -1,0 +1,4577 @@
+# Hand-checked boxes for the detector benchmark (docs/37). Every visible instance of each word in `words` is
+# boxed in every frame; the words in `absent` appear in none of the frames. Paths are under datasets/.
+# Drafted from all candidates pooled (scripts/bench_detectors.py draft), then checked frame by frame by eye.
+words:
+- book
+- laptop
+- keyboard
+- monitor
+- mouse
+- chair
+- cup
+- telephone
+- plant
+- teddy bear
+- bottle
+- cereal box
+- game controller
+- letter tray
+- door
+- bed
+- pillow
+- blanket
+- cabinet
+- trash can
+- jacket
+- lamp
+- window
+- fan
+- shelf
+absent:
+- bicycle
+- umbrella
+- oven
+- toothbrush
+- sofa
+- piano
+- guitar
+- horse
+- surfboard
+- microwave
+frames:
+  rgbd_dataset_freiburg1_desk/1305031452.959701:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031452.959701.png
+    boxes:
+    - label: mouse
+      box:
+      - 220.0
+      - 256.9
+      - 282.5
+      - 290.6
+    - label: keyboard
+      box:
+      - 20.6
+      - 285.0
+      - 292.5
+      - 480.0
+    - label: monitor
+      box:
+      - 151.2
+      - 0.9
+      - 415.0
+      - 237.2
+    - label: monitor
+      box:
+      - 0.0
+      - 20.6
+      - 197.5
+      - 380.6
+    - label: letter tray
+      box:
+      - 447.5
+      - 112.5
+      - 572.5
+      - 206.2
+    - label: book
+      box:
+      - 450.0
+      - 114.0
+      - 576.0
+      - 209.0
+  rgbd_dataset_freiburg1_desk/1305031453.591640:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031453.591640.png
+    boxes:
+    - label: mouse
+      box:
+      - 26.2
+      - 311.2
+      - 92.5
+      - 345.0
+    - label: keyboard
+      box:
+      - 0.0
+      - 345.0
+      - 113.8
+      - 480.0
+    - label: monitor
+      box:
+      - 0.6
+      - 45.9
+      - 202.5
+      - 288.8
+    - label: book
+      box:
+      - 237.5
+      - 161.2
+      - 330.0
+      - 232.5
+    - label: trash can
+      box:
+      - 550.0
+      - 466.9
+      - 615.0
+      - 480.0
+    - label: lamp
+      box:
+      - 457.5
+      - 0.0
+      - 640.0
+      - 128.4
+    - label: game controller
+      box:
+      - 261.2
+      - 112.5
+      - 365.0
+      - 166.9
+  rgbd_dataset_freiburg1_desk/1305031454.791641:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031454.791641.png
+    boxes:
+    - label: keyboard
+      box:
+      - 410.0
+      - 307.5
+      - 640.0
+      - 472.5
+    - label: cup
+      box:
+      - 357.5
+      - 281.2
+      - 407.5
+      - 341.2
+    - label: chair
+      box:
+      - 236.2
+      - 52.7
+      - 330.0
+      - 116.2
+    - label: mouse
+      box:
+      - 15.5
+      - 453.8
+      - 73.1
+      - 480.0
+    - label: letter tray
+      box:
+      - 42.5
+      - 247.5
+      - 156.2
+      - 348.8
+    - label: monitor
+      box:
+      - 365.0
+      - 77.3
+      - 640.0
+      - 316.9
+    - label: blanket
+      box:
+      - 0.0
+      - 115.3
+      - 640.0
+      - 480.0
+    - label: bottle
+      box:
+      - 268.8
+      - 271.9
+      - 288.8
+      - 313.1
+    - label: game controller
+      box:
+      - 173.8
+      - 215.6
+      - 263.8
+      - 320.6
+    - label: monitor
+      box:
+      - 324.0
+      - 27.2
+      - 560.0
+      - 178.0
+    - label: game controller
+      box:
+      - 101.2
+      - 384.4
+      - 170.0
+      - 444.4
+    - label: book
+      box:
+      - 43.5
+      - 249.2
+      - 154.8
+      - 347.2
+    - label: monitor
+      box:
+      - 570.0
+      - 0.0
+      - 640.0
+      - 73.5
+    - label: book
+      box:
+      - 47.8
+      - 172.8
+      - 165.5
+      - 247.8
+  rgbd_dataset_freiburg1_desk/1305031455.091700:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031455.091700.png
+    boxes:
+    - label: keyboard
+      box:
+      - 410.0
+      - 232.5
+      - 640.0
+      - 393.8
+    - label: mouse
+      box:
+      - 592.5
+      - 227.8
+      - 640.0
+      - 264.4
+    - label: cup
+      box:
+      - 355.0
+      - 226.9
+      - 400.0
+      - 286.9
+    - label: chair
+      box:
+      - 195.0
+      - 20.9
+      - 297.5
+      - 90.0
+    - label: monitor
+      box:
+      - 355.0
+      - 0.0
+      - 640.0
+      - 253.1
+    - label: blanket
+      box:
+      - 0.0
+      - 79.7
+      - 640.0
+      - 480.0
+    - label: letter tray
+      box:
+      - 38.8
+      - 221.2
+      - 143.8
+      - 330.0
+    - label: keyboard
+      box:
+      - 298.2
+      - 129.4
+      - 359.8
+      - 169.1
+    - label: cereal box
+      box:
+      - 240.0
+      - 255.0
+      - 322.5
+      - 371.2
+    - label: game controller
+      box:
+      - 157.5
+      - 174.4
+      - 252.5
+      - 288.8
+    - label: game controller
+      box:
+      - 25.9
+      - 423.8
+      - 135.0
+      - 480.0
+    - label: letter tray
+      box:
+      - 64.7
+      - 115.3
+      - 167.5
+      - 160.3
+    - label: letter tray
+      box:
+      - 24.4
+      - 152.8
+      - 140.6
+      - 229.7
+  rgbd_dataset_freiburg1_desk/1305031456.127645:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031456.127645.png
+    boxes:
+    - label: keyboard
+      box:
+      - 487.5
+      - 144.4
+      - 637.5
+      - 301.9
+    - label: mouse
+      box:
+      - 575.0
+      - 131.2
+      - 625.0
+      - 157.5
+    - label: monitor
+      box:
+      - 420.0
+      - 0.0
+      - 610.0
+      - 186.6
+    - label: letter tray
+      box:
+      - 122.5
+      - 234.4
+      - 262.5
+      - 369.4
+    - label: game controller
+      box:
+      - 208.8
+      - 166.9
+      - 330.0
+      - 292.5
+    - label: letter tray
+      box:
+      - 42.2
+      - 117.2
+      - 135.0
+      - 177.2
+    - label: game controller
+      box:
+      - 223.8
+      - 108.8
+      - 263.8
+      - 130.3
+    - label: cereal box
+      box:
+      - 380.0
+      - 240.0
+      - 450.0
+      - 333.8
+    - label: monitor
+      box:
+      - 575.0
+      - 0.0
+      - 640.0
+      - 129.4
+    - label: keyboard
+      box:
+      - 281.2
+      - 64.2
+      - 385.0
+      - 131.2
+    - label: blanket
+      box:
+      - 0.0
+      - 1.9
+      - 640.0
+      - 480.0
+    - label: letter tray
+      box:
+      - 45.9
+      - 161.2
+      - 170.0
+      - 273.8
+    - label: trash can
+      box:
+      - 35.3
+      - 288.8
+      - 160.0
+      - 450.0
+    - label: game controller
+      box:
+      - 298.8
+      - 322.5
+      - 345.0
+      - 408.8
+    - label: game controller
+      box:
+      - 282.5
+      - 442.5
+      - 382.5
+      - 480.0
+    - label: mouse
+      box:
+      - 222.5
+      - 108.3
+      - 265.0
+      - 131.2
+    - label: book
+      box:
+      - 125.2
+      - 236.8
+      - 260.2
+      - 366.8
+  rgbd_dataset_freiburg1_desk/1305031456.559608:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031456.559608.png
+    boxes:
+    - label: keyboard
+      box:
+      - 445.0
+      - 151.9
+      - 565.0
+      - 309.4
+    - label: cup
+      box:
+      - 375.0
+      - 205.3
+      - 415.0
+      - 253.1
+    - label: letter tray
+      box:
+      - 61.9
+      - 292.5
+      - 235.0
+      - 453.8
+    - label: book
+      box:
+      - 61.2
+      - 292.5
+      - 236.2
+      - 457.5
+    - label: mouse
+      box:
+      - 490.0
+      - 137.8
+      - 535.0
+      - 162.2
+    - label: monitor
+      box:
+      - 490.0
+      - 0.0
+      - 640.0
+      - 133.1
+    - label: blanket
+      box:
+      - 1.2
+      - 26.2
+      - 640.0
+      - 480.0
+    - label: mouse
+      box:
+      - 138.0
+      - 140.0
+      - 185.0
+      - 166.0
+    - label: game controller
+      box:
+      - 151.2
+      - 206.2
+      - 298.8
+      - 352.5
+    - label: monitor
+      box:
+      - 356.0
+      - 0.0
+      - 510.0
+      - 210.0
+    - label: keyboard
+      box:
+      - 165.0
+      - 32.3
+      - 207.5
+      - 80.6
+    - label: keyboard
+      box:
+      - 130.0
+      - 23.5
+      - 208.0
+      - 87.5
+    - label: chair
+      box:
+      - 0.0
+      - 0.0
+      - 103.1
+      - 101.2
+    - label: letter tray
+      box:
+      - 0.0
+      - 163.1
+      - 33.4
+      - 225.0
+  rgbd_dataset_freiburg1_desk/1305031457.227543:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031457.227543.png
+    boxes:
+    - label: keyboard
+      box:
+      - 485.0
+      - 22.0
+      - 585.0
+      - 176.2
+    - label: blanket
+      box:
+      - 0.0
+      - 0.0
+      - 640.0
+      - 480.0
+    - label: book
+      box:
+      - 128.8
+      - 264.4
+      - 330.0
+      - 433.1
+    - label: mouse
+      box:
+      - 100.0
+      - 87.2
+      - 152.5
+      - 123.8
+    - label: cup
+      box:
+      - 410.0
+      - 98.4
+      - 455.0
+      - 158.4
+    - label: cereal box
+      box:
+      - 427.5
+      - 155.6
+      - 527.5
+      - 281.2
+    - label: game controller
+      box:
+      - 186.2
+      - 144.4
+      - 355.0
+      - 286.9
+    - label: game controller
+      box:
+      - 482.5
+      - 412.5
+      - 597.5
+      - 480.0
+    - label: trash can
+      box:
+      - 342.5
+      - 0.2
+      - 457.5
+      - 102.2
+    - label: game controller
+      box:
+      - 134.0
+      - 141.0
+      - 236.0
+      - 246.0
+  rgbd_dataset_freiburg1_desk/1305031458.091690:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031458.091690.png
+    boxes:
+    - label: laptop
+      box:
+      - 25.9
+      - 70.8
+      - 147.5
+      - 219.4
+    - label: game controller
+      box:
+      - 218.0
+      - 284.0
+      - 278.0
+      - 416.0
+    - label: letter tray
+      box:
+      - 65.0
+      - 397.5
+      - 253.8
+      - 480.0
+    - label: bottle
+      box:
+      - 390.0
+      - 245.6
+      - 430.0
+      - 290.6
+    - label: keyboard
+      box:
+      - 418.0
+      - 178.0
+      - 516.0
+      - 281.5
+    - label: letter tray
+      box:
+      - 0.0
+      - 360.0
+      - 103.1
+      - 480.0
+    - label: game controller
+      box:
+      - 131.2
+      - 268.1
+      - 171.2
+      - 305.6
+    - label: game controller
+      box:
+      - 276.2
+      - 416.2
+      - 417.5
+      - 480.0
+  rgbd_dataset_freiburg1_desk/1305031458.591641:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031458.591641.png
+    boxes:
+    - label: laptop
+      box:
+      - 44.4
+      - 168.8
+      - 200.0
+      - 337.5
+    - label: keyboard
+      box:
+      - 512.0
+      - 282.0
+      - 616.0
+      - 372.0
+    - label: game controller
+      box:
+      - 338.0
+      - 430.0
+      - 368.0
+      - 476.0
+    - label: monitor
+      box:
+      - 0.3
+      - 20.6
+      - 127.5
+      - 141.6
+    - label: monitor
+      box:
+      - 367.5
+      - 95.6
+      - 537.5
+      - 345.0
+    - label: laptop
+      box:
+      - 207.5
+      - 120.7
+      - 345.0
+      - 373.8
+    - label: bottle
+      box:
+      - 485.0
+      - 337.5
+      - 530.0
+      - 393.8
+    - label: keyboard
+      box:
+      - 83.8
+      - 249.4
+      - 158.8
+      - 316.9
+    - label: letter tray
+      box:
+      - 387.5
+      - 420.0
+      - 527.5
+      - 480.0
+  rgbd_dataset_freiburg1_desk/1305031458.891665:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031458.891665.png
+    boxes:
+    - label: laptop
+      box:
+      - 146.2
+      - 129.4
+      - 306.2
+      - 288.8
+    - label: laptop
+      box:
+      - 307.5
+      - 66.0
+      - 433.5
+      - 349.0
+    - label: monitor
+      box:
+      - 101.2
+      - 0.5
+      - 243.8
+      - 109.2
+    - label: game controller
+      box:
+      - 285.0
+      - 356.2
+      - 332.5
+      - 405.0
+    - label: keyboard
+      box:
+      - 304.0
+      - 225.0
+      - 416.0
+      - 348.0
+    - label: keyboard
+      box:
+      - 182.5
+      - 208.1
+      - 255.0
+      - 271.9
+    - label: game controller
+      box:
+      - 444.0
+      - 428.0
+      - 484.0
+      - 478.0
+    - label: monitor
+      box:
+      - 485.0
+      - 69.4
+      - 640.0
+      - 341.2
+    - label: blanket
+      box:
+      - 1.2
+      - 178.1
+      - 640.0
+      - 478.1
+  rgbd_dataset_freiburg1_desk/1305031459.727551:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031459.727551.png
+    boxes:
+    - label: laptop
+      box:
+      - 0.0
+      - 115.3
+      - 182.5
+      - 330.0
+    - label: mouse
+      box:
+      - 316.2
+      - 236.2
+      - 357.5
+      - 281.2
+    - label: laptop
+      box:
+      - 155.6
+      - 0.0
+      - 367.5
+      - 232.5
+    - label: blanket
+      box:
+      - 1.2
+      - 57.2
+      - 640.0
+      - 480.0
+    - label: monitor
+      box:
+      - 158.8
+      - 0.5
+      - 365.0
+      - 232.5
+    - label: letter tray
+      box:
+      - 345.0
+      - 354.4
+      - 605.0
+      - 478.1
+    - label: keyboard
+      box:
+      - 172.5
+      - 153.8
+      - 362.5
+      - 232.5
+    - label: keyboard
+      box:
+      - 29.7
+      - 226.9
+      - 167.5
+      - 290.6
+    - label: cereal box
+      box:
+      - 515.0
+      - 245.6
+      - 640.0
+      - 451.9
+    - label: game controller
+      box:
+      - 430.0
+      - 153.8
+      - 605.0
+      - 256.9
+  rgbd_dataset_freiburg1_desk/1305031460.727675:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031460.727675.png
+    boxes:
+    - label: mouse
+      box:
+      - 400.0
+      - 236.2
+      - 455.0
+      - 281.2
+    - label: laptop
+      box:
+      - 10.0
+      - 137.8
+      - 233.8
+      - 378.8
+    - label: keyboard
+      box:
+      - 213.8
+      - 166.9
+      - 395.0
+      - 236.2
+    - label: laptop
+      box:
+      - 125.2
+      - 0.0
+      - 394.2
+      - 232.9
+    - label: keyboard
+      box:
+      - 49.5
+      - 270.0
+      - 218.0
+      - 332.0
+    - label: monitor
+      box:
+      - 132.5
+      - 0.5
+      - 397.5
+      - 236.2
+    - label: letter tray
+      box:
+      - 540.0
+      - 333.8
+      - 640.0
+      - 480.0
+    - label: game controller
+      box:
+      - 502.5
+      - 142.5
+      - 527.5
+      - 183.8
+    - label: blanket
+      box:
+      - 0.0
+      - 55.3
+      - 640.0
+      - 476.2
+  rgbd_dataset_freiburg1_desk/1305031461.427624:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031461.427624.png
+    boxes:
+    - label: laptop
+      box:
+      - 13.8
+      - 164.0
+      - 276.0
+      - 461.0
+    - label: mouse
+      box:
+      - 467.5
+      - 303.8
+      - 532.5
+      - 360.0
+    - label: teddy bear
+      box:
+      - 562.5
+      - 0.0
+      - 637.5
+      - 79.7
+    - label: keyboard
+      box:
+      - 272.5
+      - 188.4
+      - 452.5
+      - 296.2
+    - label: laptop
+      box:
+      - 187.8
+      - 0.0
+      - 508.8
+      - 293.0
+    - label: monitor
+      box:
+      - 185.0
+      - 0.0
+      - 515.0
+      - 294.4
+    - label: cup
+      box:
+      - 517.5
+      - 99.4
+      - 572.5
+      - 146.2
+    - label: keyboard
+      box:
+      - 58.0
+      - 310.0
+      - 260.0
+      - 400.0
+    - label: blanket
+      box:
+      - 0.0
+      - 0.0
+      - 640.0
+      - 480.0
+    - label: game controller
+      box:
+      - 570.0
+      - 210.9
+      - 605.0
+      - 256.9
+    - label: game controller
+      box:
+      - 22.8
+      - 63.8
+      - 120.0
+      - 120.9
+  rgbd_dataset_freiburg1_desk/1305031461.727602:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031461.727602.png
+    boxes:
+    - label: mouse
+      box:
+      - 417.5
+      - 311.2
+      - 482.5
+      - 371.2
+    - label: laptop
+      box:
+      - 0.2
+      - 170.0
+      - 224.5
+      - 480.0
+    - label: teddy bear
+      box:
+      - 520.0
+      - 0.5
+      - 640.0
+      - 83.4
+    - label: keyboard
+      box:
+      - 220.0
+      - 198.8
+      - 407.5
+      - 303.8
+    - label: keyboard
+      box:
+      - 0.0
+      - 322.0
+      - 209.0
+      - 418.0
+    - label: laptop
+      box:
+      - 132.5
+      - 0.0
+      - 467.5
+      - 258.8
+    - label: monitor
+      box:
+      - 135.0
+      - 0.0
+      - 462.0
+      - 258.0
+    - label: blanket
+      box:
+      - 0.0
+      - 105.9
+      - 640.0
+      - 480.0
+    - label: game controller
+      box:
+      - 0.0
+      - 61.4
+      - 68.4
+      - 121.9
+  rgbd_dataset_freiburg1_desk/1305031462.591862:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031462.591862.png
+    boxes:
+    - label: laptop
+      box:
+      - 0.0
+      - 0.0
+      - 112.5
+      - 155.9
+    - label: mouse
+      box:
+      - 320.0
+      - 16.4
+      - 380.0
+      - 74.5
+    - label: blanket
+      box:
+      - 0.0
+      - 0.0
+      - 640.0
+      - 480.0
+    - label: keyboard
+      box:
+      - 0.3
+      - 29.3
+      - 93.8
+      - 105.0
+    - label: letter tray
+      box:
+      - 455.0
+      - 121.9
+      - 640.0
+      - 313.1
+  rgbd_dataset_freiburg1_desk/1305031463.395630:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031463.395630.png
+    boxes:
+    - label: laptop
+      box:
+      - 0.0
+      - 0.0
+      - 196.2
+      - 98.9
+    - label: mouse
+      box:
+      - 332.0
+      - 58.0
+      - 372.0
+      - 104.5
+    - label: blanket
+      box:
+      - 1.2
+      - 0.0
+      - 640.0
+      - 480.0
+    - label: keyboard
+      box:
+      - 197.5
+      - 0.0
+      - 387.5
+      - 52.0
+    - label: game controller
+      box:
+      - 520.0
+      - 2.8
+      - 640.0
+      - 92.8
+    - label: keyboard
+      box:
+      - 21.5
+      - 0.3
+      - 176.0
+      - 64.0
+    - label: game controller
+      box:
+      - 332.5
+      - 57.7
+      - 372.5
+      - 101.7
+    - label: book
+      box:
+      - 357.0
+      - 189.8
+      - 550.0
+      - 303.5
+  rgbd_dataset_freiburg1_desk/1305031464.327866:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031464.327866.png
+    boxes:
+    - label: laptop
+      box:
+      - 77.8
+      - 70.8
+      - 221.2
+      - 240.0
+    - label: telephone
+      box:
+      - 427.5
+      - 245.6
+      - 567.5
+      - 335.6
+    - label: monitor
+      box:
+      - 375.0
+      - 0.0
+      - 525.0
+      - 187.5
+    - label: laptop
+      box:
+      - 221.2
+      - 0.9
+      - 355.0
+      - 243.8
+    - label: game controller
+      box:
+      - 388.0
+      - 262.0
+      - 438.0
+      - 352.0
+    - label: game controller
+      box:
+      - 427.5
+      - 245.6
+      - 567.5
+      - 335.6
+    - label: keyboard
+      box:
+      - 220.0
+      - 135.0
+      - 344.0
+      - 242.0
+    - label: mouse
+      box:
+      - 272.0
+      - 266.0
+      - 296.0
+      - 288.0
+    - label: telephone
+      box:
+      - 221.2
+      - 0.9
+      - 355.0
+      - 243.8
+    - label: letter tray
+      box:
+      - 337.5
+      - 363.8
+      - 502.5
+      - 480.0
+    - label: letter tray
+      box:
+      - 485.0
+      - 322.5
+      - 640.0
+      - 431.2
+    - label: lamp
+      box:
+      - 375.0
+      - 0.0
+      - 525.0
+      - 187.5
+    - label: letter tray
+      box:
+      - 175.0
+      - 361.9
+      - 335.0
+      - 478.1
+    - label: keyboard
+      box:
+      - 106.2
+      - 153.8
+      - 196.2
+      - 219.4
+    - label: bottle
+      box:
+      - 482.5
+      - 165.9
+      - 527.5
+      - 239.1
+    - label: book
+      box:
+      - 177.2
+      - 365.0
+      - 334.0
+      - 480.0
+    - label: keyboard
+      box:
+      - 505.0
+      - 128.4
+      - 585.0
+      - 188.4
+  rgbd_dataset_freiburg1_desk/1305031464.527574:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031464.527574.png
+    boxes:
+    - label: laptop
+      box:
+      - 98.1
+      - 104.1
+      - 235.0
+      - 258.8
+    - label: game controller
+      box:
+      - 372.0
+      - 304.0
+      - 408.0
+      - 390.0
+    - label: telephone
+      box:
+      - 407.5
+      - 292.5
+      - 547.5
+      - 382.5
+    - label: keyboard
+      box:
+      - 502.5
+      - 173.4
+      - 587.5
+      - 247.5
+    - label: letter tray
+      box:
+      - 450.0
+      - 380.6
+      - 605.0
+      - 478.1
+    - label: telephone
+      box:
+      - 382.5
+      - 7.0
+      - 527.5
+      - 230.6
+    - label: monitor
+      box:
+      - 0.0
+      - 0.2
+      - 123.8
+      - 78.8
+    - label: keyboard
+      box:
+      - 126.2
+      - 176.2
+      - 206.2
+      - 241.9
+    - label: letter tray
+      box:
+      - 146.2
+      - 386.2
+      - 301.2
+      - 480.0
+    - label: bottle
+      box:
+      - 475.0
+      - 219.4
+      - 520.0
+      - 290.6
+    - label: blanket
+      box:
+      - 0.0
+      - 119.1
+      - 640.0
+      - 480.0
+    - label: letter tray
+      box:
+      - 297.5
+      - 401.2
+      - 442.5
+      - 480.0
+    - label: game controller
+      box:
+      - 410.0
+      - 294.4
+      - 545.0
+      - 380.6
+    - label: lamp
+      box:
+      - 380.0
+      - 0.5
+      - 525.0
+      - 232.5
+  rgbd_dataset_freiburg1_desk/1305031465.527622:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031465.527622.png
+    boxes:
+    - label: laptop
+      box:
+      - 233.8
+      - 70.8
+      - 360.0
+      - 198.8
+    - label: chair
+      box:
+      - 52.5
+      - 103.6
+      - 187.5
+      - 251.2
+    - label: mouse
+      box:
+      - 287.5
+      - 266.2
+      - 330.0
+      - 296.2
+    - label: monitor
+      box:
+      - 342.5
+      - 27.2
+      - 497.5
+      - 273.8
+    - label: keyboard
+      box:
+      - 262.0
+      - 136.0
+      - 318.0
+      - 190.0
+    - label: game controller
+      box:
+      - 477.5
+      - 69.4
+      - 532.5
+      - 112.5
+    - label: letter tray
+      box:
+      - 141.2
+      - 375.0
+      - 335.0
+      - 480.0
+    - label: letter tray
+      box:
+      - 95.0
+      - 315.0
+      - 213.8
+      - 438.8
+    - label: book
+      box:
+      - 97.7
+      - 317.8
+      - 210.8
+      - 440.8
+  rgbd_dataset_freiburg1_desk/1305031465.727682:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031465.727682.png
+    boxes:
+    - label: chair
+      box:
+      - 66.2
+      - 146.2
+      - 192.5
+      - 277.5
+    - label: monitor
+      box:
+      - 272.5
+      - 0.2
+      - 382.5
+      - 64.7
+    - label: mouse
+      box:
+      - 281.2
+      - 271.9
+      - 322.5
+      - 301.9
+    - label: game controller
+      box:
+      - 310.0
+      - 312.0
+      - 410.0
+      - 422.0
+    - label: monitor
+      box:
+      - 335.0
+      - 30.9
+      - 470.0
+      - 273.8
+    - label: letter tray
+      box:
+      - 136.9
+      - 375.0
+      - 322.5
+      - 480.0
+    - label: cereal box
+      box:
+      - 525.0
+      - 350.6
+      - 620.0
+      - 459.4
+    - label: laptop
+      box:
+      - 235.0
+      - 90.0
+      - 340.0
+      - 215.0
+    - label: telephone
+      box:
+      - 335.0
+      - 30.0
+      - 470.0
+      - 275.6
+    - label: door
+      box:
+      - 0.0
+      - 0.0
+      - 196.2
+      - 266.2
+    - label: keyboard
+      box:
+      - 236.2
+      - 156.6
+      - 330.0
+      - 214.7
+    - label: letter tray
+      box:
+      - 98.8
+      - 328.1
+      - 206.2
+      - 444.4
+    - label: game controller
+      box:
+      - 362.5
+      - 330.0
+      - 522.5
+      - 480.0
+  rgbd_dataset_freiburg1_desk/1305031466.427819:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031466.427819.png
+    boxes:
+    - label: keyboard
+      box:
+      - 455.0
+      - 164.1
+      - 555.0
+      - 264.4
+    - label: chair
+      box:
+      - 10.3
+      - 109.2
+      - 126.2
+      - 198.8
+    - label: monitor
+      box:
+      - 212.5
+      - 6.6
+      - 347.5
+      - 200.6
+    - label: game controller
+      box:
+      - 370.0
+      - 410.0
+      - 476.0
+      - 480.0
+    - label: mouse
+      box:
+      - 480.0
+      - 153.8
+      - 520.0
+      - 170.6
+    - label: monitor
+      box:
+      - 465.0
+      - 0.5
+      - 580.0
+      - 151.9
+    - label: letter tray
+      box:
+      - 377.5
+      - 217.5
+      - 447.5
+      - 322.5
+    - label: letter tray
+      box:
+      - 13.4
+      - 249.4
+      - 160.0
+      - 354.4
+    - label: mouse
+      box:
+      - 172.0
+      - 192.0
+      - 212.0
+      - 215.0
+    - label: game controller
+      box:
+      - 195.0
+      - 217.5
+      - 325.0
+      - 322.5
+    - label: monitor
+      box:
+      - 357.5
+      - 1.4
+      - 467.5
+      - 208.1
+    - label: monitor
+      box:
+      - 232.5
+      - 0.0
+      - 322.5
+      - 36.3
+    - label: book
+      box:
+      - 126.0
+      - 289.0
+      - 280.0
+      - 400.0
+  rgbd_dataset_freiburg1_desk/1305031467.159660:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031467.159660.png
+    boxes:
+    - label: keyboard
+      box:
+      - 397.5
+      - 143.4
+      - 527.5
+      - 233.4
+    - label: chair
+      box:
+      - 81.9
+      - 58.6
+      - 180.0
+      - 123.8
+    - label: game controller
+      box:
+      - 220.0
+      - 310.0
+      - 304.0
+      - 370.0
+    - label: monitor
+      box:
+      - 462.5
+      - 0.0
+      - 602.5
+      - 139.7
+    - label: monitor
+      box:
+      - 332.5
+      - 0.9
+      - 472.5
+      - 174.4
+    - label: game controller
+      box:
+      - 168.8
+      - 153.8
+      - 263.8
+      - 232.5
+    - label: letter tray
+      box:
+      - 93.8
+      - 203.4
+      - 211.2
+      - 285.0
+    - label: monitor
+      box:
+      - 226.2
+      - 0.0
+      - 340.0
+      - 150.0
+    - label: game controller
+      box:
+      - 238.8
+      - 249.4
+      - 278.8
+      - 301.9
+    - label: mouse
+      box:
+      - 475.0
+      - 137.8
+      - 510.0
+      - 154.7
+  rgbd_dataset_freiburg1_desk/1305031468.095867:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031468.095867.png
+    boxes:
+    - label: keyboard
+      box:
+      - 412.5
+      - 225.0
+      - 587.5
+      - 318.8
+    - label: mouse
+      box:
+      - 535.0
+      - 220.3
+      - 575.0
+      - 240.0
+    - label: chair
+      box:
+      - 196.2
+      - 119.1
+      - 281.2
+      - 171.6
+    - label: cup
+      box:
+      - 365.0
+      - 225.0
+      - 400.0
+      - 270.0
+    - label: game controller
+      box:
+      - 162.0
+      - 352.0
+      - 245.0
+      - 422.0
+    - label: monitor
+      box:
+      - 532.5
+      - 72.7
+      - 640.0
+      - 225.0
+    - label: monitor
+      box:
+      - 357.5
+      - 60.9
+      - 537.5
+      - 247.5
+    - label: game controller
+      box:
+      - 205.0
+      - 210.0
+      - 277.5
+      - 285.0
+    - label: letter tray
+      box:
+      - 131.2
+      - 247.5
+      - 213.8
+      - 315.0
+    - label: game controller
+      box:
+      - 213.8
+      - 300.0
+      - 258.8
+      - 348.8
+    - label: letter tray
+      box:
+      - 300.0
+      - 231.6
+      - 355.0
+      - 318.8
+    - label: monitor
+      box:
+      - 442.5
+      - 26.1
+      - 522.5
+      - 69.4
+  rgbd_dataset_freiburg1_desk/1305031468.595768:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031468.595768.png
+    boxes:
+    - label: keyboard
+      box:
+      - 330.0
+      - 277.5
+      - 525.0
+      - 401.2
+    - label: mouse
+      box:
+      - 475.0
+      - 273.8
+      - 520.0
+      - 300.0
+    - label: cup
+      box:
+      - 285.0
+      - 279.4
+      - 322.5
+      - 328.1
+    - label: chair
+      box:
+      - 148.8
+      - 128.4
+      - 236.2
+      - 186.6
+    - label: monitor
+      box:
+      - 276.2
+      - 101.2
+      - 490.0
+      - 298.1
+    - label: monitor
+      box:
+      - 480.0
+      - 112.5
+      - 640.0
+      - 283.1
+    - label: monitor
+      box:
+      - 230.0
+      - 85.3
+      - 402.5
+      - 240.0
+    - label: cereal box
+      box:
+      - 192.5
+      - 301.9
+      - 260.0
+      - 399.4
+    - label: letter tray
+      box:
+      - 21.6
+      - 292.5
+      - 111.2
+      - 382.5
+    - label: laptop
+      box:
+      - 402.5
+      - 27.0
+      - 507.5
+      - 112.5
+    - label: letter tray
+      box:
+      - 4.4
+      - 235.3
+      - 104.4
+      - 307.5
+    - label: game controller
+      box:
+      - 21.9
+      - 446.2
+      - 109.4
+      - 480.0
+  rgbd_dataset_freiburg1_desk/1305031469.227754:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031469.227754.png
+    boxes:
+    - label: keyboard
+      box:
+      - 287.5
+      - 253.1
+      - 497.5
+      - 388.1
+    - label: mouse
+      box:
+      - 455.0
+      - 243.8
+      - 500.0
+      - 277.5
+    - label: cup
+      box:
+      - 246.2
+      - 240.0
+      - 286.2
+      - 292.5
+    - label: monitor
+      box:
+      - 247.5
+      - 55.8
+      - 502.5
+      - 262.5
+    - label: monitor
+      box:
+      - 472.5
+      - 69.8
+      - 640.0
+      - 262.5
+    - label: chair
+      box:
+      - 120.6
+      - 12.9
+      - 210.0
+      - 79.7
+    - label: monitor
+      box:
+      - 205.0
+      - 6.1
+      - 412.5
+      - 142.5
+    - label: bottle
+      box:
+      - 163.8
+      - 240.0
+      - 186.2
+      - 281.2
+    - label: blanket
+      box:
+      - 1.2
+      - 74.1
+      - 640.0
+      - 480.0
+    - label: game controller
+      box:
+      - 210.0
+      - 140.6
+      - 250.0
+      - 174.4
+    - label: game controller
+      box:
+      - 18.0
+      - 350.6
+      - 80.6
+      - 403.1
+    - label: chair
+      box:
+      - 0.3
+      - 0.5
+      - 101.2
+      - 88.6
+    - label: letter tray
+      box:
+      - 4.7
+      - 107.3
+      - 87.5
+      - 157.5
+  rgbd_dataset_freiburg1_desk/1305031469.959805:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031469.959805.png
+    boxes:
+    - label: mouse
+      box:
+      - 482.5
+      - 48.8
+      - 542.5
+      - 91.9
+    - label: keyboard
+      box:
+      - 275.0
+      - 53.4
+      - 545.0
+      - 231.6
+    - label: cup
+      box:
+      - 205.0
+      - 27.7
+      - 270.0
+      - 110.2
+    - label: book
+      box:
+      - 156.2
+      - 151.9
+      - 385.0
+      - 369.4
+    - label: cereal box
+      box:
+      - 40.0
+      - 53.0
+      - 165.0
+      - 210.0
+  rgbd_dataset_freiburg1_desk/1305031470.795615:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031470.795615.png
+    boxes:
+    - label: game controller
+      box:
+      - 72.0
+      - 191.0
+      - 248.0
+      - 344.0
+    - label: cereal box
+      box:
+      - 319.5
+      - 0.0
+      - 432.5
+      - 85.8
+    - label: keyboard
+      box:
+      - 520.0
+      - 0.0
+      - 640.0
+      - 80.6
+  rgbd_dataset_freiburg1_desk/1305031471.559671:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031471.559671.png
+    boxes:
+    - label: keyboard
+      box:
+      - 525.0
+      - 0.9
+      - 640.0
+      - 151.9
+    - label: game controller
+      box:
+      - 223.8
+      - 356.2
+      - 395.0
+      - 480.0
+    - label: blanket
+      box:
+      - 0.0
+      - 0.0
+      - 640.0
+      - 480.0
+    - label: game controller
+      box:
+      - 111.2
+      - 0.5
+      - 291.2
+      - 151.9
+    - label: letter tray
+      box:
+      - 0.0
+      - 83.4
+      - 198.8
+      - 266.2
+    - label: telephone
+      box:
+      - 118.0
+      - 0.6
+      - 290.0
+      - 146.0
+    - label: book
+      box:
+      - 460.0
+      - 104.1
+      - 640.0
+      - 292.5
+    - label: cup
+      box:
+      - 430.0
+      - 0.4
+      - 490.0
+      - 41.7
+    - label: cereal box
+      box:
+      - 375.5
+      - 40.5
+      - 487.5
+      - 203.8
+    - label: letter tray
+      box:
+      - 372.5
+      - 38.0
+      - 487.5
+      - 206.2
+    - label: book
+      box:
+      - 0.2
+      - 86.4
+      - 191.0
+      - 263.0
+  rgbd_dataset_freiburg1_desk/1305031472.227626:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031472.227626.png
+    boxes:
+    - label: keyboard
+      box:
+      - 430.0
+      - 0.2
+      - 570.0
+      - 71.2
+    - label: blanket
+      box:
+      - 1.2
+      - 0.0
+      - 640.0
+      - 480.0
+    - label: game controller
+      box:
+      - 236.0
+      - 308.0
+      - 400.0
+      - 428.0
+    - label: cereal box
+      box:
+      - 305.2
+      - 0.0
+      - 412.8
+      - 152.0
+    - label: telephone
+      box:
+      - 6.2
+      - 0.0
+      - 218.0
+      - 119.0
+    - label: book
+      box:
+      - 0.0
+      - 73.1
+      - 140.6
+      - 270.0
+  rgbd_dataset_freiburg1_desk/1305031472.963756:
+    image: rgbd_dataset_freiburg1_desk/rgb/1305031472.963756.png
+    boxes:
+    - label: keyboard
+      box:
+      - 422.5
+      - 0.5
+      - 567.5
+      - 133.1
+    - label: cup
+      box:
+      - 320.0
+      - 16.6
+      - 380.0
+      - 68.4
+    - label: blanket
+      box:
+      - 1.2
+      - 0.0
+      - 640.0
+      - 480.0
+    - label: game controller
+      box:
+      - 238.8
+      - 393.8
+      - 405.0
+      - 480.0
+    - label: game controller
+      box:
+      - 11.9
+      - 40.3
+      - 215.0
+      - 212.8
+    - label: cereal box
+      box:
+      - 300.8
+      - 61.1
+      - 401.8
+      - 225.0
+    - label: book
+      box:
+      - 0.0
+      - 162.0
+      - 137.8
+      - 357.5
+    - label: letter tray
+      box:
+      - 390.0
+      - 104.5
+      - 630.0
+      - 268.1
+  rgbd_dataset_freiburg1_room/1305031910.797230:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031910.797230.png
+    boxes:
+    - label: laptop
+      box:
+      - 237.5
+      - 186.6
+      - 467.5
+      - 457.5
+    - label: keyboard
+      box:
+      - 452.5
+      - 234.4
+      - 607.5
+      - 328.1
+    - label: laptop
+      box:
+      - 377.0
+      - 22.0
+      - 640.0
+      - 325.0
+    - label: keyboard
+      box:
+      - 270.0
+      - 310.0
+      - 440.0
+      - 404.0
+    - label: game controller
+      box:
+      - 202.5
+      - 87.2
+      - 282.5
+      - 141.6
+  rgbd_dataset_freiburg1_room/1305031912.765193:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031912.765193.png
+    boxes:
+    - label: monitor
+      box:
+      - 401.0
+      - 47.4
+      - 640.0
+      - 234.0
+    - label: cereal box
+      box:
+      - 237.5
+      - 201.6
+      - 300.0
+      - 296.2
+    - label: door
+      box:
+      - 0.0
+      - 0.0
+      - 200.0
+      - 480.0
+    - label: laptop
+      box:
+      - 476.0
+      - 278.0
+      - 640.0
+      - 418.0
+    - label: letter tray
+      box:
+      - 475.0
+      - 279.4
+      - 640.0
+      - 410.6
+  rgbd_dataset_freiburg1_room/1305031914.897188:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031914.897188.png
+    boxes:
+    - label: laptop
+      box:
+      - 0.0
+      - 119.5
+      - 85.0
+      - 352.5
+    - label: mouse
+      box:
+      - 246.2
+      - 218.4
+      - 288.8
+      - 260.6
+    - label: laptop
+      box:
+      - 0.0
+      - 0.5
+      - 243.8
+      - 217.5
+    - label: keyboard
+      box:
+      - 74.0
+      - 143.0
+      - 238.0
+      - 215.0
+    - label: monitor
+      box:
+      - 0.0
+      - 0.9
+      - 243.8
+      - 216.6
+    - label: letter tray
+      box:
+      - 340.0
+      - 283.1
+      - 525.0
+      - 433.1
+    - label: game controller
+      box:
+      - 528.0
+      - 53.8
+      - 576.0
+      - 92.5
+    - label: letter tray
+      box:
+      - 422.5
+      - 186.6
+      - 587.5
+      - 330.0
+    - label: blanket
+      box:
+      - 0.0
+      - 15.0
+      - 640.0
+      - 480.0
+    - label: game controller
+      box:
+      - 306.0
+      - 150.0
+      - 448.0
+      - 210.0
+    - label: keyboard
+      box:
+      - 0.0
+      - 247.5
+      - 69.4
+      - 307.5
+    - label: teddy bear
+      box:
+      - 370.0
+      - 0.0
+      - 495.0
+      - 39.1
+    - label: book
+      box:
+      - 344.0
+      - 284.5
+      - 521.0
+      - 428.5
+    - label: letter tray
+      box:
+      - 467.5
+      - 113.0
+      - 572.5
+      - 204.4
+  rgbd_dataset_freiburg1_room/1305031915.701106:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031915.701106.png
+    boxes:
+    - label: teddy bear
+      box:
+      - 502.5
+      - 0.5
+      - 632.5
+      - 150.0
+    - label: laptop
+      box:
+      - 0.0
+      - 71.7
+      - 135.0
+      - 260.6
+    - label: laptop
+      box:
+      - 115.0
+      - 0.0
+      - 270.0
+      - 217.5
+    - label: letter tray
+      box:
+      - 332.5
+      - 273.8
+      - 512.5
+      - 412.5
+    - label: keyboard
+      box:
+      - 119.0
+      - 122.5
+      - 266.0
+      - 218.0
+    - label: letter tray
+      box:
+      - 205.0
+      - 337.5
+      - 355.0
+      - 438.8
+    - label: keyboard
+      box:
+      - 0.0
+      - 162.2
+      - 95.6
+      - 229.7
+    - label: monitor
+      box:
+      - 266.2
+      - 0.0
+      - 407.5
+      - 144.4
+    - label: letter tray
+      box:
+      - 445.0
+      - 216.6
+      - 585.0
+      - 315.0
+    - label: book
+      box:
+      - 206.2
+      - 339.0
+      - 352.2
+      - 438.0
+    - label: game controller
+      box:
+      - 223.8
+      - 239.1
+      - 248.8
+      - 262.5
+    - label: game controller
+      box:
+      - 605.0
+      - 176.2
+      - 640.0
+      - 225.0
+    - label: blanket
+      box:
+      - 0.0
+      - 0.0
+      - 640.0
+      - 480.0
+    - label: book
+      box:
+      - 444.5
+      - 221.1
+      - 583.5
+      - 315.0
+  rgbd_dataset_freiburg1_room/1305031917.365138:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031917.365138.png
+    boxes:
+    - label: window
+      box:
+      - 320.0
+      - 255.0
+      - 560.0
+      - 476.2
+    - label: window
+      box:
+      - 66.2
+      - 253.1
+      - 281.2
+      - 478.1
+    - label: door
+      box:
+      - 0.0
+      - 162.2
+      - 81.2
+      - 480.0
+  rgbd_dataset_freiburg1_room/1305031919.133133:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031919.133133.png
+    boxes:
+    - label: keyboard
+      box:
+      - 462.5
+      - 123.8
+      - 597.5
+      - 255.0
+    - label: trash can
+      box:
+      - 0.9
+      - 200.6
+      - 97.5
+      - 414.4
+    - label: game controller
+      box:
+      - 268.0
+      - 352.0
+      - 378.0
+      - 442.0
+    - label: mouse
+      box:
+      - 190.0
+      - 53.4
+      - 232.5
+      - 75.9
+    - label: game controller
+      box:
+      - 188.8
+      - 101.2
+      - 316.2
+      - 217.5
+    - label: letter tray
+      box:
+      - 88.8
+      - 155.6
+      - 246.2
+      - 285.0
+    - label: letter tray
+      box:
+      - 0.3
+      - 81.1
+      - 140.0
+      - 183.8
+    - label: blanket
+      box:
+      - 1.2
+      - 0.9
+      - 640.0
+      - 480.0
+    - label: mouse
+      box:
+      - 530.0
+      - 116.2
+      - 575.0
+      - 140.6
+    - label: monitor
+      box:
+      - 398.0
+      - 0.0
+      - 568.0
+      - 141.0
+    - label: monitor
+      box:
+      - 535.0
+      - 0.9
+      - 640.0
+      - 123.8
+    - label: telephone
+      box:
+      - 190.0
+      - 99.4
+      - 317.5
+      - 219.4
+    - label: letter tray
+      box:
+      - 1.2
+      - 37.0
+      - 94.4
+      - 87.7
+    - label: book
+      box:
+      - 90.8
+      - 158.0
+      - 243.8
+      - 280.8
+  rgbd_dataset_freiburg1_room/1305031920.165140:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031920.165140.png
+    boxes:
+    - label: chair
+      box:
+      - 342.5
+      - 87.2
+      - 437.5
+      - 151.9
+    - label: cup
+      box:
+      - 537.5
+      - 268.1
+      - 587.5
+      - 328.1
+    - label: keyboard
+      box:
+      - 452.5
+      - 176.2
+      - 547.5
+      - 217.5
+    - label: game controller
+      box:
+      - 262.5
+      - 436.9
+      - 357.5
+      - 478.1
+    - label: game controller
+      box:
+      - 340.0
+      - 225.9
+      - 430.0
+      - 375.0
+    - label: letter tray
+      box:
+      - 251.2
+      - 266.2
+      - 337.5
+      - 356.2
+    - label: door
+      box:
+      - 38.1
+      - 0.0
+      - 295.0
+      - 223.1
+    - label: monitor
+      box:
+      - 545.0
+      - 69.4
+      - 640.0
+      - 298.1
+    - label: cereal box
+      box:
+      - 440.0
+      - 288.8
+      - 520.0
+      - 408.8
+    - label: book
+      box:
+      - 252.5
+      - 267.0
+      - 334.0
+      - 353.0
+  rgbd_dataset_freiburg1_room/1305031921.365112:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031921.365112.png
+    boxes:
+    - label: mouse
+      box:
+      - 165.0
+      - 403.1
+      - 220.0
+      - 429.4
+    - label: keyboard
+      box:
+      - 113.8
+      - 425.6
+      - 271.2
+      - 478.1
+    - label: monitor
+      box:
+      - 142.5
+      - 204.4
+      - 317.5
+      - 388.1
+    - label: book
+      box:
+      - 342.5
+      - 298.1
+      - 427.5
+      - 358.1
+    - label: monitor
+      box:
+      - 0.6
+      - 215.6
+      - 150.0
+      - 478.1
+    - label: monitor
+      box:
+      - 22.5
+      - 100.3
+      - 116.2
+      - 197.8
+    - label: window
+      box:
+      - 188.8
+      - 0.0
+      - 455.0
+      - 97.0
+    - label: game controller
+      box:
+      - 316.2
+      - 227.8
+      - 367.5
+      - 271.9
+  rgbd_dataset_freiburg1_room/1305031923.065085:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031923.065085.png
+    boxes:
+    - label: bottle
+      box:
+      - 148.8
+      - 224.1
+      - 181.2
+      - 320.6
+    - label: chair
+      box:
+      - 163.8
+      - 436.9
+      - 465.0
+      - 478.1
+    - label: lamp
+      box:
+      - 1.9
+      - 58.6
+      - 250.0
+      - 102.7
+    - label: blanket
+      box:
+      - 0.0
+      - 185.6
+      - 385.0
+      - 421.9
+    - label: letter tray
+      box:
+      - 390.0
+      - 225.0
+      - 520.0
+      - 296.2
+    - label: letter tray
+      box:
+      - 182.5
+      - 140.6
+      - 300.0
+      - 256.9
+    - label: telephone
+      box:
+      - 0.0
+      - 149.5
+      - 89.5
+      - 265.5
+  rgbd_dataset_freiburg1_room/1305031925.433406:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031925.433406.png
+    boxes:
+    - label: teddy bear
+      box:
+      - 50.6
+      - 226.9
+      - 312.5
+      - 480.0
+    - label: bottle
+      box:
+      - 115.6
+      - 172.5
+      - 139.4
+      - 225.0
+    - label: lamp
+      box:
+      - 0.6
+      - 86.2
+      - 192.5
+      - 117.2
+    - label: chair
+      box:
+      - 13.1
+      - 225.9
+      - 332.5
+      - 480.0
+    - label: window
+      box:
+      - 0.0
+      - 0.0
+      - 213.8
+      - 70.3
+  rgbd_dataset_freiburg1_room/1305031926.101106:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031926.101106.png
+    boxes:
+    - label: teddy bear
+      box:
+      - 0.0
+      - 117.2
+      - 223.8
+      - 480.0
+    - label: game controller
+      box:
+      - 172.5
+      - 241.9
+      - 220.0
+      - 290.6
+    - label: letter tray
+      box:
+      - 17.2
+      - 67.5
+      - 103.8
+      - 121.9
+  rgbd_dataset_freiburg1_room/1305031927.801109:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031927.801109.png
+    boxes:
+    - label: fan
+      box:
+      - 355.0
+      - 0.0
+      - 615.0
+      - 268.1
+    - label: game controller
+      box:
+      - 122.5
+      - 107.8
+      - 202.5
+      - 203.4
+  rgbd_dataset_freiburg1_room/1305031930.033650:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031930.033650.png
+    boxes:
+    - label: door
+      box:
+      - 196.2
+      - 182.8
+      - 263.8
+      - 472.5
+    - label: cabinet
+      box:
+      - 0.0
+      - 88.6
+      - 265.0
+      - 480.0
+    - label: cereal box
+      box:
+      - 0.0
+      - 51.3
+      - 123.8
+      - 114.4
+    - label: cereal box
+      box:
+      - 161.2
+      - 85.3
+      - 298.8
+      - 205.3
+    - label: book
+      box:
+      - 50.3
+      - 255.0
+      - 81.9
+      - 367.5
+    - label: book
+      box:
+      - 87.5
+      - 294.4
+      - 100.0
+      - 365.6
+    - label: book
+      box:
+      - 134.4
+      - 164.1
+      - 146.9
+      - 251.2
+    - label: game controller
+      box:
+      - 318.8
+      - 98.4
+      - 355.0
+      - 147.2
+    - label: book
+      box:
+      - 62.2
+      - 149.1
+      - 192.5
+      - 256.9
+    - label: book
+      box:
+      - 46.6
+      - 255.0
+      - 168.8
+      - 371.2
+  rgbd_dataset_freiburg1_room/1305031931.732985:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031931.732985.png
+    boxes:
+    - label: keyboard
+      box:
+      - 247.5
+      - 135.0
+      - 417.5
+      - 260.6
+    - label: mouse
+      box:
+      - 101.4
+      - 103.2
+      - 130.4
+      - 127.0
+    - label: mouse
+      box:
+      - 370.0
+      - 251.2
+      - 430.0
+      - 285.0
+    - label: laptop
+      box:
+      - 0.0
+      - 0.0
+      - 65.6
+      - 139.7
+    - label: monitor
+      box:
+      - 498.0
+      - 0.0
+      - 640.0
+      - 284.5
+    - label: chair
+      box:
+      - 0.0
+      - 279.4
+      - 118.8
+      - 463.1
+    - label: monitor
+      box:
+      - 352.5
+      - 0.0
+      - 552.5
+      - 198.8
+    - label: cup
+      box:
+      - 220.0
+      - 45.9
+      - 257.5
+      - 95.6
+    - label: game controller
+      box:
+      - 342.5
+      - 98.0
+      - 397.5
+      - 148.1
+    - label: plant
+      box:
+      - 172.5
+      - 0.0
+      - 285.0
+      - 59.3
+    - label: game controller
+      box:
+      - 387.5
+      - 150.0
+      - 452.5
+      - 223.1
+    - label: blanket
+      box:
+      - 160.0
+      - 102.2
+      - 640.0
+      - 480.0
+  rgbd_dataset_freiburg1_room/1305031933.068879:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031933.068879.png
+    boxes:
+    - label: mouse
+      box:
+      - 390.0
+      - 249.4
+      - 420.0
+      - 279.4
+    - label: laptop
+      box:
+      - 196.2
+      - 133.1
+      - 355.0
+      - 281.2
+    - label: laptop
+      box:
+      - 0.0
+      - 197.8
+      - 317.5
+      - 476.2
+    - label: chair
+      box:
+      - 0.6
+      - 199.7
+      - 317.5
+      - 476.2
+    - label: keyboard
+      box:
+      - 577.5
+      - 326.2
+      - 637.5
+      - 412.5
+    - label: cup
+      box:
+      - 457.0
+      - 197.2
+      - 486.0
+      - 253.2
+    - label: plant
+      box:
+      - 460.0
+      - 52.0
+      - 610.0
+      - 204.4
+    - label: game controller
+      box:
+      - 352.5
+      - 187.5
+      - 417.5
+      - 238.1
+    - label: letter tray
+      box:
+      - 13.1
+      - 93.3
+      - 107.5
+      - 211.9
+    - label: trash can
+      box:
+      - 203.8
+      - 324.4
+      - 271.2
+      - 440.6
+    - label: keyboard
+      box:
+      - 220.0
+      - 230.0
+      - 342.0
+      - 260.0
+  rgbd_dataset_freiburg1_room/1305031934.801627:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031934.801627.png
+    boxes:
+    - label: keyboard
+      box:
+      - 111.9
+      - 189.4
+      - 297.5
+      - 316.9
+    - label: mouse
+      box:
+      - 248.8
+      - 298.1
+      - 313.8
+      - 335.6
+    - label: monitor
+      box:
+      - 370.5
+      - 4.5
+      - 574.0
+      - 315.5
+    - label: cup
+      box:
+      - 217.5
+      - 123.8
+      - 245.0
+      - 163.1
+    - label: plant
+      box:
+      - 0.9
+      - 0.5
+      - 150.0
+      - 125.6
+    - label: cereal box
+      box:
+      - 520.0
+      - 215.6
+      - 585.0
+      - 275.6
+    - label: laptop
+      box:
+      - 367.5
+      - 2.8
+      - 572.5
+      - 315.0
+    - label: monitor
+      box:
+      - 220.0
+      - 0.9
+      - 425.0
+      - 219.4
+    - label: cup
+      box:
+      - 8.4
+      - 117.2
+      - 34.1
+      - 149.1
+    - label: blanket
+      box:
+      - 8.8
+      - 148.1
+      - 640.0
+      - 480.0
+    - label: game controller
+      box:
+      - 266.2
+      - 196.9
+      - 332.5
+      - 266.2
+  rgbd_dataset_freiburg1_room/1305031935.268965:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031935.268965.png
+    boxes:
+    - label: keyboard
+      box:
+      - 108.8
+      - 251.2
+      - 248.8
+      - 375.0
+    - label: mouse
+      box:
+      - 185.0
+      - 363.8
+      - 250.0
+      - 401.2
+    - label: cup
+      box:
+      - 50.7
+      - 173.5
+      - 78.5
+      - 220.5
+    - label: plant
+      box:
+      - 56.2
+      - 31.4
+      - 177.5
+      - 202.5
+    - label: monitor
+      box:
+      - 325.0
+      - 110.6
+      - 445.0
+      - 406.9
+    - label: monitor
+      box:
+      - 233.4
+      - 60.2
+      - 374.5
+      - 310.5
+    - label: cup
+      box:
+      - 227.5
+      - 196.2
+      - 251.0
+      - 226.2
+    - label: cereal box
+      box:
+      - 542.5
+      - 311.2
+      - 612.5
+      - 382.5
+    - label: shelf
+      box:
+      - 447.8
+      - 1.5
+      - 640.0
+      - 405.5
+    - label: game controller
+      box:
+      - 241.2
+      - 266.2
+      - 291.2
+      - 337.5
+  rgbd_dataset_freiburg1_room/1305031936.636879:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031936.636879.png
+    boxes:
+    - label: game controller
+      box:
+      - 198.8
+      - 143.4
+      - 266.2
+      - 190.3
+    - label: cereal box
+      box:
+      - 128.1
+      - 120.0
+      - 232.5
+      - 191.2
+    - label: lamp
+      box:
+      - 535.0
+      - 4.5
+      - 640.0
+      - 67.5
+    - label: lamp
+      box:
+      - 277.5
+      - 66.6
+      - 340.0
+      - 163.1
+  rgbd_dataset_freiburg1_room/1305031939.468851:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031939.468851.png
+    boxes:
+    - label: cabinet
+      box:
+      - 0.5
+      - 2.0
+      - 602.5
+      - 478.5
+    - label: cup
+      box:
+      - 124.4
+      - 285.0
+      - 187.5
+      - 341.2
+  rgbd_dataset_freiburg1_room/1305031939.668867:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031939.668867.png
+    boxes:
+    - label: window
+      box:
+      - 540.0
+      - 19.7
+      - 640.0
+      - 480.0
+    - label: bottle
+      box:
+      - 181.2
+      - 375.0
+      - 198.8
+      - 401.2
+  rgbd_dataset_freiburg1_room/1305031942.471958:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031942.471958.png
+    boxes:
+    - label: keyboard
+      box:
+      - 540.0
+      - 105.0
+      - 640.0
+      - 232.5
+    - label: laptop
+      box:
+      - 540.0
+      - 99.4
+      - 640.0
+      - 230.6
+    - label: letter tray
+      box:
+      - 300.0
+      - 46.9
+      - 430.0
+      - 94.7
+    - label: game controller
+      box:
+      - 370.0
+      - 275.6
+      - 395.0
+      - 305.6
+    - label: laptop
+      box:
+      - 298.0
+      - 47.5
+      - 430.0
+      - 95.0
+    - label: monitor
+      box:
+      - 197.5
+      - 0.1
+      - 385.0
+      - 42.7
+    - label: cereal box
+      box:
+      - 55.6
+      - 29.1
+      - 115.6
+      - 117.2
+    - label: game controller
+      box:
+      - 412.5
+      - 296.2
+      - 432.5
+      - 330.0
+  rgbd_dataset_freiburg1_room/1305031942.801557:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031942.801557.png
+    boxes:
+    - label: laptop
+      box:
+      - 352.0
+      - 27.8
+      - 494.0
+      - 76.2
+    - label: cereal box
+      box:
+      - 95.6
+      - 7.5
+      - 131.9
+      - 93.3
+    - label: keyboard
+      box:
+      - 350.0
+      - 27.2
+      - 495.0
+      - 76.9
+    - label: game controller
+      box:
+      - 410.0
+      - 275.6
+      - 440.0
+      - 305.6
+    - label: game controller
+      box:
+      - 457.5
+      - 296.2
+      - 477.5
+      - 333.8
+  rgbd_dataset_freiburg1_room/1305031944.206998:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031944.206998.png
+    boxes:
+    - label: cereal box
+      box:
+      - 24.4
+      - 324.4
+      - 106.9
+      - 433.1
+    - label: monitor
+      box:
+      - 197.5
+      - 174.4
+      - 402.5
+      - 331.9
+    - label: window
+      box:
+      - 0.0
+      - 0.5
+      - 385.0
+      - 155.6
+    - label: window
+      box:
+      - 425.0
+      - 0.0
+      - 640.0
+      - 142.5
+    - label: laptop
+      box:
+      - 302.0
+      - 356.0
+      - 456.0
+      - 430.0
+    - label: blanket
+      box:
+      - 40.0
+      - 296.2
+      - 640.0
+      - 480.0
+    - label: letter tray
+      box:
+      - 302.5
+      - 350.6
+      - 452.5
+      - 429.4
+    - label: lamp
+      box:
+      - 392.5
+      - 0.9
+      - 437.5
+      - 318.8
+  rgbd_dataset_freiburg1_room/1305031946.869090:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031946.869090.png
+    boxes:
+    - label: mouse
+      box:
+      - 362.5
+      - 253.1
+      - 397.5
+      - 290.6
+    - label: teddy bear
+      box:
+      - 505.0
+      - 0.9
+      - 640.0
+      - 146.2
+    - label: laptop
+      box:
+      - 23.1
+      - 127.5
+      - 240.0
+      - 320.6
+    - label: laptop
+      box:
+      - 190.0
+      - 6.6
+      - 387.5
+      - 247.5
+    - label: keyboard
+      box:
+      - 224.0
+      - 174.0
+      - 364.0
+      - 246.0
+    - label: keyboard
+      box:
+      - 57.5
+      - 226.9
+      - 210.0
+      - 286.9
+    - label: letter tray
+      box:
+      - 435.0
+      - 337.5
+      - 625.0
+      - 465.0
+    - label: monitor
+      box:
+      - 303.8
+      - 0.5
+      - 490.0
+      - 135.0
+    - label: game controller
+      box:
+      - 357.5
+      - 253.1
+      - 397.5
+      - 290.6
+    - label: letter tray
+      box:
+      - 527.5
+      - 262.5
+      - 637.5
+      - 401.2
+    - label: game controller
+      box:
+      - 81.2
+      - 78.3
+      - 153.8
+      - 119.5
+  rgbd_dataset_freiburg1_room/1305031948.104993:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031948.104993.png
+    boxes:
+    - label: chair
+      box:
+      - 5.9
+      - 203.4
+      - 156.2
+      - 480.0
+    - label: laptop
+      box:
+      - 155.6
+      - 111.1
+      - 337.5
+      - 253.1
+    - label: laptop
+      box:
+      - 305.0
+      - 33.8
+      - 455.0
+      - 260.6
+    - label: mouse
+      box:
+      - 377.5
+      - 270.0
+      - 407.5
+      - 300.0
+    - label: monitor
+      box:
+      - 447.5
+      - 28.1
+      - 632.5
+      - 225.0
+    - label: letter tray
+      box:
+      - 325.0
+      - 358.1
+      - 490.0
+      - 478.1
+    - label: monitor
+      box:
+      - 0.6
+      - 0.5
+      - 140.0
+      - 105.0
+    - label: letter tray
+      box:
+      - 477.5
+      - 361.9
+      - 640.0
+      - 478.1
+    - label: keyboard
+      box:
+      - 188.8
+      - 180.0
+      - 283.8
+      - 234.4
+    - label: game controller
+      box:
+      - 540.0
+      - 258.8
+      - 640.0
+      - 345.0
+    - label: keyboard
+      box:
+      - 306.0
+      - 175.0
+      - 440.0
+      - 260.0
+    - label: game controller
+      box:
+      - 287.5
+      - 89.1
+      - 342.5
+      - 120.0
+  rgbd_dataset_freiburg1_room/1305031949.468902:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031949.468902.png
+    boxes:
+    - label: game controller
+      box:
+      - 320.0
+      - 0.0
+      - 380.0
+      - 112.0
+    - label: laptop
+      box:
+      - 417.5
+      - 106.4
+      - 632.5
+      - 253.1
+    - label: letter tray
+      box:
+      - 0.0
+      - 53.4
+      - 172.5
+      - 222.2
+    - label: book
+      box:
+      - 420.0
+      - 108.0
+      - 630.0
+      - 251.5
+    - label: game controller
+      box:
+      - 397.5
+      - 0.0
+      - 567.5
+      - 114.4
+    - label: book
+      box:
+      - 0.0
+      - 56.7
+      - 166.6
+      - 219.8
+  rgbd_dataset_freiburg1_room/1305031950.568883:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031950.568883.png
+    boxes:
+    - label: window
+      box:
+      - 0.0
+      - 54.4
+      - 135.0
+      - 320.6
+    - label: monitor
+      box:
+      - 0.0
+      - 333.8
+      - 101.2
+      - 442.5
+    - label: keyboard
+      box:
+      - 0.3
+      - 450.0
+      - 65.0
+      - 480.0
+    - label: window
+      box:
+      - 452.5
+      - 80.6
+      - 640.0
+      - 354.4
+    - label: game controller
+      box:
+      - 202.5
+      - 444.4
+      - 252.5
+      - 480.0
+    - label: laptop
+      box:
+      - 0.3
+      - 331.9
+      - 102.5
+      - 444.4
+    - label: window
+      box:
+      - 149.4
+      - 61.9
+      - 437.5
+      - 341.2
+    - label: laptop
+      box:
+      - 335.0
+      - 386.2
+      - 475.0
+      - 480.0
+    - label: laptop
+      box:
+      - 67.8
+      - 401.2
+      - 208.8
+      - 480.0
+  rgbd_dataset_freiburg1_room/1305031952.037104:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031952.037104.png
+    boxes:
+    - label: chair
+      box:
+      - 470.0
+      - 32.8
+      - 640.0
+      - 416.2
+    - label: cereal box
+      box:
+      - 223.0
+      - 0.0
+      - 313.0
+      - 146.8
+    - label: game controller
+      box:
+      - 261.2
+      - 253.1
+      - 390.0
+      - 361.9
+    - label: keyboard
+      box:
+      - 302.5
+      - 0.2
+      - 402.5
+      - 56.7
+    - label: book
+      box:
+      - 0.0
+      - 154.7
+      - 103.8
+      - 303.8
+    - label: teddy bear
+      box:
+      - 575.0
+      - 35.2
+      - 640.0
+      - 268.1
+    - label: game controller
+      box:
+      - 0.0
+      - 11.2
+      - 144.4
+      - 150.9
+    - label: game controller
+      box:
+      - 105.0
+      - 39.6
+      - 131.2
+      - 60.9
+    - label: telephone
+      box:
+      - 0.0
+      - 6.1
+      - 144.4
+      - 155.6
+  rgbd_dataset_freiburg1_room/1305031953.572862:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031953.572862.png
+    boxes:
+    - label: keyboard
+      box:
+      - 515.0
+      - 301.9
+      - 640.0
+      - 474.4
+    - label: monitor
+      box:
+      - 425.0
+      - 97.5
+      - 605.0
+      - 343.1
+    - label: monitor
+      box:
+      - 277.5
+      - 92.3
+      - 452.5
+      - 290.6
+    - label: laptop
+      box:
+      - 425.0
+      - 97.5
+      - 600.0
+      - 343.1
+    - label: chair
+      box:
+      - 108.8
+      - 162.2
+      - 223.8
+      - 239.1
+    - label: letter tray
+      box:
+      - 61.2
+      - 386.2
+      - 222.5
+      - 480.0
+    - label: cup
+      box:
+      - 430.0
+      - 328.1
+      - 480.0
+      - 380.6
+    - label: monitor
+      box:
+      - 585.0
+      - 110.6
+      - 640.0
+      - 288.8
+    - label: cereal box
+      box:
+      - 385.0
+      - 378.8
+      - 470.0
+      - 480.0
+    - label: game controller
+      box:
+      - 180.0
+      - 311.2
+      - 312.5
+      - 442.5
+    - label: blanket
+      box:
+      - 0.0
+      - 205.3
+      - 640.0
+      - 480.0
+    - label: mouse
+      box:
+      - 210.0
+      - 268.0
+      - 258.0
+      - 290.0
+    - label: window
+      box:
+      - 340.0
+      - 0.1
+      - 515.0
+      - 41.7
+  rgbd_dataset_freiburg1_room/1305031955.672837:
+    image: rgbd_dataset_freiburg1_room/rgb/1305031955.672837.png
+    boxes:
+    - label: keyboard
+      box:
+      - 332.5
+      - 97.5
+      - 422.5
+      - 204.4
+    - label: mouse
+      box:
+      - 325.0
+      - 87.2
+      - 365.0
+      - 104.1
+    - label: chair
+      box:
+      - 513.0
+      - 174.6
+      - 640.0
+      - 480.0
+    - label: teddy bear
+      box:
+      - 572.5
+      - 174.4
+      - 640.0
+      - 373.1
+    - label: cereal box
+      box:
+      - 300.0
+      - 173.4
+      - 375.0
+      - 285.0
+    - label: teddy bear
+      box:
+      - 500.0
+      - 175.3
+      - 640.0
+      - 476.2
+    - label: game controller
+      box:
+      - 360.0
+      - 370.0
+      - 460.0
+      - 464.0
+    - label: blanket
+      box:
+      - 0.0
+      - 38.4
+      - 522.5
+      - 480.0
+    - label: telephone
+      box:
+      - 36.6
+      - 0.5
+      - 193.8
+      - 150.0
+    - label: monitor
+      box:
+      - 312.5
+      - 0.5
+      - 397.5
+      - 82.5
+    - label: game controller
+      box:
+      - 75.6
+      - 183.8
+      - 240.0
+      - 300.0
+    - label: monitor
+      box:
+      - 216.2
+      - 0.0
+      - 313.8
+      - 153.8
+    - label: keyboard
+      box:
+      - 0.0
+      - 44.1
+      - 33.1
+      - 95.6
+    - label: book
+      box:
+      - 20.8
+      - 284.5
+      - 219.2
+      - 418.5
+  phone_phone-uomc_20261209-062853/323.246300:
+    image: phone_phone-uomc_20261209-062853/rgb/323.246300.jpg
+    boxes:
+    - label: monitor
+      box:
+      - 0.0
+      - 490.5
+      - 234.0
+      - 825.0
+    - label: monitor
+      box:
+      - 229.5
+      - 350.5
+      - 545.3
+      - 853.0
+    - label: keyboard
+      box:
+      - 0.0
+      - 789.7
+      - 101.9
+      - 853.0
+    - label: window
+      box:
+      - 492.5
+      - 149.1
+      - 507.5
+      - 165.8
+    - label: window
+      box:
+      - 470.0
+      - 148.3
+      - 480.0
+      - 164.9
+    - label: game controller
+      box:
+      - 151.2
+      - 763.0
+      - 193.8
+      - 809.7
+  phone_phone-uomc_20261209-062853/326.935900:
+    image: phone_phone-uomc_20261209-062853/rgb/326.935900.jpg
+    boxes:
+    - label: bottle
+      box:
+      - 568.7
+      - 608.4
+      - 598.0
+      - 673.7
+  phone_phone-uomc_20261209-062853/330.139500:
+    image: phone_phone-uomc_20261209-062853/rgb/330.139500.jpg
+    boxes:
+    - label: bottle
+      box:
+      - 108.8
+      - 626.4
+      - 135.0
+      - 693.1
+    - label: letter tray
+      box:
+      - 0.0
+      - 779.7
+      - 207.5
+      - 853.0
+    - label: shelf
+      box:
+      - 64.4
+      - 673.4
+      - 161.0
+      - 779.7
+  phone_phone-uomc_20261209-062853/335.043800:
+    image: phone_phone-uomc_20261209-062853/rgb/335.043800.jpg
+    boxes:
+    - label: chair
+      box:
+      - 0.0
+      - 729.0
+      - 228.5
+      - 853.0
+  phone_phone-uomc_20261209-062853/338.268300:
+    image: phone_phone-uomc_20261209-062853/rgb/338.268300.jpg
+    boxes:
+    - label: door
+      box:
+      - 0.6
+      - 141.6
+      - 290.0
+      - 853.0
+    - label: cabinet
+      box:
+      - 0.0
+      - 120.0
+      - 306.5
+      - 853.0
+    - label: cereal box
+      box:
+      - 305.0
+      - 726.4
+      - 530.0
+      - 853.0
+    - label: blanket
+      box:
+      - 507.5
+      - 733.0
+      - 637.5
+      - 853.0
+    - label: cereal box
+      box:
+      - 322.5
+      - 659.7
+      - 522.5
+      - 739.7
+  phone_phone-uomc_20261209-062853/338.460700:
+    image: phone_phone-uomc_20261209-062853/rgb/338.460700.jpg
+    boxes:
+    - label: door
+      box:
+      - 0.6
+      - 143.3
+      - 275.0
+      - 849.7
+    - label: cereal box
+      box:
+      - 292.5
+      - 729.7
+      - 512.5
+      - 853.0
+    - label: cabinet
+      box:
+      - 0.0
+      - 121.3
+      - 290.7
+      - 853.0
+    - label: cereal box
+      box:
+      - 305.0
+      - 663.1
+      - 510.0
+      - 743.0
+  phone_phone-uomc_20261209-062853/344.003300:
+    image: phone_phone-uomc_20261209-062853/rgb/344.003300.jpg
+    boxes:
+    - label: bed
+      box:
+      - 0.0
+      - 455.8
+      - 585.3
+      - 853.0
+    - label: pillow
+      box:
+      - 87.0
+      - 613.8
+      - 568.3
+      - 853.0
+    - label: blanket
+      box:
+      - 66.2
+      - 606.4
+      - 575.0
+      - 853.0
+    - label: cabinet
+      box:
+      - 550.0
+      - 1.7
+      - 640.0
+      - 646.4
+  phone_phone-uomc_20261209-062853/345.370500:
+    image: phone_phone-uomc_20261209-062853/rgb/345.370500.jpg
+    boxes:
+    - label: door
+      box:
+      - 200.0
+      - 5.0
+      - 640.0
+      - 844.0
+    - label: blanket
+      box:
+      - 0.0
+      - 673.1
+      - 192.5
+      - 853.0
+  phone_phone-uomc_20261209-062853/351.706500:
+    image: phone_phone-uomc_20261209-062853/rgb/351.706500.jpg
+    boxes:
+    - label: mouse
+      box:
+      - 241.3
+      - 810.4
+      - 330.7
+      - 853.0
+    - label: keyboard
+      box:
+      - 0.8
+      - 713.1
+      - 306.0
+      - 803.7
+    - label: monitor
+      box:
+      - 452.7
+      - 287.2
+      - 640.0
+      - 853.0
+    - label: monitor
+      box:
+      - 0.0
+      - 371.9
+      - 484.3
+      - 712.4
+    - label: mouse
+      box:
+      - 0.0
+      - 794.4
+      - 76.3
+      - 853.0
+    - label: game controller
+      box:
+      - 352.5
+      - 716.4
+      - 397.5
+      - 756.4
+  phone_phone-uomc_20261209-062853/352.785900:
+    image: phone_phone-uomc_20261209-062853/rgb/352.785900.jpg
+    boxes:
+    - label: keyboard
+      box:
+      - 0.1
+      - 749.0
+      - 139.8
+      - 853.0
+    - label: monitor
+      box:
+      - 284.7
+      - 202.6
+      - 640.0
+      - 853.0
+    - label: monitor
+      box:
+      - 0.0
+      - 404.5
+      - 293.0
+      - 741.0
+    - label: mouse
+      box:
+      - 207.5
+      - 736.4
+      - 255.0
+      - 783.0
+    - label: cereal box
+      box:
+      - 281.2
+      - 201.6
+      - 640.0
+      - 853.0
+  phone_phone-uomc_20261209-062853/358.015100:
+    image: phone_phone-uomc_20261209-062853/rgb/358.015100.jpg
+    boxes:
+    - label: monitor
+      box:
+      - 0.0
+      - 483.1
+      - 246.7
+      - 844.3
+    - label: monitor
+      box:
+      - 223.8
+      - 353.2
+      - 620.0
+      - 853.0
+    - label: window
+      box:
+      - 550.0
+      - 164.1
+      - 570.0
+      - 184.1
+    - label: window
+      box:
+      - 575.0
+      - 193.3
+      - 590.0
+      - 208.3
+  phone_phone-uomc_20261209-062853/358.936500:
+    image: phone_phone-uomc_20261209-062853/rgb/358.936500.jpg
+    boxes:
+    - label: monitor
+      box:
+      - 0.0
+      - 497.1
+      - 283.0
+      - 853.0
+    - label: laptop
+      box:
+      - 251.3
+      - 385.8
+      - 640.0
+      - 853.0
+    - label: monitor
+      box:
+      - 246.0
+      - 378.0
+      - 640.0
+      - 852.0
+  phone_phone-uomc_20261209-062853/362.182200:
+    image: phone_phone-uomc_20261209-062853/rgb/362.182200.jpg
+    boxes:
+    - label: keyboard
+      box:
+      - 0.8
+      - 752.0
+      - 336.0
+      - 852.0
+  phone_phone-uomc_20261209-062853/366.027400:
+    image: phone_phone-uomc_20261209-062853/rgb/366.027400.jpg
+    boxes:
+    - label: mouse
+      box:
+      - 182.5
+      - 806.4
+      - 290.0
+      - 853.0
+    - label: laptop
+      box:
+      - 0.0
+      - 417.2
+      - 466.7
+      - 853.0
+    - label: keyboard
+      box:
+      - 0.8
+      - 668.0
+      - 260.0
+      - 848.0
+    - label: monitor
+      box:
+      - 0.0
+      - 398.0
+      - 480.0
+      - 684.0
+  phone_phone-uomc_20261209-062853/367.157600:
+    image: phone_phone-uomc_20261209-062853/rgb/367.157600.jpg
+    boxes:
+    - label: laptop
+      box:
+      - 0.0
+      - 256.6
+      - 640.0
+      - 853.0
+    - label: monitor
+      box:
+      - 0.0
+      - 253.0
+      - 636.0
+      - 852.0
+  phone_phone-uomc_20261209-062853/370.025900:
+    image: phone_phone-uomc_20261209-062853/rgb/370.025900.jpg
+    boxes:
+    - label: lamp
+      box:
+      - 35.8
+      - 486.0
+      - 332.0
+      - 760.0
+  phone_phone-uomc_20261209-062853/374.226500:
+    image: phone_phone-uomc_20261209-062853/rgb/374.226500.jpg
+    boxes:
+    - label: bottle
+      box:
+      - 100.6
+      - 763.0
+      - 131.9
+      - 849.7
+    - label: cereal box
+      box:
+      - 0.0
+      - 819.7
+      - 101.2
+      - 853.0
+  phone_phone-uomc_20261209-062853/378.464800:
+    image: phone_phone-uomc_20261209-062853/rgb/378.464800.jpg
+    boxes:
+    - label: chair
+      box:
+      - 163.0
+      - 730.4
+      - 426.3
+      - 853.0
+    - label: trash can
+      box:
+      - 170.0
+      - 729.7
+      - 425.0
+      - 853.0
+  phone_phone-uomc_20261209-062853/380.629400:
+    image: phone_phone-uomc_20261209-062853/rgb/380.629400.jpg
+    boxes:
+    - label: door
+      box:
+      - 413.3
+      - 38.7
+      - 640.0
+      - 838.3
+    - label: chair
+      box:
+      - 0.0
+      - 663.4
+      - 54.0
+      - 853.0
+  phone_phone-uomc_20261209-062853/385.616600:
+    image: phone_phone-uomc_20261209-062853/rgb/385.616600.jpg
+    boxes:
+    - label: chair
+      box:
+      - 34.9
+      - 738.4
+      - 313.0
+      - 853.0
+  phone_phone-uomc_20261209-062853/388.838100:
+    image: phone_phone-uomc_20261209-062853/rgb/388.838100.jpg
+    boxes:
+    - label: door
+      box:
+      - 450.0
+      - 81.6
+      - 640.0
+      - 699.7
+    - label: cereal box
+      box:
+      - 122.5
+      - 743.0
+      - 215.0
+      - 816.3
+    - label: chair
+      box:
+      - 0.2
+      - 603.8
+      - 306.3
+      - 853.0
+  phone_phone-uomc_20261209-062853/390.945000:
+    image: phone_phone-uomc_20261209-062853/rgb/390.945000.jpg
+    boxes:
+    - label: door
+      box:
+      - 465.0
+      - 83.3
+      - 640.0
+      - 706.4
+    - label: cereal box
+      box:
+      - 102.5
+      - 716.4
+      - 196.2
+      - 796.4
+    - label: chair
+      box:
+      - 0.6
+      - 579.8
+      - 310.0
+      - 853.0
+    - label: game controller
+      box:
+      - 58.1
+      - 763.0
+      - 120.6
+      - 823.0
+    - label: chair
+      box:
+      - 592.5
+      - 766.4
+      - 640.0
+      - 853.0
+  phone_phone-uomc_20261209-062853/394.800100:
+    image: phone_phone-uomc_20261209-062853/rgb/394.800100.jpg
+    boxes:
+    - label: door
+      box:
+      - 495.0
+      - 115.0
+      - 640.0
+      - 719.7
+    - label: cereal box
+      box:
+      - 138.8
+      - 749.7
+      - 233.8
+      - 829.7
+    - label: chair
+      box:
+      - 8.1
+      - 609.8
+      - 245.0
+      - 849.7
+    - label: game controller
+      box:
+      - 96.2
+      - 799.7
+      - 158.8
+      - 853.0
+  phone_phone-uomc_20261209-062853/397.498200:
+    image: phone_phone-uomc_20261209-062853/rgb/397.498200.jpg
+    boxes:
+    - label: chair
+      box:
+      - 62.1
+      - 643.7
+      - 280.0
+      - 853.0
+    - label: door
+      box:
+      - 525.0
+      - 149.9
+      - 640.0
+      - 743.0
+    - label: cereal box
+      box:
+      - 185.0
+      - 786.4
+      - 277.5
+      - 853.0
+  phone_phone-uomc_20261209-062853/400.209500:
+    image: phone_phone-uomc_20261209-062853/rgb/400.209500.jpg
+    boxes:
+    - label: cereal box
+      box:
+      - 0.0
+      - 663.1
+      - 100.0
+      - 853.0
+    - label: chair
+      box:
+      - 76.9
+      - 656.4
+      - 305.0
+      - 849.7
+    - label: door
+      box:
+      - 532.5
+      - 164.9
+      - 640.0
+      - 746.4
+    - label: cereal box
+      box:
+      - 200.0
+      - 799.7
+      - 295.0
+      - 853.0
+  phone_phone-uomc_20261209-062853/405.341900:
+    image: phone_phone-uomc_20261209-062853/rgb/405.341900.jpg
+    boxes:
+    - label: chair
+      box:
+      - 159.3
+      - 558.4
+      - 447.0
+      - 853.0
+  phone_phone-uomc_20261209-062853/407.370600:
+    image: phone_phone-uomc_20261209-062853/rgb/407.370600.jpg
+    boxes:
+    - label: door
+      box:
+      - 55.4
+      - 107.1
+      - 301.3
+      - 715.1
+    - label: cereal box
+      box:
+      - 287.5
+      - 536.5
+      - 452.5
+      - 816.3
+    - label: cabinet
+      box:
+      - 288.2
+      - 541.1
+      - 445.3
+      - 810.4
+    - label: pillow
+      box:
+      - 490.0
+      - 409.8
+      - 640.0
+      - 503.1
+    - label: blanket
+      box:
+      - 330.0
+      - 408.2
+      - 640.0
+      - 853.0
+    - label: bed
+      box:
+      - 330.0
+      - 409.8
+      - 640.0
+      - 849.7
+    - label: blanket
+      box:
+      - 490.0
+      - 411.5
+      - 640.0
+      - 503.1
+    - label: chair
+      box:
+      - 327.5
+      - 519.8
+      - 640.0
+      - 853.0
+    - label: pillow
+      box:
+      - 560.0
+      - 579.8
+      - 640.0
+      - 739.7
+  phone_phone-uomc_20261209-062853/409.491300:
+    image: phone_phone-uomc_20261209-062853/rgb/409.491300.jpg
+    boxes:
+    - label: cabinet
+      box:
+      - 405.7
+      - 538.5
+      - 573.0
+      - 810.4
+    - label: door
+      box:
+      - 212.5
+      - 108.3
+      - 415.0
+      - 706.4
+    - label: cereal box
+      box:
+      - 405.0
+      - 533.1
+      - 580.0
+      - 819.7
+    - label: blanket
+      box:
+      - 430.0
+      - 506.5
+      - 640.0
+      - 853.0
+    - label: bed
+      box:
+      - 430.0
+      - 509.8
+      - 640.0
+      - 849.7
+  phone_phone-uomc_20261209-062853/411.320800:
+    image: phone_phone-uomc_20261209-062853/rgb/411.320800.jpg
+    boxes:
+    - label: door
+      box:
+      - 355.0
+      - 20.0
+      - 630.0
+      - 809.7
+    - label: cabinet
+      box:
+      - 0.0
+      - 0.0
+      - 46.9
+      - 519.8
+  phone_phone-uomc_20261209-062853/416.692700:
+    image: phone_phone-uomc_20261209-062853/rgb/416.692700.jpg
+    boxes:
+    - label: pillow
+      box:
+      - 0.0
+      - 584.4
+      - 238.3
+      - 755.7
+    - label: blanket
+      box:
+      - 116.2
+      - 573.1
+      - 535.0
+      - 853.0
+    - label: bed
+      box:
+      - 0.0
+      - 364.9
+      - 532.5
+      - 846.3
+    - label: blanket
+      box:
+      - 0.0
+      - 690.4
+      - 450.7
+      - 853.0
+    - label: blanket
+      box:
+      - 0.0
+      - 583.1
+      - 237.5
+      - 756.4
+    - label: window
+      box:
+      - 495.0
+      - 3.3
+      - 635.0
+      - 449.8
+    - label: cabinet
+      box:
+      - 540.0
+      - 54.1
+      - 640.0
+      - 413.2
+    - label: door
+      box:
+      - 515.0
+      - 20.0
+      - 640.0
+      - 656.4
+  phone_phone-uomc_20261209-062853/418.558800:
+    image: phone_phone-uomc_20261209-062853/rgb/418.558800.jpg
+    boxes:
+    - label: bed
+      box:
+      - 0.0
+      - 351.2
+      - 283.7
+      - 852.3
+    - label: pillow
+      box:
+      - 76.0
+      - 492.5
+      - 274.0
+      - 580.4
+    - label: chair
+      box:
+      - 515.0
+      - 409.8
+      - 640.0
+      - 849.7
+    - label: chair
+      box:
+      - 0.0
+      - 348.2
+      - 283.8
+      - 853.0
+    - label: blanket
+      box:
+      - 0.0
+      - 489.8
+      - 276.2
+      - 583.1
+    - label: blanket
+      box:
+      - 0.0
+      - 549.8
+      - 290.0
+      - 849.7
+    - label: door
+      box:
+      - 253.8
+      - 18.3
+      - 595.0
+      - 453.2
+    - label: book
+      box:
+      - 452.5
+      - 746.4
+      - 592.5
+      - 839.7
+    - label: book
+      box:
+      - 520.0
+      - 533.1
+      - 640.0
+      - 673.1
+    - label: cabinet
+      box:
+      - 297.5
+      - 78.3
+      - 547.5
+      - 404.8
+  phone_phone-uomc_20261209-062853/420.403900:
+    image: phone_phone-uomc_20261209-062853/rgb/420.403900.jpg
+    boxes:
+    - label: pillow
+      box:
+      - 0.0
+      - 527.8
+      - 138.2
+      - 662.4
+    - label: blanket
+      box:
+      - 0.3
+      - 536.5
+      - 140.0
+      - 663.1
+    - label: blanket
+      box:
+      - 0.9
+      - 606.4
+      - 160.0
+      - 853.0
+    - label: door
+      box:
+      - 123.8
+      - 0.0
+      - 525.0
+      - 466.5
+    - label: chair
+      box:
+      - 454.7
+      - 443.2
+      - 640.0
+      - 853.0
+    - label: book
+      box:
+      - 164.4
+      - 783.7
+      - 318.3
+      - 853.0
+    - label: chair
+      box:
+      - 0.0
+      - 358.2
+      - 151.2
+      - 853.0
+    - label: cereal box
+      box:
+      - 430.0
+      - 439.8
+      - 640.0
+      - 853.0
+    - label: book
+      box:
+      - 113.8
+      - 636.4
+      - 278.8
+      - 803.0
+  phone_phone-uomc_20261209-062853/425.097900:
+    image: phone_phone-uomc_20261209-062853/rgb/425.097900.jpg
+    boxes:
+    - label: keyboard
+      box:
+      - 312.7
+      - 687.7
+      - 624.0
+      - 810.4
+    - label: monitor
+      box:
+      - 295.0
+      - 356.5
+      - 640.0
+      - 709.7
+    - label: mouse
+      box:
+      - 561.3
+      - 815.7
+      - 640.0
+      - 853.0
+    - label: chair
+      box:
+      - 41.2
+      - 743.0
+      - 425.0
+      - 849.7
+  phone_phone-uomc_20261209-062853/425.994800:
+    image: phone_phone-uomc_20261209-062853/rgb/425.994800.jpg
+    boxes:
+    - label: mouse
+      box:
+      - 304.3
+      - 750.4
+      - 393.0
+      - 822.3
+    - label: keyboard
+      box:
+      - 61.9
+      - 659.4
+      - 354.7
+      - 745.0
+    - label: monitor
+      box:
+      - 33.3
+      - 330.5
+      - 530.7
+      - 652.4
+    - label: monitor
+      box:
+      - 492.0
+      - 240.6
+      - 640.0
+      - 789.0
+    - label: chair
+      box:
+      - 0.0
+      - 719.7
+      - 203.8
+      - 853.0
+    - label: laptop
+      box:
+      - 0.0
+      - 719.7
+      - 208.8
+      - 853.0
+  phone_phone-uomc_20261209-062853/431.012100:
+    image: phone_phone-uomc_20261209-062853/rgb/431.012100.jpg
+    boxes:
+    - label: monitor
+      box:
+      - 0.0
+      - 4.3
+      - 497.3
+      - 649.7
+    - label: keyboard
+      box:
+      - 0.0
+      - 676.7
+      - 194.3
+      - 853.0
+    - label: monitor
+      box:
+      - 438.7
+      - 2.7
+      - 640.0
+      - 799.7
+  phone_phone-uomc_20261209-062853/433.946900:
+    image: phone_phone-uomc_20261209-062853/rgb/433.946900.jpg
+    boxes:
+    - label: keyboard
+      box:
+      - 0.0
+      - 673.1
+      - 230.0
+      - 853.0
+    - label: monitor
+      box:
+      - 0.0
+      - 42.0
+      - 500.7
+      - 676.4
+    - label: monitor
+      box:
+      - 466.7
+      - 1.3
+      - 640.0
+      - 776.4
+    - label: game controller
+      box:
+      - 288.8
+      - 649.7
+      - 362.5
+      - 716.4
+  phone_phone-uomc_20261209-062853/434.119900:
+    image: phone_phone-uomc_20261209-062853/rgb/434.119900.jpg
+    boxes:
+    - label: keyboard
+      box:
+      - 0.0
+      - 673.1
+      - 230.0
+      - 853.0
+    - label: monitor
+      box:
+      - 0.3
+      - 41.0
+      - 499.7
+      - 656.7
+    - label: monitor
+      box:
+      - 468.0
+      - 1.3
+      - 640.0
+      - 775.7
+    - label: game controller
+      box:
+      - 291.2
+      - 649.7
+      - 365.0
+      - 716.4
+  phone_phone-uomc_20261209-062853/439.470400:
+    image: phone_phone-uomc_20261209-062853/rgb/439.470400.jpg
+    boxes:
+    - label: bottle
+      box:
+      - 240.0
+      - 746.4
+      - 280.0
+      - 853.0
+    - label: bottle
+      box:
+      - 573.3
+      - 495.1
+      - 601.3
+      - 560.4
+    - label: lamp
+      box:
+      - 0.0
+      - 421.5
+      - 172.5
+      - 619.8
+    - label: game controller
+      box:
+      - 0.6
+      - 423.2
+      - 172.5
+      - 616.4
+  phone_phone-uomc_20261209-062853/445.186200:
+    image: phone_phone-uomc_20261209-062853/rgb/445.186200.jpg
+    boxes:
+    - label: bottle
+      box:
+      - 560.7
+      - 513.1
+      - 587.3
+      - 577.1
+    - label: bottle
+      box:
+      - 243.8
+      - 793.0
+      - 283.8
+      - 853.0
+    - label: trash can
+      box:
+      - 485.0
+      - 543.1
+      - 565.0
+      - 596.4
+    - label: lamp
+      box:
+      - 0.9
+      - 486.5
+      - 150.0
+      - 679.7
+  phone_phone-uomc_20261209-062853/446.136900:
+    image: phone_phone-uomc_20261209-062853/rgb/446.136900.jpg
+    boxes:
+    - label: bottle
+      box:
+      - 568.7
+      - 499.8
+      - 595.3
+      - 563.8
+    - label: bottle
+      box:
+      - 253.8
+      - 769.7
+      - 293.8
+      - 853.0
+    - label: lamp
+      box:
+      - 0.0
+      - 469.8
+      - 166.2
+      - 656.4

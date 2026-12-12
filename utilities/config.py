@@ -18,9 +18,9 @@ from __future__ import annotations
 from functools import lru_cache
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from utilities.utility import parse_env_file
 
@@ -49,15 +49,15 @@ class Settings(BaseModel):
     langfuse_base_url: str | None = Field(default=None, description="Langfuse URL (default: Langfuse Cloud)")
 
     # Orchestration: Airflow runs the pipelines (REST API /api/v2 and web UI at the same URL)
-    airflow_url: str = Field(default="http://127.0.0.1:8080", description="Airflow API server and web UI")
+    airflow_url: str = Field(default="http://127.0.0.1:18080", description="Airflow API server and web UI")
     airflow_username: str = Field(default="admin", description="Airflow user for the REST API")
     airflow_password: str | None = Field(
         default=None, description="Its password (blank = AIRFLOW_ADMIN_PASSWORD from env/stack.env)"
     )
 
     # Server and UI: the services it summarises (all optional; shown as "not reachable" when down)
-    grafana_url: str = Field(default="http://127.0.0.1:3000", description="Grafana, embedded on the Dashboards page")
-    prometheus_url: str = Field(default="http://127.0.0.1:9090", description="Prometheus, scrapes /metrics")
+    grafana_url: str = Field(default="http://127.0.0.1:13000", description="Grafana, embedded on the Dashboards page")
+    prometheus_url: str = Field(default="http://127.0.0.1:19090", description="Prometheus, scrapes /metrics")
 
     # Live ingest: per-phone queues and the GPU worker's micro-batches
     ingest_queue_size: int = Field(default=2, ge=1, description="Frames kept per phone; older ones are dropped")
@@ -66,20 +66,156 @@ class Settings(BaseModel):
 
     # Console: the phone listener on the LAN, the live view and the live map
     ingest_host: str = Field(default="0.0.0.0", description="Interface of the phone-only listener (LAN)")
-    ingest_port: int = Field(default=8001, description="Port of the phone-only listener")
+    ingest_port: int = Field(default=18001, description="Port of the phone-only listener")
     ingest_tls: bool = Field(default=True, description="HTTPS on the phone listener (phone browsers need it)")
-    mlflow_embed_port: int = Field(default=8002, description="Loopback port that frames the MLflow UI")
-    airflow_embed_port: int = Field(default=8003, description="Loopback port that frames the Airflow UI")
+    mlflow_embed_port: int = Field(default=18002, description="Loopback port that frames the MLflow UI")
+    airflow_embed_port: int = Field(default=18003, description="Loopback port that frames the Airflow UI")
+    langfuse_embed_port: int = Field(default=18004, description="Loopback port that frames the Langfuse UI")
     view_max_fps: float = Field(default=15.0, gt=0, description="Most frames/s sent to a Live view")
     map_voxel_m: float = Field(default=0.02, gt=0, description="Live map voxel size in metres")
     map_keyframe_m: float = Field(default=0.05, ge=0, description="Move this far to fuse a new keyframe")
     map_keyframe_deg: float = Field(default=5.0, ge=0, description="Or turn this many degrees")
     map_max_points: int = Field(default=2_000_000, ge=1, description="Voxels kept per live map")
+    map_min_obs: int = Field(
+        default=2, ge=1, le=10, description="Keyframes that must see a voxel before the live map shows it"
+    )
+    map_switch_keyframes: int = Field(
+        default=5,
+        ge=1,
+        description="A colour-only phone's new tracking segment is shown once it has this many keyframes",
+    )
     map_idle_ttl_s: float = Field(default=600.0, gt=0, description="Free a live map after this long without frames")
     map_max_sessions: int = Field(default=8, ge=1, description="Most live maps kept at once")
     ingest_max_image_side: int = Field(default=4096, ge=1, description="Largest image width/height a phone may send")
     worker_startup_timeout_s: float = Field(default=120.0, gt=0, description="Wait this long for the GPU worker")
     token_ttl_days: float = Field(default=30.0, gt=0, description="A paired phone's token stops working after this")
+
+    # Ask: the LLM (llama.cpp, Gemma 4) and the speech service, both in the stack's `voice` profile
+    llm_provider: Literal["local", "anthropic"] = Field(
+        default="local", description="Who answers Ask: the local llama.cpp server, or Claude through the Anthropic API"
+    )
+    anthropic_api_key: SecretStr | None = Field(default=None, description="Anthropic API key (llm_provider=anthropic)")
+    anthropic_model: str = Field(
+        default="claude-sonnet-5-5", description="Claude model for Ask (llm_provider=anthropic)"
+    )
+    llm_url: str = Field(default="http://127.0.0.1:18085", description="llama.cpp server (OpenAI-compatible API)")
+    llm_model: str = Field(default="gemma-4-e4b", description="Model name sent to the LLM server (its alias)")
+    llm_max_tokens: int = Field(default=400, ge=16, description="Longest answer, in tokens")
+    llm_timeout_s: float = Field(default=60.0, gt=0, description="Give up on an LLM call after this long")
+    speech_url: str = Field(default="http://127.0.0.1:18090", description="Speech service (Whisper + TTS)")
+    ask_lang: str = Field(default="auto", pattern="^(auto|ar|en)$", description="auto, ar or en")
+    ask_default_lang: str = Field(
+        default="en", pattern="^(ar|en)$", description="When a question's language is unclear"
+    )
+    voice_ar: str = Field(default="", description="Arabic voice id (blank = the speech service's default)")
+    voice_en: str = Field(default="", description="English voice id (blank = the speech service's default)")
+
+    # Keyframe memory (Phase 1): what the camera saw, searchable by text
+    perception_model: str = Field(
+        default="siglip",
+        pattern="^(siglip|stub)$",
+        description="siglip: SigLIP 2 + Grounding DINO + OWLv2 + SAM 2; stub: none",
+    )
+    memory_db_url: str | None = Field(
+        default=None, description="Postgres with pgvector (blank = the stack's, database basir, from env/stack.env)"
+    )
+    keyframe_dir: str | None = Field(
+        default=None, description="Keyframe JPEGs (default ~/.local/share/basir/keyframes: keep it off the USB drive)"
+    )
+    keyframe_interval_s: float = Field(
+        default=1.0, gt=0, description="Colour only: at most one keyframe candidate per N s"
+    )
+    keyframe_blur_min: float = Field(default=60.0, ge=0, description="Variance of the Laplacian below this = blurred")
+    keyframe_novelty_max: float = Field(
+        default=0.92, gt=0, le=1, description="Keep a keyframe only if its cosine to the last one is below this"
+    )
+    locate_top_k: int = Field(default=20, ge=1, description="Keyframes checked by the detector per question")
+    locate_det_min: float = Field(default=0.35, gt=0, lt=1, description="Grounding DINO score that counts as seen")
+    locate_first_k: int = Field(
+        default=8, ge=0, description="Detect these frames first; the rest only without a confident hit (0 = all)"
+    )
+    locate_confident: float = Field(
+        default=0.5, gt=0, lt=1, description="A first-stage detection this sure skips the second stage"
+    )
+    memory_idle_unload_s: float = Field(
+        default=0.0, ge=0, description="Free Grounding DINO and SAM 2 after this long without a question (0 = never)"
+    )
+    memory_warm: bool = Field(
+        default=True, description="Load and run Grounding DINO, OWLv2 and SAM 2 when the worker starts"
+    )
+    detector_compile: bool = Field(default=False, description="torch.compile Grounding DINO (compiled while warming)")
+    estimate: bool = Field(
+        default=True, description="Colour-only phones: estimate depth, pose and intrinsics on the laptop (docs/32)"
+    )
+    estimate_hz: float = Field(default=4.0, gt=0, le=15, description="Estimated frames a second per colour-only phone")
+    estimate_chain_segments: bool = Field(
+        default=True,
+        description="Colour-only: a new tracking segment continues from the last pose, so the whole session shares one"
+        " world and directions survive a tracking drop (approximate until a merge measures it; docs/32)",
+    )
+    estimate_depth_width: int = Field(default=256, ge=64, le=640, description="Columns of the estimated depth image")
+    separate_sessions: bool = Field(
+        default=True,
+        description="Every phone session is independent: its own map and world, and a phone's questions search only"
+        " its own session (no relocalisation into HOME_WORLD); the Console still searches all (docs/35)",
+    )
+    home_world: str = Field(
+        default="home",
+        pattern=r"^[A-Za-z0-9._\-]{0,64}$",
+        description="With SEPARATE_SESSIONS off: colour-only sessions join this world by relocalisation (the first one"
+        " claims it); '' = off",
+    )
+    estimate_hfov_deg: float = Field(
+        default=65.0, gt=20, lt=150, description="Horizontal field of view assumed when a phone sends no intrinsics"
+    )
+    catalogue: bool = Field(
+        default=True, description="Scan keyframes for household objects while the GPU is idle (Objects tab, docs/33)"
+    )
+    catalogue_chunk: int = Field(
+        default=128, ge=1, le=256, description="Nouns per OWLv2 pass (the scan's detector reads them all at once)"
+    )
+    catalogue_min_score: float = Field(
+        default=0.25, gt=0, lt=1, description="Catalogue boxes below this are dropped (OWLv2 scale, docs/37)"
+    )
+    catalogue_merge_m: float = Field(
+        default=0.5, gt=0, description="Same label, same world, this close: one object in the catalogue"
+    )
+    catalogue_idle_s: float = Field(
+        default=0.5, ge=0, description="The catalogue scans only after the GPU worker has been quiet this long"
+    )
+    catalogue_explore_s: float = Field(
+        default=2.0, ge=0, description="While a phone streams, scan its newest keyframe this often (0 = only when idle)"
+    )
+    remember_max_age_s: float = Field(
+        default=6 * 3600.0,
+        ge=0,
+        description="A 'where is' question answers from a sighting this recent before searching (0 = never)",
+    )
+    guidance: bool = Field(default=True, description="After a where-answer, guide the asking phone to the object")
+    guidance_check_hz: float = Field(default=2.0, gt=0, le=10, description="Re-acquire / track checks per second")
+    guidance_total_check_hz: float = Field(
+        default=4.0, gt=0, description="All guided phones together; past it each phone's checks slow down"
+    )
+    guidance_timeout_s: float = Field(default=120.0, gt=0, description="Guidance stops after this long")
+    guidance_found_m: float = Field(
+        default=0.5, gt=0, description="A live mask counts as the object when its 3D point is this close to it"
+    )
+    guidance_missing_checks: int = Field(
+        default=3, ge=1, description="Checks that see the spot without the object before 'it may have moved'"
+    )
+    guidance_speak_every_s: float = Field(default=4.0, ge=0, description="At most one spoken direction this often")
+    guidance_track_s: float = Field(default=10.0, gt=0, description="Keep the mask on the object this long, then stop")
+    query_rerank: bool = Field(
+        default=True, description="Phase 5 picture check: the local Gemma picks the described one among the top crops"
+    )
+    query_rerank_top: int = Field(default=4, ge=2, le=6, description="Crops shown to the picture check")
+    query_rerank_side: int = Field(default=160, ge=96, le=448, description="Pixels per crop in the picture check")
+    query_rerank_margin: float = Field(
+        default=0.2, gt=0, description="Run the picture check only when the best two candidates score closer than this"
+    )
+    query_rerank_timeout_s: float = Field(
+        default=1.5, gt=0, description="Give up on the picture check after this long (keep the scored order)"
+    )
 
     def __init__(self, _env_file: Path | str | None = None, **values: Any):
         """Load settings. An explicit `_env_file` is used on its own: if it does not
@@ -144,6 +280,12 @@ class Settings(BaseModel):
     def devices_file(self) -> Path:
         """Hashed per-phone tokens (git-ignored)."""
         return self.base_data_dir / "devices.json"
+
+    @property
+    def keyframe_path(self) -> Path:
+        if self.keyframe_dir and self.keyframe_dir.strip():
+            return Path(self.keyframe_dir.strip()).expanduser()
+        return Path.home() / ".local" / "share" / "basir" / "keyframes"
 
     @property
     def certs_dir(self) -> Path:

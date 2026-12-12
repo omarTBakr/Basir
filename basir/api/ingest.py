@@ -16,21 +16,27 @@ pages match it; clients with no `Origin` are local programs such as the phone si
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import functools
 import json
 import logging
 from pathlib import Path
 import time
+from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+import numpy as np
 from pydantic import BaseModel, Field
+from starlette.responses import Response
 from starlette.websockets import WebSocketState
 
 from basir import __version__
 from basir.api.devices import DeviceRegistry, DeviceSession
+from basir.api.estimate import ColourOnlyEstimator, needs_estimate
 from basir.api.framebus import FrameBus, QueuedFrame
 from basir.api.mapping import MapManager
 from basir.api.metrics import FRAMES_DROPPED, FRAMES_RECEIVED, QUEUE_DEPTH, WS_CONNECTIONS
@@ -39,11 +45,22 @@ from basir.api.pairing import PairingRequests
 from basir.api.protocol import DEVICE_ID, ProtocolError, decode_frame, valid_device_id
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
+from basir.core.geometry import WEBXR_UP
+from basir.guidance.reacquire import LiveFrame, Target
+from basir.guidance.session import Trust, TrustLevel
+from basir.ingest.recorder import RecordedFrame, SessionRecorder, new_session_id, valid_session_id
+from basir.ingest.walks import WALK_NAME, clean_mark, load_walks
+from basir.spatial.directions import POSE_MAX_AGE_S, CurrentPose
+from basir.spatial.walked import Trail
+
+LOST_POSE_S = 1.5  # a colour-only phone lost this long has no current pose
 
 logger = logging.getLogger("basir.ingest")
 
 POLICY_VIOLATION = 1008  # WebSocket close codes
 TRY_AGAIN_LATER = 1013
+REPLACED = 4001  # a newer, authenticated connection from the same phone took over
+TAKEOVER_TIMEOUT_S = 5.0
 AUTH_TIMEOUT_S = 10.0  # a LAN client must send its auth message this soon after connecting
 PHONE_PAGE = Path(__file__).parent / "phone"
 JPEG_MAGIC = b"\xff\xd8"
@@ -62,6 +79,73 @@ class IngestState:
     maps: MapManager
     tokens: TokenStore
     pairing: PairingRequests
+    datasets_dir: Path | None = None  # where recordings go (settings.datasets_dir)
+    recordings: dict[str, SessionRecorder] = field(default_factory=dict)  # by device
+    memory: Any = None  # basir.memory.service.KeyframeMemory, when the keyframe memory is on
+    poses: dict[str, CurrentPose] = field(default_factory=dict)  # each phone's latest pose, for directions
+    trails: dict[str, Trail] = field(default_factory=dict)  # where each phone has walked, for walked paths (docs/38)
+    rotation_sources: dict[str, str] = field(default_factory=dict)  # each phone's last reported gyroscope source
+    guidance: Any = None  # basir.guidance.manager.GuidanceManager, when guidance is on
+    # colour-only phones (docs/32): makes a ColourOnlyEstimator(device, session, sink); None = such frames get none
+    estimate: Callable[[str, str, Callable[[QueuedFrame, str, str], None]], ColourOnlyEstimator] | None = None
+    estimators: dict[str, ColourOnlyEstimator] = field(default_factory=dict)  # by device, while connected
+    calibrations: dict[str, asyncio.Task[None]] = field(default_factory=dict)  # a running distance calibration
+
+    def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
+        """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`, or
+        if the phone is colour-only and its tracking has been lost for `LOST_POSE_S`: the last pose then faces the
+        way the user did before turning, and a direction from it would be wrong (2026-12-10 walk)."""
+        if device is not None:
+            pose = self.poses.get(device)
+        else:
+            pose = max(self.poses.values(), key=lambda p: p.wall, default=None)
+        if pose is None or time.time() - pose.wall > max_age_s:
+            return None
+        estimator = self.estimators.get(pose.device)
+        lost = getattr(estimator, "lost_since", None)
+        return None if lost is not None and time.time() - lost > LOST_POSE_S else pose
+
+    def tracking_lost(self, device: str) -> bool:
+        """True while `device` streams colour only and its tracker has lost its place for `LOST_POSE_S`."""
+        lost = getattr(self.estimators.get(device), "lost_since", None)
+        return lost is not None and time.time() - lost > LOST_POSE_S
+
+    def needs_sensors(self, device: str) -> bool:
+        """True when `device` streams colour only and says its motion sensors are off: guidance needs them for an
+        exact arrow (docs/39). A phone with its own pose (AR) or no status yet is not held back."""
+        return device in self.estimators and self.rotation_sources.get(device) == "none"
+
+    def anchored(self, device: str, session_a: str, session_b: str) -> bool:
+        """Were positions under these two memory sessions measured relative to each other? False when a guessed
+        anchor across a tracking drop lies between them (directions are then rough, docs/32)."""
+        estimator = self.estimators.get(device)
+        return estimator.anchored(session_a, session_b) if estimator is not None else True
+
+    def record_guide(self, device: str, event: dict[str, Any]) -> None:
+        """A guidance event sent to `device`: into its recording, if one is running (docs/38)."""
+        if (recorder := self.recordings.get(device)) is not None:
+            recorder.guide(event)
+
+    def record_question(self, device: str, record: dict[str, Any]) -> None:
+        """An Ask question from `device`: into its recording, if one is running (docs/40)."""
+        if (recorder := self.recordings.get(device)) is not None:
+            recorder.question(record)
+
+    def trust_for(self, device: str) -> Trust:
+        """How far `device`'s pose can be trusted relative to a guidance target's sighting: "rough" when a guessed
+        anchor lies between the two segments, else "sure". Never "lost" (docs/39): while the tracker is lost the
+        gyroscope carries the pose on, and the arrow's uncertainty says how far to trust it."""
+
+        def trust(target: Target, frame: LiveFrame) -> TrustLevel:
+            if target.session and frame.session and not self.anchored(device, target.session, frame.session):
+                return "rough"
+            return "sure"
+
+        return trust
+
+    def stop_recording(self, device: str) -> dict[str, Any] | None:
+        recorder = self.recordings.pop(device, None)
+        return recorder.close() if recorder is not None else None
 
 
 class PairAsk(BaseModel):
@@ -72,8 +156,8 @@ class PairAsk(BaseModel):
 
 
 def create_ingest_app(console: FastAPI) -> FastAPI:
-    """The phone-only app for the LAN listener: the phone page (`/`), pairing, `/ws/stream/{id}` (token
-    required) and `/healthz`."""
+    """The phone-only app for the LAN listener: the phone page (`/`), pairing, `/ws/stream/{id}` and
+    `/ws/ask/{id}` (token required) and `/healthz`."""
     app = FastAPI(title="Basir ingest", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.console = console
     app.state.require_token = True
@@ -81,7 +165,17 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
     # cross-site POSTs and WebSockets are refused.
     add_standard_middleware(app, allowed_host=ip_or_local_host)
     app.include_router(router)
-    app.mount("/phone", StaticFiles(directory=PHONE_PAGE), name="phone")
+    from basir.api.ask import phone_router  # basir.api.ask imports this module
+
+    app.include_router(phone_router)
+    from basir.api.memory import phone_router as memory_phone_router
+
+    app.include_router(memory_phone_router)
+    from basir.api.guide import phone_router as guide_phone_router
+
+    app.include_router(guide_phone_router)
+    app.mount("/phone", RevalidatedStaticFiles(directory=PHONE_PAGE), name="phone")
+    app.mount("/static/ask", RevalidatedStaticFiles(directory=PHONE_PAGE.parent / "static" / "ask"), name="ask-assets")
 
     @app.get("/", include_in_schema=False)
     def phone_page(request: Request) -> FileResponse:
@@ -118,6 +212,19 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
         return answer
 
     return app
+
+
+class RevalidatedStaticFiles(StaticFiles):
+    """Static files the browser must revalidate on every load (`no-cache` + the ETag).
+
+    Without a Cache-Control header Chrome reuses a script by heuristic for hours, so a phone
+    kept running yesterday's `phone.js` against today's page (and never showed the Ask card).
+    """
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def _ready(request: Request) -> IngestState:
@@ -162,12 +269,19 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
     if state is None:
         await websocket.close(TRY_AGAIN_LATER, "server is starting")
         return
-    if getattr(websocket.app.state, "require_token", False) and not await _authenticate(websocket, state, device_id):
+    verified = getattr(websocket.app.state, "require_token", False)
+    if verified and not await _authenticate(websocket, state, device_id):
         return
     session = state.devices.connect(device_id)
+    if session is None and verified:
+        # The phone proved its token: its old connection is stale (Wi-Fi dropped, page reloaded).
+        await _take_over(state, device_id)
+        session = state.devices.connect(device_id)
     if session is None:
         await websocket.close(POLICY_VIOLATION, "device id already connected")
         return
+    session.websocket = websocket
+    session.task = asyncio.current_task()
     if websocket.client_state is WebSocketState.CONNECTING:
         await websocket.accept()
     WS_CONNECTIONS.inc()
@@ -184,10 +298,31 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
         state.devices.disconnect(device_id)
         state.latest.forget(device_id)
         state.maps.disconnected(device_id)  # map evicted after MAP_IDLE_TTL_S
+        if (stopped := state.stop_recording(device_id)) is not None:  # the phone resumes it on reconnect
+            logger.info("Recording %s paused at %d frames (disconnected)", device_id, stopped["frames"])
+        session.closed.set()
         with suppress(KeyError):
             QUEUE_DEPTH.remove(device_id)
         WS_CONNECTIONS.dec()
         logger.info("Phone %s disconnected after %d frames", device_id, session.received)
+
+
+async def _take_over(state: IngestState, device_id: str) -> None:
+    """Close a device's current connection (code 4001) and wait until its handler has cleaned up."""
+    old = state.devices.sessions.get(device_id)
+    if old is None:
+        return
+    logger.info("Phone %s reconnected: replacing its old connection", device_id)
+    if old.websocket is not None:
+        with suppress(Exception):
+            await old.websocket.close(REPLACED, "replaced by a newer connection")
+    try:
+        await asyncio.wait_for(old.closed.wait(), TAKEOVER_TIMEOUT_S)
+    except TimeoutError:
+        if old.task is not None:  # a dead peer that never answers the close: end its handler
+            old.task.cancel()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(old.closed.wait(), TAKEOVER_TIMEOUT_S)
 
 
 async def _authenticate(websocket: WebSocket, state: IngestState, device_id: str) -> bool:
@@ -212,29 +347,321 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     device = session.device
     owner = getattr(websocket.app.state, "console", websocket.app)
     max_side = owner.state.settings.ingest_max_image_side
-    while True:
-        message = await websocket.receive()
-        if message["type"] == "websocket.disconnect":
-            return
-        data = message.get("bytes")
+    memory_session = new_session_id(device, session.connected_at)  # keyframes of this connection
+    estimator: ColourOnlyEstimator | None = None
+    estimator_task: asyncio.Task[None] | None = None
+    origins = OriginSessions(memory_session)  # an AR restart (new origin) gets its own memory session
+    try:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            data = message.get("bytes")
+            if data is None and message.get("text") is not None:
+                await _control(websocket, state, session, message["text"])
+                continue
+            try:
+                if data is None:
+                    raise ProtocolError("frames must be binary messages")
+                header, jpeg, depth = decode_frame(data, max_side)
+                if not jpeg.startswith(JPEG_MAGIC):
+                    raise ProtocolError("payload is not a JPEG")
+            except ProtocolError as e:
+                await websocket.send_text(json.dumps({"error": str(e)}))
+                continue
+            frame = QueuedFrame(device, header, jpeg, time.perf_counter(), depth)
+            state.latest.publish(frame)
+            if (recorder := state.recordings.get(device)) is not None:
+                recorder.submit(
+                    RecordedFrame(
+                        header.timestamp,
+                        frame.received_wall,
+                        jpeg,
+                        header.pose,
+                        header.intrinsics,
+                        depth,
+                        header.depth,
+                        header.gravity,
+                        header.rotation,
+                    )
+                )
+            if needs_estimate(frame) and state.estimate is not None:
+                if estimator is None:
+                    sink = functools.partial(_fan_out, state)
+                    estimator = state.estimate(device, memory_session, sink)
+                    estimator.on_merge = functools.partial(_merged, state, device)
+                    estimator.on_correct = functools.partial(_corrected, state, device)
+                    estimator.on_tracking = functools.partial(state.maps.tracking, device)
+                    state.estimators[device] = estimator
+                    estimator_task = asyncio.create_task(estimator.run())
+                estimator.offer(frame)
+            else:
+                in_session = origins.session(header.world)
+                _fan_out(state, frame, header.world or in_session, in_session)
+            dropped = state.bus.put(frame)
+            session.record_received(dropped, frame.received_wall)
+            FRAMES_RECEIVED.labels(device).inc()
+            if dropped:
+                FRAMES_DROPPED.labels(device).inc()
+            QUEUE_DEPTH.labels(device).set(state.bus.depth(device))
+    finally:
+        if estimator_task is not None:
+            estimator_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await estimator_task
+        if estimator is not None and state.estimators.get(device) is estimator:
+            del state.estimators[device]
+
+
+class OriginSessions:
+    """Memory sessions of one connection, one per coordinate origin.
+
+    A phone that restarts AR (the page went to the background and came back) gets a new origin and says so with a
+    new `world` label. Its keyframes then go to `<session>.r<n>`, so positions from two origins never share one
+    memory session; the first label (or none) keeps the plain session."""
+
+    def __init__(self, session: str) -> None:
+        self.base = session
+        self._by_world: dict[str | None, str] = {}
+
+    def session(self, world: str | None) -> str:
+        if world not in self._by_world:
+            n = len(self._by_world)
+            self._by_world[world] = self.base if n == 0 else f"{self.base}.r{n}"
+        return self._by_world[world]
+
+
+def _merged(
+    state: IngestState, device: str, source: str, into: str, transform: Any, up: tuple[float, float, float]
+) -> None:
+    """A colour-only phone's tracking segment `source` merged back into `into`: the live map folds its points in, and
+    its keyframes' positions join that world (T_into_source), so a sighting there is comparable again."""
+    state.maps.merge(device, source, into, transform)
+    store = getattr(state.memory, "store", None)
+    if store is None:
+        return
+    task = asyncio.create_task(store.join_world(source, device, into, up, transform))
+    _background.add(task)
+    task.add_done_callback(_joined)
+
+
+def _corrected(
+    state: IngestState, device: str, session: str, world: str, correction: Any, up: tuple[float, float, float]
+) -> None:
+    """A chained segment's guessed anchor was replaced by a merge's measurement: its stored keyframes and sightings
+    are moved by `correction` when read (docs/32), and the live map moves the points that segment fused."""
+    state.maps.correct(device, session, correction)
+    if (trail := state.trails.get(device)) is not None:
+        trail.correct(session, np.asarray(correction, dtype=np.float64))
+    store = getattr(state.memory, "store", None)
+    if store is None:
+        return
+    task = asyncio.create_task(store.join_world(session, device, world, up, correction))
+    _background.add(task)
+    task.add_done_callback(_joined)
+
+
+_background: set[asyncio.Task[None]] = set()
+
+
+def _joined(task: asyncio.Task[None]) -> None:
+    _background.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("Joining a merged segment's keyframes failed: %r", task.exception())
+
+
+def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -> None:
+    """A frame with whatever geometry it has (the phone's, or estimated): live map, memory, pose, guidance.
+
+    `session`: the memory session its keyframes go to (an estimated frame's tracking segment has its own)."""
+    header = frame.header
+    gyro = header.pose_source == "gyro"  # a tracking drop bridged by the gyroscope: guidance only (docs/39)
+    if not gyro:
+        state.maps.submit(frame, world, session if header.estimated and session != world else None)
+    if state.memory is not None and not gyro:
+        state.memory.offer(
+            frame.device,
+            session,
+            frame.jpeg,
+            frame.received_wall,
+            header.timestamp,
+            header.pose,
+            header.intrinsics,
+            frame.depth,
+            header.depth,
+            header.up,
+            header.world,
+        )
+    if header.pose is not None:
+        state.poses[frame.device] = CurrentPose(
+            frame.device,
+            session,
+            np.asarray(header.pose, dtype=np.float64).reshape(4, 4),
+            frame.received_wall,
+            tuple(header.up or WEBXR_UP),
+            world,
+        )
+        if not gyro:
+            state.trails.setdefault(frame.device, Trail()).add(world, session, state.poses[frame.device].pose[:3, 3])
+        if (recorder := state.recordings.get(frame.device)) is not None and header.estimated and not gyro:
+            recorder.estimated(header.timestamp, session, header.pose, header.intrinsics, header.up)
+        if state.guidance is not None:
+            state.guidance.submit(frame, world, session)
+
+
+async def _control(websocket: WebSocket, state: IngestState, session: DeviceSession, text: str) -> None:
+    """A JSON control message on the stream socket:
+
+    `{"type": "record", "on": bool, "session"?: id, "walk"?: name}`: start (or resume that session) / stop
+    recording, optionally of a guided test walk; answered with `{"type": "recording", ...}` (`SessionRecorder.status`).
+    `{"type": "walks"}`: the guided test walks (docs/40), answered with `{"type": "walks", "walks": [...]}`.
+    `{"type": "mark", "step", "kind", ...}`: a guided walk moved to a step; into the recording's marks.jsonl,
+    answered with `{"type": "marked", "step", "recording": bool}`.
+    `{"type": "record_status"}`: the current recording's numbers.
+    `{"type": "status", "battery", "charging", "pressure", "fps_target", ...}`: the phone's own state,
+    shown on the Live and Devices tabs.
+    `{"type": "calibrate", "distance_m": 2.0}`: a colour-only phone faces a wall that far away. Measured in the
+    background from the next frames (this loop keeps receiving them): `{"type": "calibration_progress", "frames",
+    "of"}` per frame, then `{"type": "calibration", "ok", "scale", "was", "why"}` (docs/32).
+    `{"type": "calibration_status"}`: the phone's current depth scale (`scale` null = not calibrated).
+    """
+    try:
+        body = json.loads(text)
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        await websocket.send_text(
+            json.dumps({"error": "frames must be binary messages; text messages must be JSON control objects"})
+        )
+        return
+    device, kind = session.device, body.get("type")
+    if kind == "status":
+        keys = ("battery", "charging", "pressure", "fps_target", "mode", "skipped", "rotation_source", "sensors")
+        session.client_status = {k: body[k] for k in keys if k in body} | {"at": time.time()}
+        if isinstance(body.get("rotation_source"), str):
+            state.rotation_sources[device] = body["rotation_source"]
+        estimator = state.estimators.get(device)
+        sensors = body.get("sensors")
+        if estimator is not None and body.get("rotation_source") == "none" and isinstance(sensors, dict):
+            # docs/38: the 2026-12-10 19:10 walk sent no gyroscope or gravity at all, and directions across every
+            # tracking drop were guesses. Say why, once per status, so the next walk's log shows the cause.
+            logger.warning(
+                "Phone %s sends no motion sensors (secure page %s, %s motion events, rotation rate %s, gravity %s,"
+                " orientation sensor %s): turns across a tracking drop are unknown, directions there are rough",
+                device,
+                sensors.get("secure"),
+                sensors.get("motion_events"),
+                sensors.get("rate"),
+                sensors.get("accel"),
+                sensors.get("sensor_error") or "not tried",
+            )
+        if estimator is not None:  # one line per 10 s: the next recorded walk shows why frames were few or lost
+            stats = estimator.stats()
+            logger.info(
+                "Phone %s status: %s fps target, %s frames skipped on the phone, rotation from %s; tracker segment %s,"
+                " lost for %.1f s, new anchors turned by %s",
+                device,
+                body.get("fps_target"),
+                body.get("skipped"),
+                body.get("rotation_source"),
+                stats["segment"],
+                stats["lost_for_s"],
+                stats["turns"],
+            )
+    elif kind == "record":
+        if body.get("on"):
+            reply = await _start_recording(state, device, body.get("session"), body.get("walk"))
+        else:
+            reply = state.stop_recording(device) or {"type": "recording", "on": False}
+        await websocket.send_text(json.dumps(reply))
+    elif kind == "walks":
         try:
-            if data is None:
-                raise ProtocolError("frames must be binary messages")
-            header, jpeg, depth = decode_frame(data, max_side)
-            if not jpeg.startswith(JPEG_MAGIC):
-                raise ProtocolError("payload is not a JPEG")
-        except ProtocolError as e:
-            await websocket.send_text(json.dumps({"error": str(e)}))
-            continue
-        frame = QueuedFrame(device, header, jpeg, time.perf_counter(), depth)
-        state.latest.publish(frame)
-        state.maps.submit(frame)
-        dropped = state.bus.put(frame)
-        session.record_received(dropped, frame.received_wall)
-        FRAMES_RECEIVED.labels(device).inc()
-        if dropped:
-            FRAMES_DROPPED.labels(device).inc()
-        QUEUE_DEPTH.labels(device).set(state.bus.depth(device))
+            walks = [w.model_dump(exclude_none=True) for w in await asyncio.to_thread(load_walks)]
+            reply = {"type": "walks", "walks": walks}
+        except (OSError, ValueError) as e:  # a broken script: say which, do not drop the stream
+            logger.warning("Could not load the guided walks: %s", e)
+            reply = {"type": "walks", "walks": [], "error": f"could not load the walks: {e}"}
+        await websocket.send_text(json.dumps(reply, ensure_ascii=False))
+    elif kind == "mark":
+        mark = clean_mark(body)
+        recorder = state.recordings.get(device)
+        if mark is None:
+            reply = {"error": "a mark needs 'step' (a step id) and 'kind' (a step kind, start or end)"}
+        else:
+            if recorder is not None:
+                recorder.mark(mark)
+            reply = {"type": "marked", "step": mark["step"], "recording": recorder is not None}
+        await websocket.send_text(json.dumps(reply))
+    elif kind == "calibrate":
+        estimator = state.estimators.get(device)
+        distance = body.get("distance_m")
+        if estimator is None:
+            reply = {"type": "calibration", "ok": False, "why": "start the camera first (colour-only mode)"}
+        elif isinstance(distance, bool) or not isinstance(distance, int | float):
+            reply = {"type": "calibration", "ok": False, "why": "'distance_m' must be a number"}
+        elif (running := state.calibrations.get(device)) is not None and not running.done():
+            reply = {"type": "calibration", "ok": False, "why": "already measuring"}
+        else:
+            state.calibrations[device] = asyncio.create_task(
+                _calibrate(websocket, state, device, estimator, float(distance))
+            )
+            return
+        await websocket.send_text(json.dumps(reply))
+    elif kind == "calibration_status":
+        estimator = state.estimators.get(device)
+        scale = estimator.depth_scale if estimator is not None and estimator.depth_scale != 1.0 else None
+        if scale is None:  # not streaming yet: the scale saved for this phone
+            owner = getattr(websocket.app.state, "console", websocket.app)
+            if (scales := getattr(owner.state, "depth_scales", None)) is not None:
+                scale = scales.get(device)
+        await websocket.send_text(
+            json.dumps({"type": "calibration", "ok": scale is not None, "scale": scale, "why": ""})
+        )
+    elif kind == "record_status":
+        recorder = state.recordings.get(device)
+        await websocket.send_text(json.dumps(recorder.status() if recorder else {"type": "recording", "on": False}))
+    else:
+        await websocket.send_text(json.dumps({"error": f"unknown control message {kind!r}"}))
+
+
+async def _calibrate(
+    websocket: WebSocket, state: IngestState, device: str, estimator: ColourOnlyEstimator, distance: float
+) -> None:
+    """Measure the depth scale while the receive loop goes on feeding frames; report progress and the result."""
+
+    def send(message: dict[str, Any]) -> None:
+        task = asyncio.ensure_future(websocket.send_text(json.dumps(message)))
+        task.add_done_callback(lambda t: t.exception())  # a closed socket is fine here
+
+    was = estimator.depth_scale
+    try:
+        scale, why = await estimator.calibrate(
+            distance, progress=lambda n, of: send({"type": "calibration_progress", "frames": n, "of": of})
+        )
+        reply = {"type": "calibration", "ok": scale is not None, "scale": scale, "was": was, "why": why}
+        with suppress(Exception):
+            await websocket.send_text(json.dumps(reply))
+        logger.info("Calibration of %s at %.2f m: %s", device, distance, f"scale {scale:.3f}" if scale else why)
+    finally:
+        state.calibrations.pop(device, None)
+
+
+async def _start_recording(state: IngestState, device: str, session_id: Any, walk: Any = None) -> dict[str, Any]:
+    if (current := state.recordings.get(device)) is not None:
+        return current.status()
+    if state.datasets_dir is None:
+        return {"type": "recording", "on": False, "error": "recording is not available on this server"}
+    if session_id is not None and not (isinstance(session_id, str) and valid_session_id(session_id, device)):
+        return {"type": "recording", "on": False, "error": "unknown session id"}
+    if walk is not None and not (isinstance(walk, str) and WALK_NAME.match(walk)):
+        return {"type": "recording", "on": False, "error": "unknown walk"}
+    try:
+        recorder = await asyncio.to_thread(SessionRecorder, state.datasets_dir, device, session_id, walk)
+    except OSError as e:
+        logger.warning("Could not start recording %s: %s", device, e)
+        return {"type": "recording", "on": False, "error": f"could not create the folder: {e}"}
+    state.recordings[device] = recorder
+    return recorder.status()
 
 
 async def _send_results(websocket: WebSocket, session: DeviceSession) -> None:

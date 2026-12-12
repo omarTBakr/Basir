@@ -1,0 +1,322 @@
+"""The tools the Ask LLM may call. One for now: `find_object`.
+
+The LLM never sees memory directly; it asks a `Locator`: `basir.memory.locator.MemoryLocator`
+(top-k keyframes from pgvector → Grounding DINO → SAM 2 mask; PLAN.md §7 "Locate"), or
+`NoMemoryYet` when the memory is off or its database is unreachable.
+
+Grounding DINO reads English only, so the tool asks the model for the object's English name too
+(`phrase_en`); the SigLIP 2 search uses the phrase as the user said it (it reads Arabic).
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import json
+import logging
+import re
+from typing import Any, Protocol
+
+logger = logging.getLogger("basir.ask.tools")
+
+FIND_OBJECT = {
+    "type": "function",
+    "function": {
+        "name": "find_object",
+        "description": (
+            "Look up where an object was last seen by the phone camera. "
+            "Returns the most recent sightings, newest first, or that nothing is remembered yet."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "phrase": {
+                    "type": "string",
+                    "description": "The object in a few words, as the user named it: 'water bottle', 'مفاتيح'.",
+                },
+                "phrase_en": {
+                    "type": "string",
+                    "description": (
+                        "The same object's name in English, only the thing itself, without colour, size or place:"
+                        " 'water bottle', 'keys'; 'the small red mug next to the lamp' -> 'mug'."
+                    ),
+                },
+                "since_minutes": {
+                    "type": "number",
+                    "description": "Only sightings from the last N minutes, when the user gave a time.",
+                },
+                "attributes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "In English, what tells this one apart, only when the user said it: colour, size, material,"
+                        " pattern. 'the small red mug' -> ['small', 'red']; 'الشاحن الأسود' -> ['black']."
+                    ),
+                },
+                "near": {
+                    "type": "string",
+                    "description": (
+                        "In English, the object it is next to or on, only when the user said one:"
+                        " 'the book next to the lamp' -> 'lamp'; 'المفاتيح جنب اللابتوب' -> 'laptop'."
+                    ),
+                },
+                "place": {
+                    "type": "string",
+                    "description": (
+                        "In English, the room or surface, only when the user said one: 'in the kitchen' -> 'kitchen';"
+                        " 'على السرير' -> 'bed'."
+                    ),
+                },
+            },
+            "required": ["phrase", "phrase_en"],
+        },
+    },
+}
+
+TOOLS = [FIND_OBJECT]
+
+# Questions that ask to locate something or be led to it, in English and Arabic (MSA, Egyptian, Levantine,
+# Gulf): "where is …?", "have you seen …?", and also directions, the way, "take me to …", "can you find …".
+# For these the first LLM round must call find_object: Gemma 4 E4B otherwise answered «وين الكرسي؟» with
+# "I'll look for the chair now" (or asked for the English name) instead of calling it, in about half of
+# Arabic questions (2026-12-07, 12 of 24); with the call required, 24 of 24 searched. On the 2026-12-10 walk
+# "Can you give me directions for my lamp?" matched nothing, so the call was optional and Gemma answered
+# "I do not have directions for the lamp" from the history without searching.
+_LOCATE_EN = (
+    r"where('s| is| are| did| was| were)?|have you seen|did you see|seen my|find my|look for|locate"
+    r"|directions?|which way|the way( back)? to|path to|route to|navigate|lead the way"
+    r"|how (do|can|could|would|should) (i|we) (get|go|reach|walk|find)|how to (get|go|reach|find)"
+    r"|(take|lead|guide|bring|walk|get|point|show|direct) (me|us)"
+    r"|(can|could|would|will) you (find|spot|see|show)|help me find"
+    r"|(is|are) there (an?|any) [\w\s]{1,30}(here|around|nearby|in (the|this) room)"
+)
+_LOCATE_AR = (
+    r"وين|فين|أين|اين|وينه|وينها|فينه|فينها|شفت|شفتي|شايف|رأيت|لقيت|دور|دوّر|دوري|ابحث|أبحث|ابحثي"
+    r"|منين|مكان|مكانه|مكانها|طريق|الطريق|اتجاه|الاتجاه|أروح|اروح|نروح|أوصل|اوصل|نوصل|أوصله|اوصله|أوصلها"
+    r"|ودّيني|وديني|ودني|خذني|خدني|دلّني|دلني|دليني|وصّلني|وصلني|وجهني|وجّهني|تلاقي|تلاقيه|تلاقيها|لاقي|لاقيلي"
+)
+_WHERE = re.compile(
+    rf"\b({_LOCATE_EN})\b|(^|\s)(ل?({_LOCATE_AR}))(\s|$|[؟?،,.])",  # ل: «لفين», «لوين»
+    re.IGNORECASE,
+)
+
+
+def asks_location(text: str) -> bool:
+    """True when the question asks where something is, whether it was seen, or the way to it."""
+    return bool(_WHERE.search(text or ""))
+
+
+asks_where = asks_location  # the older name
+
+
+def describe_age(seconds: float) -> str:
+    """'just now', '40 seconds ago', '3 minutes ago', '2 hours ago', '3 days ago'."""
+    s = max(0.0, seconds)
+    if s < 10:
+        return "just now"
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
+        if s >= size:
+            n = int(s // size)
+            return f"{n} {unit}{'s' if n != 1 else ''} ago"
+    return "just now"
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """One keyframe where the object was found (by `basir.memory.locator.MemoryLocator`)."""
+
+    seen_seconds_ago: float
+    device: str
+    keyframe_id: str
+    score: float
+    seen: str = ""  # describe_age(seen_seconds_ago), so the model can say it as is
+    det_score: float = 0.0
+    box: list[float] = field(default_factory=list)  # x0, y0, x1, y1 in keyframe pixels
+    directions: str | None = None  # Phase 3: "about 120° to your right, about 2.3 m away, ..."
+    position: list[float] | None = None  # metres, in `world`
+    world: str | None = None
+    direction: dict[str, Any] | None = None  # bearing_deg, distance_m, height_m (for the page and the map)
+    rough: bool = False  # the direction crosses a tracking drop whose anchor was guessed: it may be off (docs/32)
+    session: str = ""  # the memory session (tracking segment) that saw it: guidance asks if the pose relates to it
+    seen_from: list[float] | None = None  # where the camera stood when it saw it, in `world` (the walked path's goal)
+
+
+# What the model reads of a sighting (ids and boxes are for the page, not for the answer).
+LLM_SIGHTING_FIELDS = ("seen", "seen_seconds_ago", "device", "score", "directions")
+
+
+# Words that ask how rather than name what: Gemma once called find_object("get-to") for "how do I get to it?" and
+# guidance set off towards "get-to" (2026-12-10 walk). A phrase made only of these names no object.
+NOT_OBJECT_WORDS = frozenset(
+    {
+        *("get", "go", "to", "find", "where", "how", "it", "this", "that", "there", "here", "the", "a", "an"),
+        *("way", "reach", "walk", "take", "me", "show", "guide", "direction", "directions", "back", "again"),
+        *("thing", "something", "object", "one", "please", "my", "is", "are", "of"),
+    }
+)
+
+
+def names_no_object(phrase: str) -> bool:
+    """True when `phrase` (English) is only question or movement words: "get-to", "the way there"."""
+    words = [w for w in re.split(r"[\s\-_.,!?]+", phrase.lower()) if w]
+    return bool(words) and all(w in NOT_OBJECT_WORDS for w in words)
+
+
+# Words that describe rather than name, for when the model leaves them in phrase_en ("wooden chair").
+ATTRIBUTE_WORDS = frozenset(
+    {
+        *("white", "black", "red", "blue", "green", "yellow", "orange", "purple", "pink", "brown", "grey", "gray"),
+        *("silver", "golden", "gold", "beige", "light", "dark", "bright", "pale"),
+        *("wooden", "wood", "metal", "metallic", "glass", "plastic", "leather", "paper", "cardboard", "fabric"),
+        *("big", "small", "large", "little", "tiny", "tall", "short", "long", "thick", "thin", "round", "square"),
+        *("old", "new", "open", "closed", "empty", "full"),
+    }
+)
+_RELATION = re.compile(
+    r"^(?P<noun>.+?)\s+(?:next to|near|beside|by|under|on top of|on|behind|in front of)\s+"
+    r"(?:the\s+|a\s+|an\s+)?(?P<near>.+)$"
+)
+
+
+def split_name(name: str) -> tuple[str, list[str], str]:
+    """'small red mug next to the lamp' -> ('mug', ['small', 'red'], 'lamp')."""
+    name = " ".join(name.lower().split())
+    near = ""
+    match = _RELATION.match(name)
+    if match:
+        name, near = match.group("noun"), match.group("near")
+    words = name.split()
+    attributes = []
+    while len(words) > 1 and words[0] in ATTRIBUTE_WORDS:
+        attributes.append(words.pop(0))
+    return " ".join(words), attributes, near
+
+
+@dataclass(frozen=True)
+class Description:
+    """Phase 5: what tells the asked-for object apart from others of its kind (all English, from the tool call)."""
+
+    attributes: tuple[str, ...] = ()
+    near: str = ""
+    place: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.attributes or self.near or self.place)
+
+    def text(self, noun: str) -> str:
+        """'small red mug next to the laptop' (place is left out: it describes the room, not the object)."""
+        words = " ".join([*self.attributes, noun])
+        return f"{words} next to the {self.near}" if self.near else words
+
+    @staticmethod
+    def from_args(args: dict[str, Any]) -> Description:
+        raw = args.get("attributes") or []
+        if isinstance(raw, str):
+            raw = [w for w in re.split(r"[,\s]+", raw) if w]
+        attributes = tuple(
+            dict.fromkeys(str(a).strip().lower()[:30] for a in raw if isinstance(a, str | int) and str(a).strip())
+        )[:4]
+        return Description(
+            attributes=attributes,
+            near=str(args.get("near") or "").strip().lower()[:60],
+            place=str(args.get("place") or "").strip().lower()[:60],
+        )
+
+
+@dataclass(frozen=True)
+class FindResult:
+    """What `find_object` hands back to the LLM, as JSON."""
+
+    phrase: str
+    status: str  # "found", "not_found" or "no_memory"
+    message: str
+    sightings: list[Sighting] = field(default_factory=list)
+    phrase_en: str = ""  # what the detector looked for (guidance looks for the same)
+    described: str = ""  # Phase 5: "red mug next to the laptop", when the question described it
+    checked: str = ""  # Phase 5 picture check: "match", "no_match" or "" (not run)
+    why: str = ""  # the picture check's reason, a few English words
+
+    def to_json(self) -> str:
+        """For the model: the sightings without keyframe ids and boxes."""
+        data = asdict(self)
+        data.pop("phrase_en")
+        for key in ("described", "checked", "why"):
+            if not data[key]:
+                data.pop(key)
+        data["sightings"] = [{k: s[k] for k in LLM_SIGHTING_FIELDS if s.get(k) is not None} for s in data["sightings"]]
+        return json.dumps(data, ensure_ascii=False)
+
+
+class Locator(Protocol):
+    """Where an object was seen."""
+
+    async def find(
+        self,
+        phrase: str,
+        since_minutes: float | None = None,
+        phrase_en: str | None = None,
+        from_device: str | None = None,
+    ) -> FindResult: ...
+
+    # A locator that understands descriptions (Phase 5) also takes `describe: Description` as a keyword; it is
+    # passed only when the question described the object, so simpler locators need not accept it.
+
+
+class NoMemoryYet:
+    """The locator until Phase 1: there are no keyframes in memory yet."""
+
+    def __init__(self, reason: str = "the keyframe memory is off") -> None:
+        self.reason = reason
+
+    async def find(
+        self,
+        phrase: str,
+        since_minutes: float | None = None,
+        phrase_en: str | None = None,
+        from_device: str | None = None,
+        describe: Description | None = None,
+    ) -> FindResult:
+        return FindResult(
+            phrase=phrase, status="no_memory", message=f"Nothing can be remembered right now: {self.reason}."
+        )
+
+
+async def run_tool(
+    name: str, arguments: str | dict[str, Any], locator: Locator, from_device: str | None = None
+) -> FindResult:
+    """Run the tool the model asked for; a bad call becomes an answer the model can read, not an exception."""
+    if name != "find_object":
+        return FindResult(phrase="", status="error", message=f"Unknown tool {name!r}.")
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments)
+    except (TypeError, ValueError):
+        return FindResult(phrase="", status="error", message="The tool arguments were not valid JSON.")
+    phrase = str(args.get("phrase") or "").strip()
+    if not phrase:
+        return FindResult(phrase="", status="error", message="No object was named.")
+    since = args.get("since_minutes")
+    since = float(since) if isinstance(since, int | float) and since > 0 else None
+    phrase_en = str(args.get("phrase_en") or "").strip()[:120] or None
+    if names_no_object(phrase_en or phrase) and (phrase_en or phrase.isascii()):
+        logger.info("find_object(%r, en=%r): no object named", phrase, phrase_en)
+        return FindResult(
+            phrase=phrase,
+            status="error",
+            message=(
+                f"{phrase_en or phrase!r} is not an object. If the user means the object from the last answer, call"
+                " find_object again with that object's name; otherwise ask which object they mean."
+            ),
+        )
+    if phrase_en:  # Gemma often leaves the description in the name: "wooden chair", "book next to the lamp"
+        noun, words, near = split_name(phrase_en)
+        if not (words or near or args.get("attributes") or args.get("near")) and phrase.isascii():
+            _, words, near = split_name(phrase)  # or only in the user's own (English) words: "thick book"
+        if words or near:
+            given = args.get("attributes") or []
+            args = {**args, "attributes": [*(given if isinstance(given, list) else [given]), *words]}
+            args["near"] = args.get("near") or near
+            phrase_en = noun
+    describe = Description.from_args(args)
+    extra: dict[str, Any] = {"describe": describe} if describe else {}
+    result = await locator.find(phrase[:120], since, phrase_en, from_device=from_device, **extra)
+    logger.info("find_object(%r, en=%r, since=%s, %s) -> %s", phrase, phrase_en, since, describe, result.status)
+    return result

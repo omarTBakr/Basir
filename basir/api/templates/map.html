@@ -10,13 +10,15 @@
 <div class="seg" id="source">
   <button type="button" class="on" data-source="live">Live session</button><button type="button" data-source="run">Saved run</button><button type="button" data-source="file">Upload .ply</button>
 </div>
+<button class="btn" id="frame-all" type="button" title="Show the whole map">Frame all</button>
 <button class="btn" id="reset" type="button">Reset</button>
 <button class="btn primary" id="save" type="button">Save .ply + MLflow</button>
 <input type="file" id="file" accept=".ply" hidden>
 {% endblock %}
 {% block content %}
 <div class="map-wrap">
-  <div id="map"><div class="hud" id="hud">Waiting for a phone with depth and pose…</div></div>
+  <div id="map" tabindex="0"><div class="hud" id="hud">Waiting for a phone with depth and pose…</div>
+    <div class="hud help" id="map-help">Drag: turn · Right-drag: pan · Wheel: fly to the pointer · Double-click: look at a point · W A S D, Q E: fly (Shift: faster)</div></div>
   <div class="card controls">
     <label for="device">Phone</label>
     <select id="device"><option value="">–</option></select>
@@ -26,7 +28,7 @@
     <label for="cmode">Colour</label>
     <select id="cmode"><option value="rgb">Camera colour</option><option value="height">Height</option></select>
     <label for="up">World up axis</label>
-    <select id="up"><option value="z">Z (TUM datasets)</option><option value="y">Y (ARCore)</option></select>
+    <select id="up"><option value="auto">Auto (from the phone)</option><option value="z">Z (TUM datasets)</option><option value="y">Y (ARCore)</option></select>
     <label class="check"><input type="checkbox" id="trail" checked> Camera trail</label>
     <label class="check"><input type="checkbox" id="follow" checked> Follow camera</label>
     <label>Stats</label>

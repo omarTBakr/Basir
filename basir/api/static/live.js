@@ -24,6 +24,28 @@
     $("depth-tag").textContent = s.depth ? `Depth · ${s.depth}` : "Depth";
     $("no-depth").hidden = !s.connected || !!s.depth;
     if (!s.connected) { $("waiting").hidden = false; $("waiting").textContent = `${device} is not connected.`; }
+    guidance(s.guidance);
+  }
+
+  // Phase 4: while Basir guides this phone, the newest directions and the object's mask over the frame.
+  function guidance(g) {
+    const canvas = $("guide-canvas"), ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    $("guide-banner").hidden = !g;
+    if (!g) return;
+    const guide = g.guide, mask = g.mask;
+    if (guide) {
+      $("guide-text").textContent = `${guide.phrase}: ${mask ? "found" : guide.text}`;
+      $("guide-arrow").style.transform = `rotate(${guide.bearing_deg}deg)`;
+    }
+    $("guide-banner").classList.toggle("found", !!mask);
+    if (!mask || !mask.polygon || mask.polygon.length < 3) return;
+    const [w, h] = mask.size, sx = canvas.width / w, sy = canvas.height / h;
+    ctx.beginPath();
+    mask.polygon.forEach(([x, y], i) => (i ? ctx.lineTo(x * sx, y * sy) : ctx.moveTo(x * sx, y * sy)));
+    ctx.closePath();
+    ctx.fillStyle = "rgba(34,197,94,.35)"; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = "#22c55e"; ctx.stroke();
   }
 
   function connect() {

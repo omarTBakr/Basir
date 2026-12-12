@@ -1,4 +1,12 @@
 // Basir phone page: pair with the laptop, then stream colour (+ depth and pose with WebXR AR) over the wire protocol v2.
+// While streaming: keep the screen on, reconnect after a Wi-Fi drop, lower the frame rate when the laptop
+// falls behind or the phone runs hot, report battery and CPU load, record the session on the laptop
+// (colour only from the camera, colour + depth + pose in AR), and offer to resume AR after the page
+// was in the background. While streaming, the screen shows the camera with Basir's always-listening
+// mic bubble at the bottom (phone/ask.js), told about the stream by a "basir-stream" window event.
+// Language, spoken answers, hands-free, recording and the technical numbers live in one Settings panel,
+// which moves into the stream overlay while streaming (WebXR's DOM overlay shows only that subtree).
+// The interface follows the answer language: Arabic turns the page right-to-left (window.BasirI18n).
 (() => {
   const $ = (id) => document.getElementById(id);
   const store = {
@@ -6,17 +14,149 @@
     set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} },
     del: (k) => { try { localStorage.removeItem(k); } catch (e) {} },
   };
-  const AR_FPS = 5, CAMERA_FPS = 10, COLOUR_WIDTH = 640, DEPTH_WIDTH = 160, MAX_BUFFERED = 1 << 20;
+  const AR_FPS = 5, CAMERA_FPS = 10, MIN_FPS = 1, CAMERA_MIN_FPS = 5, COLOUR_WIDTH = 640, DEPTH_WIDTH = 160, MAX_BUFFERED = 1 << 20;
+  const RECONNECT_FOR_MS = 3 * 60 * 1000, STATUS_EVERY_MS = 10000, ADAPT_EVERY_MS = 2000;
+
+  // ---- interface language: English, or Arabic right-to-left (phone/ask.js uses it too) ----
+  const STRINGS = {
+    en: {
+      title: "Basir", settings: "Settings", close: "Close", connecting: "Connecting", "connecting-text": "Talking to the laptop…",
+      pairing: "Approve this phone", "pairing-text": "On the laptop, open Devices and press Approve next to this code:",
+      "pairing-wait": "This screen moves on by itself once you approve.",
+      ready: "Ready", "ready-text": "Point the phone around the room. Basir maps it and answers your questions.",
+      start: "Start", "camera-only": "Camera only (no depth)", paused: "Paused", resume: "Resume", stop: "Stop",
+      ask: "Ask Basir", "ask-hint": "Hold the button and ask: “Where is my water bottle?”", problem: "Problem", retry: "Try again",
+      "stop-guide": "Stop guiding", "guide-label": "Directions", language: "Language",
+      "sensors-title": "Turn on motion sensors", "sensors-allow": "Allow motion sensors",
+      "sensors-steps": "Exact directions need the phone's motion sensors. Chrome: ⋮ → Site settings → Motion sensors → Allow, then reload. iPhone: tap the button below.",
+      "deg-left": "° to your left", "deg-right": "° to your right", "deg-ahead": "straight ahead", "deg-behind": "behind you",
+      calibrate: "Calibrate distance", "calibrate-text": "Stand this far from a flat wall, aim the camera at its middle and tap Measure.",
+      measure: "Measure", metres: "metres", "cal-none": "Not calibrated yet", "cal-done": "Calibrated: depth ×",
+      "cal-busy": "Measuring… hold still", "cal-fail": "Could not measure", "cal-was": "was", auto: "Auto", technical: "Technical status",
+      voice: "Spoken answers", free: "Hands-free", on: "on", off: "off", record: "● Record this session", recording: "■ Stop recording",
+      "stream-depth": "Streaming · depth from the phone", "stream-laptop": "Streaming · depth estimated by the laptop",
+      reconnecting: "Reconnecting to the laptop…", "ar-paused": "AR paused while the page was in the background. Tap Resume.",
+      hold: "Hold to ask", release: "Release to send", "stop-answer": "Stop answer", "start-listening": "Start listening", "stop-listening": "Stop listening",
+      "st-tap": "Tap to start listening", "st-ready": "Ready · hold the button and ask", "st-novoice": "Voice is off on the laptop · ask in the Console",
+      "st-muted": "Microphone muted · tap the bubble", "st-listen": "Listening… just talk", "st-listen-hold": "Listening… release to send",
+      "st-hearing": "Hearing you…", "st-thinking": "Thinking…", "st-speaking": "Speaking… talk or tap to interrupt", "st-speaking-hold": "Speaking… tap to stop",
+      "st-offline": "Reconnecting to the laptop…", "st-error": "Something went wrong", found: "found",
+      seen: "seen", missed: "Didn't catch that.", looking: "Looking for", you: "You",
+      "cue-sound": "Guidance sound", "cue-vibe": "Guidance vibration", "cue-try": "Try the cues", "cues": "Directions you hear and feel",
+      "cue-help": "High beep = ahead, low = behind; with headphones it comes from the side to turn to. Quick double tick = on track. Buzz: two short = turn right, one long = turn left, three long = behind.",
+      walk: "Guided test walk", "walk-help": "Basir talks you through a short walk while it records, so the laptop can score it.",
+      "walk-start": "Start", "walk-next": "Next", "walk-stop": "Stop the walk", "walk-done": "Walk finished. Saved on the laptop as",
+      "walk-step": "Step", "walk-of": "of", "walk-ask": "Ask:", "walk-none": "No walks on the laptop (eval/walks).", "walk-stream": "Start the camera first.",
+    },
+    ar: {
+      title: "بصير", settings: "الإعدادات", close: "إغلاق", connecting: "جارٍ الاتصال", "connecting-text": "جارٍ الاتصال باللابتوب…",
+      pairing: "وافق على هذا الهاتف", "pairing-text": "على اللابتوب افتح «الأجهزة» واضغط «موافقة» بجانب هذا الرمز:",
+      "pairing-wait": "ستنتقل هذه الشاشة وحدها بعد الموافقة.",
+      ready: "جاهز", "ready-text": "حرّك الهاتف حول الغرفة. بصير يرسم خريطتها ويجيب عن أسئلتك.",
+      start: "ابدأ", "camera-only": "الكاميرا فقط (بدون عمق)", paused: "متوقف مؤقتًا", resume: "استئناف", stop: "إيقاف",
+      ask: "اسأل بصير", "ask-hint": "اضغط مطولًا على الزر واسأل: «وين زجاجة المية؟»", problem: "مشكلة", retry: "حاول مرة أخرى",
+      "stop-guide": "أوقف الإرشاد", "guide-label": "الاتجاهات", language: "اللغة",
+      "sensors-title": "شغّل مستشعرات الحركة", "sensors-allow": "اسمح بمستشعرات الحركة",
+      "sensors-steps": "الاتجاهات الدقيقة تحتاج مستشعرات حركة الهاتف. كروم: ⋮ ← إعدادات الموقع ← مستشعرات الحركة ← سماح، ثم أعد التحميل. آيفون: اضغط الزر بالأسفل.",
+      "deg-left": "° إلى يسارك", "deg-right": "° إلى يمينك", "deg-ahead": "أمامك مباشرة", "deg-behind": "خلفك",
+      calibrate: "معايرة المسافة", "calibrate-text": "قف على هذه المسافة من حائط مستوٍ، ووجّه الكاميرا إلى منتصفه ثم اضغط «قياس».",
+      measure: "قياس", metres: "متر", "cal-none": "لم تتم المعايرة بعد", "cal-done": "تمت المعايرة: العمق ×",
+      "cal-busy": "جارٍ القياس… لا تتحرك", "cal-fail": "تعذّر القياس", "cal-was": "كان", auto: "تلقائي", technical: "الحالة التقنية",
+      voice: "الإجابات المنطوقة", free: "بدون يدين", on: "تشغيل", off: "إيقاف", record: "● سجّل هذه الجلسة", recording: "■ أوقف التسجيل",
+      "stream-depth": "بث مباشر · العمق من الهاتف", "stream-laptop": "بث مباشر · العمق يقدّره اللابتوب",
+      reconnecting: "إعادة الاتصال باللابتوب…", "ar-paused": "توقف الواقع المعزز عندما خرجت من الصفحة. اضغط «استئناف».",
+      hold: "اضغط مطولًا للسؤال", release: "اترك للإرسال", "stop-answer": "أوقف الإجابة", "start-listening": "ابدأ الاستماع", "stop-listening": "أوقف الاستماع",
+      "st-tap": "اضغط لبدء الاستماع", "st-ready": "جاهز · اضغط مطولًا واسأل", "st-novoice": "الصوت متوقف على اللابتوب · اسأل من لوحة التحكم",
+      "st-muted": "الميكروفون مكتوم · اضغط الدائرة", "st-listen": "أستمع… تكلّم", "st-listen-hold": "أستمع… اترك للإرسال",
+      "st-hearing": "أسمعك…", "st-thinking": "أفكر…", "st-speaking": "أتكلم… تكلّم أو اضغط للمقاطعة", "st-speaking-hold": "أتكلم… اضغط للإيقاف",
+      "st-offline": "إعادة الاتصال باللابتوب…", "st-error": "حدث خطأ", found: "وجدته",
+      seen: "شوهدت", missed: "لم أفهم، أعد من فضلك.", looking: "أبحث عن", you: "أنت",
+      "cue-sound": "صوت الإرشاد", "cue-vibe": "اهتزاز الإرشاد", "cue-try": "جرّب الإشارات", "cues": "اتجاهات تسمعها وتحسّها",
+      "cue-help": "صفارة حادة = أمامك، غليظة = خلفك؛ مع السماعات تأتي من الجهة التي تستدير إليها. نقرتان سريعتان = على الطريق الصحيح. الاهتزاز: قصيران = يمين، طويل = يسار، ثلاثة طويلة = خلفك.",
+      walk: "جولة اختبار موجّهة", "walk-help": "يرشدك بصير خلال جولة قصيرة وهو يسجّل، ليقيّمها اللابتوب.",
+      "walk-start": "ابدأ", "walk-next": "التالي", "walk-stop": "أوقف الجولة", "walk-done": "انتهت الجولة. حُفظت على اللابتوب باسم",
+      "walk-step": "الخطوة", "walk-of": "من", "walk-ask": "اسأل:", "walk-none": "لا توجد جولات على اللابتوب (eval/walks).", "walk-stream": "شغّل الكاميرا أولاً.",
+    },
+  };
+  const uiLang = () => {
+    const chosen = store.get("basir-ask-lang");
+    if (chosen === "ar" || chosen === "en") return chosen;
+    return (navigator.language || "en").toLowerCase().startsWith("ar") ? "ar" : "en";
+  };
+  const t = (key) => STRINGS[uiLang()][key] ?? STRINGS.en[key] ?? key;
+  function applyLang() {
+    const lang = uiLang();
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+    for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
+    if (!recording) $("record").textContent = t("record");
+    if (mode) { setStreamText(reconnectStarted ? t("reconnecting") : statusLine()); $("mode-text").textContent = resumeAR ? t("ar-paused") : modeText(); }
+  }
+  window.BasirI18n = { t, apply: () => applyLang(), lang: uiLang };
+
+  // ---- keep the screen on while streaming or listening (phone/ask.js uses it too) ------
+  const wake = {
+    reasons: new Set(), lock: null,
+    async update() {
+      const want = this.reasons.size > 0 && document.visibilityState === "visible";
+      if (want && !this.lock && navigator.wakeLock) {
+        try {
+          this.lock = await navigator.wakeLock.request("screen");
+          this.lock.addEventListener("release", () => { this.lock = null; });
+        } catch (e) { /* low battery mode or no permission: the screen may dim */ }
+      } else if (!want && this.lock) { this.lock.release(); this.lock = null; }
+    },
+    hold(reason) { this.reasons.add(reason); this.update(); },
+    release(reason) { this.reasons.delete(reason); this.update(); },
+  };
+  window.BasirWake = wake;
+
+  // ---- battery and CPU load (Chrome on Android) ----------------------------------------
+  let battery = null, pressure = null;
+  if (navigator.getBattery) navigator.getBattery().then((b) => { battery = b; showHealth(); b.addEventListener("levelchange", showHealth); b.addEventListener("chargingchange", showHealth); }).catch(() => {});
+  if ("PressureObserver" in window) {
+    try { new PressureObserver((records) => { pressure = records[records.length - 1].state; showHealth(); }).observe("cpu", { sampleInterval: 2000 }); } catch (e) { /* not allowed here */ }
+  }
+  function showHealth() {
+    const low = battery && battery.level < 0.2 && !battery.charging;
+    const hot = pressure === "serious" || pressure === "critical";
+    $("battery").textContent = battery ? `${Math.round(battery.level * 100)}%${battery.charging ? " ⚡" : ""}` : "–";
+    const warn = [low ? `Battery low (${Math.round(battery.level * 100)}%): plug the phone in for long sessions.` : "",
+                  hot ? "The phone is working hard (hot): the frame rate is lowered." : ""].filter(Boolean).join(" ");
+    for (const id of ["warn", "overlay-warn"]) { $(id).textContent = warn; $(id).hidden = !warn; }
+  }
 
   const model = (navigator.userAgentData && navigator.userAgentData.platform) || (navigator.userAgent.match(/;\s*([^;)]+)\s+Build/) || [])[1] || "phone";
   let device = store.get("basir-device");
   if (!device) { device = `phone-${Math.random().toString(36).slice(2, 6)}`; store.set("basir-device", device); }
   $("who").textContent = `${model} · ${device}`;
 
+  // ---- Settings panel ----------------------------------------------------------------
+  let settingsOpener = null;
+  function openSettings(e) {
+    settingsOpener = e && e.currentTarget;
+    $("settings").hidden = false;
+    // colour-only phones: the one-time distance calibration (docs/32)
+    $("calibration").hidden = mode !== "camera";
+    if (mode === "camera" && ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "calibration_status" }));
+    $("close-settings").focus();
+  }
+  function closeSettings() {
+    if ($("settings").hidden) return;
+    $("settings").hidden = true;
+    if (settingsOpener && settingsOpener.isConnected) settingsOpener.focus();
+  }
+  $("open-settings").addEventListener("click", openSettings);
+  $("overlay-settings").addEventListener("click", openSettings);
+  $("close-settings").addEventListener("click", closeSettings);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSettings(); });
+  // While streaming the panel has to be inside #overlay to be visible in AR; otherwise it belongs to the page.
+  const placeSettings = (inOverlay) => (inOverlay ? $("overlay") : document.body).appendChild($("settings"));
+
   function show(id) {
     for (const s of ["connecting", "pairing", "ready", "streaming", "error"]) $(`s-${s}`).hidden = s !== id;
   }
-  function fail(text) { $("error-text").textContent = text; show("error"); }
+  function fail(text) { $("error-text").textContent = text; show("error"); $("s-ask").hidden = true; }
 
   // ---- pairing ------------------------------------------------------------
   async function pairFlow() {
@@ -42,17 +182,29 @@
 
   async function ready() {
     show("ready");
+    $("s-ask").hidden = false;  // asking works once paired, streaming or not (phone/ask.js)
     let ar = false;
     try { ar = !!(navigator.xr && await navigator.xr.isSessionSupported("immersive-ar")); } catch (e) {}
+    // One primary Start: AR when the phone has it, the camera otherwise (and then no word about AR).
     $("start-ar").hidden = !ar;
-    $("ready-text").textContent = ar
-      ? "This phone is paired and supports AR: stream colour, depth and its position, so the laptop can build the 3D map."
-      : "This phone is paired. Its browser has no AR (WebXR), so it can send colour only.";
-    $("ar-note").textContent = ar ? "AR needs Google Play Services for AR (ARCore). Depth needs a phone with the ARCore Depth API." : "For depth and the 3D map use Chrome on an ARCore phone.";
+    $("start-camera").className = ar ? "link" : "primary";
+    $("start-camera").dataset.i18n = ar ? "camera-only" : "start";
+    $("start-camera").textContent = t($("start-camera").dataset.i18n);
+    $("ar-note").textContent = ar ? "AR needs Google Play Services for AR (ARCore). Depth needs a phone with the ARCore Depth API." : "This browser has no WebXR AR: colour only, depth estimated by the laptop.";
   }
 
   // ---- wire protocol v2 -------------------------------------------------------
   let ws = null, seq = 0, sent = 0, sentTimes = [], busy = false;
+  const sentRotations = new Map();  // frame seq -> the gyroscope rotation sent with it (docs/39)
+  let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null, skipped = 0;
+  let reconnectStarted = 0, reconnectTimer = null, adaptTimer = null, statusTimer = null;
+  let recording = false, recSession = null, recWalk = null, recTimer = null;
+  const streaming = () => !!(session || stream || resumeAR);
+
+  function setStreamText(text) { if ($("overlay-text").textContent !== text) $("overlay-text").textContent = text; }
+  // The one status line while streaming: plain words, and where the depth comes from.
+  const statusLine = () => sensorsMsg || t(mode === "ar" && hasDepthMode ? "stream-depth" : "stream-laptop");
+
   function openSocket() {
     return new Promise((resolve, reject) => {
       // The token goes in the first message, never in the URL (URLs end up in server logs).
@@ -63,16 +215,144 @@
       socket.onerror = () => reject(new Error("connection failed"));
       socket.onmessage = (e) => {
         const m = JSON.parse(e.data);
-        if (m.latency_ms !== undefined) $("latency").textContent = Math.round(m.latency_ms);
+        if (m.latency_ms !== undefined) { latency = m.latency_ms; $("latency").textContent = Math.round(m.latency_ms); }
+        if (m.type === "recording") onRecording(m);
+        if (m.type === "calibration") onCalibration(m);
+        if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
+        // the guided walk (phone/walk.js) listens to its own replies and to the recording's state
+        if (m.type === "walks" || m.type === "marked" || m.type === "recording") {
+          window.dispatchEvent(new CustomEvent("basir-stream-message", { detail: m }));
+        }
       };
       socket.onclose = (e) => {
         if (ws !== socket) return;
-        stop();
-        if (e.code === 1008) { store.del("basir-token"); fail("The laptop no longer knows this phone, or its token expired. Tap Try again to pair it again."); }
-        else fail(`The connection closed (${e.code}). Tap Try again.`);
+        ws = null;
+        if (e.code === 1008) {
+          stop();
+          store.del("basir-token");
+          return fail("The laptop no longer knows this phone, or its token expired. Tap Try again to pair it again.");
+        }
+        if (e.code === 4001) { stop(); return fail("This phone connected again from another tab or page, which took over the stream."); }
+        if (!streaming()) { stop(); return fail(`The connection closed (${e.code}). Tap Try again.`); }
+        reconnect();  // Wi-Fi dropped or the laptop restarted: keep the camera running and retry
       };
     });
   }
+
+  function reconnect() {
+    if (!reconnectStarted) reconnectStarted = performance.now();
+    if (performance.now() - reconnectStarted > RECONNECT_FOR_MS) { stop(); return fail("Lost the laptop for 3 minutes. Check the Wi-Fi and tap Try again."); }
+    const delay = Math.min(10000, 1000 * 2 ** Math.floor((performance.now() - reconnectStarted) / 15000));
+    setStreamText(t("reconnecting"));
+    $("mode-text").textContent = "Reconnecting to the laptop… (the camera keeps running)";
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(async () => {
+      if (!streaming()) return;
+      try {
+        ws = await openSocket();
+        reconnectStarted = 0;
+        $("mode-text").textContent = modeText();
+        setStreamText(statusLine());
+        if (recording) ws.send(JSON.stringify({ type: "record", on: true, session: recSession, walk: recWalk || undefined }));  // resume the same folder
+        sendStatus();
+      } catch (e) { reconnect(); }
+    }, delay);
+  }
+
+  // Lower the frame rate when the laptop falls behind, the upload backs up or the phone runs hot;
+  // raise it again slowly when things are fine. In camera mode the laptop's tracker keeps only the newest frame,
+  // so a busy GPU is no reason to slow down: fewer frames only make it lose its place (the 2026-12-10 walk fell to
+  // 2 frames a second while questions ran). There only the upload and the phone's heat lower it, to 5 at least
+  // unless the phone is hot.
+  function adapt() {
+    const buffered = ws ? ws.bufferedAmount : 0;
+    const hot = pressure === "serious" || pressure === "critical";
+    const slow = mode === "camera" ? false : latency !== null && latency > 600;
+    const floor = mode === "camera" && !hot && buffered <= 256 * 1024 ? CAMERA_MIN_FPS : MIN_FPS;
+    if (slow || buffered > 256 * 1024 || hot) fps = Math.max(floor, fps * 0.7);
+    else if ((latency === null || latency < 300) && buffered < 64 * 1024) fps = Math.min(maxFps, fps + 0.5);
+    $("fps-target").textContent = fps.toFixed(1);
+  }
+
+  let streamSince = 0, sensorsWarned = false, sensorsMsg = "";
+  function sendStatus() {
+    if (!ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({ type: "status", battery: battery ? battery.level : null, charging: battery ? battery.charging : null,
+                             pressure, fps_target: Math.round(fps * 10) / 10, mode, skipped,
+                             rotation_source: rotationSource, sensors }));
+    // Camera mode without any motion sensor: say so on screen, once, with how to turn them on.
+    if (mode === "camera" && rotationSource === "none" && !sensorsWarned && Date.now() - streamSince > 5000) {
+      sensorsWarned = true;
+      sensorsMsg = sensors.secure
+        ? "Motion sensors are off: directions after a turn can't be trusted. Chrome: ⋮ → Site settings → Motion sensors → Allow, then reload."
+        : "Motion sensors need a secure page: open the https:// address and reload.";
+      setStreamText(statusLine());
+    }
+    if (sensorsMsg && rotationSource !== "none") { sensorsMsg = ""; setStreamText(statusLine()); }
+  }
+
+  function streamStarted(kind) {
+    streamSince = Date.now(); sensorsWarned = false;
+    mode = kind; maxFps = kind === "ar" ? AR_FPS : CAMERA_FPS; fps = maxFps; latency = null;
+    wake.hold("stream");
+    clearInterval(adaptTimer); clearInterval(statusTimer);
+    adaptTimer = setInterval(adapt, ADAPT_EVERY_MS);
+    statusTimer = setInterval(sendStatus, STATUS_EVERY_MS);
+    sendStatus();
+    adapt();
+    $("record").hidden = false;
+    setStreamText(statusLine());
+    placeSettings(true);
+    $("overlay").classList.toggle("camera", kind === "camera");
+    $("overlay").hidden = false;
+    window.dispatchEvent(new CustomEvent("basir-stream", { detail: { on: true, mode: kind } }));
+  }
+
+  // ---- depth calibration (colour-only): stand a measured distance from a wall, tap Measure ----
+  $("cal-measure").addEventListener("click", () => {
+    const distance = parseFloat($("cal-distance").value);
+    if (!ws || ws.readyState !== 1 || !(distance > 0)) return;
+    $("cal-measure").disabled = true;
+    $("cal-status").textContent = t("cal-busy");
+    ws.send(JSON.stringify({ type: "calibrate", distance_m: distance }));
+  });
+  function onCalibration(m) {
+    $("cal-measure").disabled = false;
+    if (m.ok && m.scale) {
+      const was = m.was !== undefined && m.was !== null ? ` (${t("cal-was")} ${Number(m.was).toFixed(2)})` : "";
+      $("cal-status").textContent = `${t("cal-done")} ${Number(m.scale).toFixed(2)}${was}`;
+    }
+    else $("cal-status").textContent = m.why ? `${t("cal-fail")}: ${m.why}` : t("cal-none");
+    try { navigator.vibrate?.(m.ok ? [40, 40, 120] : [80, 40, 80]); } catch (e) { /* not supported */ }
+  }
+
+  // ---- recording on the laptop, in the TUM layout (colour only, or colour + depth + pose) ---
+  function toggleRecord() {
+    if (!ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify(recording ? { type: "record", on: false } : { type: "record", on: true }));
+  }
+  function onRecording(m) {
+    recording = !!m.on;
+    if (m.session && m.on) { recSession = m.session; recWalk = m.walk || null; }
+    $("record").classList.toggle("on", recording);
+    $("record").textContent = recording ? `${t("recording")} · ${m.frames || 0}` : t("record");
+    $("rec-dot").hidden = !recording;
+    let text = "";
+    if (m.error) text = `Recording: ${m.error}`;
+    else if (recording) text = `Recording ${m.session}: ${m.frames} frames${m.colour_only ? " (colour only)" : ""}, ${Math.round(m.seconds)} s${m.dropped ? `, ${m.dropped} dropped (laptop disk too slow)` : ""}`;
+    else if (m.session) text = `Saved ${m.frames} frames to ${m.folder} on the laptop.`;
+    $("rec-text").textContent = text; $("rec-text").hidden = !text;
+    clearInterval(recTimer);
+    if (recording) recTimer = setInterval(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "record_status" })); }, 2000);
+    else { recSession = null; recWalk = null; }
+  }
+  // For phone/walk.js (docs/40): send a control message on the stream socket, and what the stream is doing.
+  window.BasirStream = {
+    send(body) { if (!ws || ws.readyState !== 1) return false; ws.send(JSON.stringify(body)); return true; },
+    streaming: () => streaming() && !!mode,
+    recording: () => recording,
+    session: () => recSession,
+  };
 
   function message(header, jpeg, depth) {
     if (depth) header.jpeg_bytes = jpeg.byteLength;
@@ -86,39 +366,139 @@
   }
 
   function send(header, jpeg, depth) {
-    if (!ws || ws.readyState !== 1 || ws.bufferedAmount > MAX_BUFFERED) return;
+    if (!ws || ws.readyState !== 1 || ws.bufferedAmount > MAX_BUFFERED) { skipped++; return; }
+    if (header.rotation) {  // docs/39: the exact arrow turns by how far the phone turned since this frame
+      sentRotations.set(seq, header.rotation);
+      if (sentRotations.size > 200) sentRotations.delete(sentRotations.keys().next().value);
+    }
     ws.send(message({ seq: seq++, timestamp: performance.now() / 1000, ...header }, jpeg, depth));
     sent++;
     const now = performance.now();
     sentTimes = sentTimes.filter((t) => now - t < 2000).concat(now);
     $("sent").textContent = sent;
     $("fps").textContent = (sentTimes.length / 2).toFixed(1);
-    $("overlay-text").textContent = `Streaming · ${(sentTimes.length / 2).toFixed(1)} frames/s · latency ${$("latency").textContent} ms`;
   }
 
   const jpegOf = (canvas) => new Promise((ok) => canvas.toBlob((b) => b.arrayBuffer().then(ok), "image/jpeg", 0.7));
 
+  // ---- gravity (docs/32): which way is up in the camera picture, so the laptop never has to assume the phone
+  // was held level. accelerationIncludingGravity points up at rest (device axes: x right, y to the top, z out of
+  // the screen); turned by the screen rotation, then into OpenCV camera axes (x right, y down, z out of the back).
+  let gravity = null, gSmooth = null;
+  // What the motion sensors do, sent with each status (docs/38): a walk with none of them gives rough directions.
+  const sensors = { secure: window.isSecureContext, motion_events: 0, rate: false, accel: false, sensor_error: null };
+  window.addEventListener("devicemotion", (ev) => {
+    sensors.motion_events += 1;
+    sensors.rate = sensors.rate || !!(ev.rotationRate && ev.rotationRate.alpha != null);
+    sensors.accel = sensors.accel || !!(ev.accelerationIncludingGravity && ev.accelerationIncludingGravity.x != null);
+    const a = ev.accelerationIncludingGravity;
+    if (!a || a.x == null) return;
+    gSmooth = gSmooth ? gSmooth.map((v, i) => 0.85 * v + 0.15 * [a.x, a.y, a.z][i]) : [a.x, a.y, a.z];
+    const n = Math.hypot(...gSmooth);
+    if (n < 5 || n > 15) return;  // shaking or falling: no clean gravity now
+    const th = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+    const [x, y, z] = gSmooth.map((v) => v / n);
+    const xs = x * Math.cos(th) - y * Math.sin(th), ys = x * Math.sin(th) + y * Math.cos(th);
+    gravity = [xs, -ys, -z].map((v) => Math.round(v * 1e4) / 1e4);
+  });
+  // ---- rotation (docs/32): how the phone is turned, from its gyroscope, so the laptop knows how far it turned while
+  // its tracker was lost. A unit quaternion [x, y, z, w] of the screen's axes in a reference frame of the phone's
+  // own; only differences between two frames are used. RelativeOrientationSensor where Chrome allows it, else the
+  // gyroscope's rotation rate from devicemotion, integrated here.
+  let rotation = null, rotationSource = "none", qInt = [0, 0, 0, 1], lastMotion = null;
+  const qmul = (a, b) => [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+  const qround = (q) => { const n = Math.hypot(...q) || 1; return q.map((v) => Math.round(v / n * 1e5) / 1e5); };
+  try {
+    if ("RelativeOrientationSensor" in window) {
+      const sensor = new RelativeOrientationSensor({ frequency: 30, referenceFrame: "screen" });
+      sensor.addEventListener("reading", () => { if (sensor.quaternion) { rotation = qround(sensor.quaternion); rotationSource = "sensor"; } });
+      sensor.addEventListener("error", (ev) => {
+        sensors.sensor_error = (ev.error && (ev.error.name || ev.error.message)) || "error";
+        if (rotationSource === "sensor") rotationSource = "none";
+        rotation = null;
+      });
+      sensor.start();
+    } else sensors.sensor_error = "not in this browser";
+  } catch (e) { sensors.sensor_error = e.name || String(e); /* not allowed here: the rotation rate below */ }
+  window.addEventListener("devicemotion", (ev) => {
+    if (rotationSource === "sensor") return;
+    const r = ev.rotationRate;
+    const now = performance.now();
+    if (!r || r.alpha == null || lastMotion === null) { lastMotion = now; return; }
+    const dt = Math.min(0.1, (now - lastMotion) / 1000);
+    lastMotion = now;
+    // degrees/s about the device's z (alpha), x (beta) and y (gamma) axes, turned into the screen's axes
+    const th = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+    const wx = r.beta * Math.cos(th) - r.gamma * Math.sin(th), wy = r.beta * Math.sin(th) + r.gamma * Math.cos(th);
+    const w = [wx, wy, r.alpha].map((v) => v * Math.PI / 180);
+    const angle = Math.hypot(...w) * dt;
+    if (angle > 1e-9) {
+      const s = Math.sin(angle / 2) / (Math.hypot(...w) || 1);
+      qInt = qmul(qInt, [w[0] * s, w[1] * s, w[2] * s, Math.cos(angle / 2)]);
+    }
+    rotation = qround(qInt);
+    rotationSource = "gyroscope";
+  });
+
+  // docs/39: what ask.js needs to turn the exact arrow between the laptop's answers, at screen rate: the rotation
+  // now, the one sent with a frame, and which way is up in screen axes (x right, y up, z out of the screen).
+  window.basirPose = {
+    rotation: () => rotation,
+    at: (s) => sentRotations.get(s) || null,
+    up: () => (gravity ? [gravity[0], -gravity[1], -gravity[2]] : [0, 1, 0]),
+    source: () => rotationSource,
+    askMotion: () => askMotion(),
+  };
+
+  async function askMotion() {  // iOS asks first; Android allows it
+    try { if (typeof DeviceMotionEvent !== "undefined" && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (e) { /* refused: no gravity */ }
+  }
+
   // ---- camera only (any browser) ----------------------------------------------
-  let stream = null, timer = null;
+  let stream = null, timer = null, resumeAR = false, hasDepthMode = false;
+  const modeText = () => (mode === "ar" ? `AR: colour${hasDepthMode ? ", depth" : ""} and position.` : "Camera: colour only; depth estimated by the laptop.");
+  const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
   async function startCamera() {
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
-      ws = await openSocket();
+      askMotion();
+      stream = await openCamera();
+      if (!ws) ws = await openSocket();
     } catch (e) { return fail(`Could not start the camera (${e.message}).`); }
     const video = $("video");
     video.srcObject = stream; video.hidden = false; await video.play();
     const canvas = document.createElement("canvas");
-    $("mode-text").textContent = "Camera: colour only (no depth or position).";
+    mode = "camera";
+    $("mode-text").textContent = modeText();
     $("depth").textContent = "none";
     show("streaming");
-    timer = setInterval(async () => {
-      if (busy || !video.videoWidth) return;
-      busy = true;
-      canvas.width = COLOUR_WIDTH; canvas.height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
-      canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-      send({}, await jpegOf(canvas), null);
-      busy = false;
-    }, 1000 / CAMERA_FPS);
+    streamStarted("camera");
+    const tick = async () => {
+      if (!stream) return;
+      if (!busy && video.videoWidth) {
+        busy = true;
+        canvas.width = COLOUR_WIDTH; canvas.height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
+        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+        const turn = rotation;  // read at capture, before the encode
+        send({ ...(gravity ? { gravity } : {}), ...(turn ? { rotation: turn } : {}) }, await jpegOf(canvas), null);
+        busy = false;
+      }
+      timer = setTimeout(tick, 1000 / fps);
+    };
+    tick();
+  }
+
+  // The camera track usually ends while the page is in the background: reopen it on return.
+  async function restoreCamera() {
+    const track = stream && stream.getVideoTracks()[0];
+    if (!track || track.readyState !== "ended") return;
+    try {
+      stream = await openCamera();
+      const video = $("video"); video.srcObject = stream; await video.play();
+    } catch (e) { stop(); fail(`Could not reopen the camera (${e.message}).`); }
   }
 
   // ---- WebXR AR: colour (camera-access), depth (depth-sensing), pose -------------
@@ -160,6 +540,48 @@
     return new ImageData(target.pixels, width, height);
   }
 
+  // ---- Phase 4 guidance: draw the target where it is right now (phone/ask.js sets window.BasirGuide) ----
+  // The target's position is in this AR session's world (the frames' poses), so the phone projects it itself
+  // every animation frame: no lag, no server work. The mask polygon comes in sent-frame pixels.
+  function drawGuide(view) {
+    const canvas = $("guide-canvas"), g = window.BasirGuide;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1, W = innerWidth * dpr, H = innerHeight * dpr;
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, W, H);
+    if (!g || !g.target) return;
+    const [x, y, z] = g.target, m = view.transform.inverse.matrix, p = view.projectionMatrix;
+    const vx = m[0] * x + m[4] * y + m[8] * z + m[12], vy = m[1] * x + m[5] * y + m[9] * z + m[13];
+    const vz = m[2] * x + m[6] * y + m[10] * z + m[14];
+    const cx = p[0] * vx + p[8] * vz, cy = p[5] * vy + p[9] * vz, cw = -vz;  // perspective: w = -z_view
+    const front = vz < 0;
+    const sx = (cx / cw + 1) / 2 * W, sy = (1 - cy / cw) / 2 * H;
+    const found = g.mask && performance.now() - g.mask.at < 3000;
+    if (found && g.mask.polygon.length >= 3) {
+      const [fw, fh] = g.mask.size;
+      ctx.beginPath();
+      g.mask.polygon.forEach(([px, py], i) => (i ? ctx.lineTo(px / fw * W, py / fh * H) : ctx.moveTo(px / fw * W, py / fh * H)));
+      ctx.closePath();
+      ctx.fillStyle = "rgba(34,197,94,.35)"; ctx.fill();
+      ctx.lineWidth = 4 * dpr; ctx.strokeStyle = "#22c55e"; ctx.stroke();
+    }
+    const margin = 40 * dpr;
+    if (front && sx > margin && sx < W - margin && sy > margin && sy < H - margin) {
+      ctx.beginPath(); ctx.arc(sx, sy, 28 * dpr, 0, 2 * Math.PI);
+      ctx.lineWidth = 5 * dpr; ctx.strokeStyle = found ? "#22c55e" : "#facc15"; ctx.stroke();
+      return;
+    }
+    // Off screen (or behind): an arrow at the edge, pointing the way to turn.
+    let dx = (front ? 1 : -1) * (sx - W / 2), dy = (front ? 1 : -1) * (sy - H / 2);
+    if (!front && Math.abs(dx) < 1) dx = 1;
+    const k = Math.min((W / 2 - margin) / Math.abs(dx || 1), (H / 2 - margin) / Math.abs(dy || 1));
+    const ex = W / 2 + dx * k, ey = H / 2 + dy * k, a = Math.atan2(dy, dx);
+    ctx.save(); ctx.translate(ex, ey); ctx.rotate(a);
+    ctx.beginPath(); ctx.moveTo(24 * dpr, 0); ctx.lineTo(-16 * dpr, -18 * dpr); ctx.lineTo(-16 * dpr, 18 * dpr); ctx.closePath();
+    ctx.fillStyle = "#facc15"; ctx.fill(); ctx.restore();
+  }
+
   function intrinsics(p, width, height) {  // WebXR projection (column-major) -> pinhole, OpenCV image axes
     return { fx: p[0] * width / 2, fy: p[5] * height / 2, cx: (1 - p[8]) * width / 2, cy: (1 + p[9]) * height / 2, width, height };
   }
@@ -179,6 +601,10 @@
     return out;
   }
 
+  // Every AR start opens a new "local" space with a new origin: name it, so the laptop never compares positions
+  // from before a pause with positions after it (each origin gets its own memory session, docs/35).
+  const pageTag = Math.random().toString(36).slice(2, 8);
+  let arOrigin = 0, arWorld = null;
   async function startAR() {
     try {
       session = await navigator.xr.requestSession("immersive-ar", {
@@ -187,27 +613,48 @@
         depthSensing: { usagePreference: ["cpu-optimized"], dataFormatPreference: ["luminance-alpha", "float32"] },
         domOverlay: { root: $("overlay") },
       });
-      ws = await openSocket();
+      if (!ws) ws = await openSocket();
     } catch (e) { if (session) session.end(); return fail(`Could not start AR (${e.message}).`); }
+    resumeAR = false;
+    $("resume").hidden = true;
     $("overlay").hidden = false;
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl", { xrCompatible: true });
     await gl.makeXRCompatible();
     session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
     const space = await session.requestReferenceSpace("local");
+    arWorld = `xr_${pageTag}_${++arOrigin}`;
     const binding = typeof XRWebGLBinding === "function" ? new XRWebGLBinding(session, gl) : null;
     const glp = program(gl), target = {}, out = document.createElement("canvas");
     const hasDepth = (session.enabledFeatures || []).includes("depth-sensing");
-    $("mode-text").textContent = `AR: colour${hasDepth ? ", depth" : ""} and position.`;
+    hasDepthMode = hasDepth;
+    mode = "ar";
+    $("mode-text").textContent = modeText();
     $("depth").textContent = hasDepth ? "on" : "off";
     show("streaming");
+    if (recording === false) onRecording({ on: false });
+    streamStarted("ar");
     let last = 0;
-    session.addEventListener("end", () => { session = null; $("overlay").hidden = true; if (ws) stop(); });
+    session.addEventListener("end", () => {
+      session = null;
+      $("overlay").hidden = true;
+      if (!ws && !reconnectTimer) return;  // stop() ended it
+      if (document.visibilityState === "hidden" || performance.now() - hiddenAt < 3000) {
+        // Android ends AR when the page goes to the background; keep the connection (and the
+        // recording) and offer to resume: starting AR again needs a tap.
+        resumeAR = true;
+        $("resume").hidden = false;
+        $("mode-text").textContent = t("ar-paused");
+        return;
+      }
+      stop();
+    });
     session.requestAnimationFrame(function onFrame(time, frame) {
       if (!session) return;
       session.requestAnimationFrame(onFrame);
       const pose = frame.getViewerPose(space);
-      if (!pose || busy || time - last < 1000 / AR_FPS) return;
+      if (pose) drawGuide(pose.views[0]);
+      if (!pose || busy || time - last < 1000 / fps) return;
       const view = pose.views[0];
       if (!view.camera || !binding) return;
       last = time; busy = true;
@@ -225,7 +672,7 @@
           }
         } catch (e) { /* depth not ready yet */ }
       }
-      const header = { pose: poseCv(view.transform.matrix), intrinsics: intrinsics(view.projectionMatrix, w, h), depth: depthMeta };
+      const header = { pose: poseCv(view.transform.matrix), intrinsics: intrinsics(view.projectionMatrix, w, h), depth: depthMeta, world: arWorld };
       out.width = w; out.height = h;
       out.getContext("2d").putImageData(image, 0, 0);
       jpegOf(out).then((jpeg) => { send(header, jpeg, depth); busy = false; });
@@ -234,9 +681,22 @@
 
   function stop() {
     const socket = ws; ws = null;
-    if (socket) socket.close();
-    if (timer) clearInterval(timer);
-    timer = null;
+    if (socket) {
+      if (recording && socket.readyState === 1) socket.send(JSON.stringify({ type: "record", on: false }));
+      socket.close();
+    }
+    clearTimeout(timer); timer = null;
+    clearTimeout(reconnectTimer); reconnectTimer = null; reconnectStarted = 0;
+    clearInterval(adaptTimer); clearInterval(statusTimer); clearInterval(recTimer);
+    recording = false; recSession = null; recWalk = null; resumeAR = false; mode = null;
+    $("resume").hidden = true; $("rec-text").hidden = true;
+    $("record").hidden = true; $("record").classList.remove("on"); $("record").textContent = t("record");
+    $("rec-dot").hidden = true;
+    closeSettings();
+    placeSettings(false);
+    $("overlay").hidden = true;
+    window.dispatchEvent(new CustomEvent("basir-stream", { detail: { on: false } }));
+    wake.release("stream");
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null;
     if (session) session.end();
@@ -249,7 +709,15 @@
   $("start-camera").addEventListener("click", startCamera);
   $("stop").addEventListener("click", stop);
   $("overlay-stop").addEventListener("click", stop);
+  $("record").addEventListener("click", toggleRecord);
+  $("resume").addEventListener("click", startAR);
+  let hiddenAt = -1e9;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") hiddenAt = performance.now();
+    else { wake.update(); if (stream) restoreCamera(); }
+  });
   $("retry").addEventListener("click", pairFlow);
+  applyLang();
   if (!window.isSecureContext) fail("Open this page with https:// (the address the laptop shows), not http://.");
   else pairFlow();
 })();

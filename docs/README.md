@@ -14,16 +14,32 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 | [06 Experiment tracking and tracing](06-experiment-tracking.md) | MLflow experiments, standard tags, parent / child pipeline runs and their tag schema; Langfuse tracing |
 | [07 Pipelines](07-pipelines.md) | The Airflow DAG `phase0`, its tasks and retries, `run_pipeline.py`, `dag.json`, adding a DAG |
 | [08 Local stack](08-local-stack.md) | Docker Compose services and ports, native Docker Engine for the GPU, stack settings, Grafana dashboards and panel ids |
-| [09 Server and UI](09-server-and-ui.md) | FastAPI on :8000, the `/ws/stream/{device_id}` protocol, latest-frame queues, micro-batching, the GPU worker, `basir_*` metrics, the four pages |
+| [09 Server and UI](09-server-and-ui.md) | FastAPI on :18000, the `/ws/stream/{device_id}` protocol, latest-frame queues, micro-batching, the GPU worker, `basir_*` metrics, the four pages |
 | [10 Async processing](10-async-processing.md) | Why live frames use asyncio and pipelines use Airflow, and why not Celery |
 | [11 Testing and code quality](11-testing.md) | pytest and the `network` marker, fixtures, ruff, mypy, CI and pre-commit |
 | [12 Architecture and project structure](12-architecture.md) | Module map, the design rules, the file tree |
+| [25 The phone page](25-phone-page.md) | Hold-to-ask and hands-free Ask on the phone, recording sessions in the TUM layout (Phase 0b), reconnecting, wake lock, adaptive frame rate, battery and heat, resuming AR |
+| [26 Keyframe memory (Phase 1)](26-memory.md) | Keyframes from the stream, SigLIP 2 in pgvector, OWLv2 + SAM 2 at question time, "seen 3 min ago" with the picture, VRAM and timings |
+| [27 Spatial memory (Phase 3, on TUM)](27-spatial-memory.md) | 3D position from the SAM 2 mask + depth + pose, places 0.5 m apart, worlds and the up axis, directions from where you stand, the 3D map marker, the TUM evaluation (median 11 cm, bearings 100 % within 30°) |
+| [28 Latency](28-latency.md) | Where a question's time goes; models warm at start, "Let me look" at ~1 s, one mask, two-stage detection (1.57 → 0.63 s), required tool call for where-questions; what was tried and dropped (batching, smaller input, torch.compile, TensorRT) |
+| [29 Guidance (Phase 4, on TUM)](29-guidance.md) | After a found answer: live directions, "Found it" with the mask (OWLv2 + SAM 2 + depth, 3D check), tracking, "it may have moved"; the budget (SAM 2 video does not fit) and the evaluation (IoU 0.86, found ≤ 3 s 80 %, moved 100 %) |
+| [30 Smart querying (Phase 5)](30-smart-querying.md) | "The white book", "the chair with the teddy bear": attributes, near and place in the tool call, every box a candidate, SigLIP 2 attribute / near / place scores, the local Gemma picture check on close calls; TUM smoke set 93 % (baseline 57 %); the realme recording guide for the gate |
+| [31 The live pipeline under load (Phase 6)](31-live-load.md) | `load_live.py` (N phones + questions + guidance), the GPU worker's priority lock (question > guidance > live > keyframe), the shared guidance budget, no WebSocket compression; answers 1.3–1.6 s p50 at 1–4 phones, 2 keyframes/s at 4; py-spy profile; the native-app decision (not now) |
+| [32 Colour-only phones](32-colour-only.md) | Phones that send only colour: the depth / tracker benchmark (Depth Anything V2 Base + ORB/PnP chosen, RGB-D odometry dropped), the per-phone estimator, tracking segments, relocalising a session into the home world, the floor map + A* path, path guidance and the phone's guidance view |
+| [33 Objects and Guide me tabs](33-objects-guide.md) | The background object catalogue (80 nouns, idle GPU only, merged by label and 3D position, mask thumbnails), the Objects tab, the Guide me tab and its API |
+| [35 Independent phone sessions](35-separate-sessions.md) | `SEPARATE_SESSIONS` (on): each phone session has its own live map, world and memory scope; a phone's questions search only its own session, the Console all; no relocalisation into a shared home |
+| [36 Pipelines](36-pipelines.md) | Why the Pipelines tab showed only Phase 0; the colour-only evaluation pipeline (TUM + the newest phone recording at 4 Hz, gate), run on the laptop or from the tab |
+| [37 Detector benchmark](37-detector-benchmark.md) | Eleven open-vocabulary detectors on 100 hand-checked frames (TUM + realme), scan and question jobs; OWLv2 base best for questions and near-best for the scan; the scan uses OWLv2 since 2026-12-09, questions keep Grounding DINO (end-to-end 93 % vs ~79 %) |
+| [38 Reliable directions](38-directions.md) | Why the 2026-12-10 arrows pointed the wrong way (no motion sensors; 69° median error across a tracking drop vs 6° within one); trust levels with turn-and-find re-anchoring, shortest path along walked floor, one held action rule, every arrow checked against the camera; `scripts/eval_directions.py` |
+| [39 Exact heading](39-exact-heading.md) | One precise angle to move (+ = right), its uncertainty cone, turned at screen rate by the phone's gyroscope; tracking drops bridged by the gyroscope so guidance never says lost; motion sensors required; REST and WebSocket heading feed for a robot; accuracy gate median ≤ 5°, 95 % ≤ 15° |
+| [40 Guided walks and cues](40-guided-walks-and-cues.md) | A guided test walk on the phone: scripted steps spoken and marked in the recording, every Ask question saved with it, `score_walk.py` scores each step; the exact heading as sound (pitch, stereo side, on-track tick) and vibration patterns (right / left / behind), with Try the cues |
+| [34 The phone page, decluttered](34-phone-ui.md) | The UI review (low vision, voice first): one primary action per screen, a Settings panel for language / voice / hands-free / record / technical status, Settings + Stop in the stream view, Arabic right-to-left, 48 px+ targets, "depth estimated by the laptop", the hidden full-screen guidance placeholder |
+| [24 Ask: voice and text, Arabic and English](24-ask-voice.md) | Speech to text (Whisper), Gemma 4 on llama.cpp with the `find_object` tool, text to speech, barge-in, the phone's hold-to-ask button, GPU memory |
 
 ## Planned, not built
 
 | Page | Covers |
 |---|---|
-| [20 Phase 1: L1 temporal memory](20-planned-phase1-temporal-memory.md) | Keyframes, SigLIP embeddings in Qdrant, "seen 42 s ago" |
 | [21 Phases 2 to 5](21-planned-perception-memory-query.md) | Object-level memory, 3D spatial memory and directions, re-acquisition, smart querying |
 | [22 ARCore phone app](22-planned-arcore-phone-app.md) | The Android app that streams pose, depth and video to the server |
 | [23 Robot integration](23-planned-robot-integration.md) | ROS 2 and Nav2 paths to remembered objects |
@@ -33,12 +49,12 @@ One page per feature that's built, and a placeholder for each one that isn't. St
 | Phase | Status |
 |---|---|
 | 0 Setup: environment, TUM data, geometry, frame source, replay, point-cloud check, MLflow + Langfuse wiring, DVC, Airflow pipeline, local stack | **Built**, final visual check pending |
-| 1 L1 temporal memory: keyframes, SigLIP embeddings in Qdrant, "seen 42 s ago" answers, Gradio UI | Planned |
-| 2 Object-level memory: open-vocabulary detection, SAM masks, per-object embeddings, 2D fusion | Planned |
-| 3 L2 spatial memory: 3D object positions, 3D fusion, bearing + distance directions | Planned |
-| 4 Re-acquisition and segmentation: live guidance, "Found it!" mask, tracking, moved-object handling | Planned |
-| 5 Smart querying: LLM query parsing, hybrid retrieval, VLM reranking | Planned |
-| 6 Real-time live pipeline: ARCore phone app streaming to the laptop, async workers, latency budget | Server side built: multi-phone ingest, GPU worker, metrics and UI ([09](09-server-and-ui.md)); phone app planned |
+| 1 L1 temporal memory: keyframes, SigLIP embeddings in pgvector, query-time detection + SAM 2 mask, "seen 42 s ago" answers, Console Ask tab | **Built** ([26](26-memory.md)); the 30-query evaluation is pending |
+| 2 Small objects and speed: more frames searched, tile embeddings, ingest detection only if needed | The object catalogue and Objects tab are **built** ([33](33-objects-guide.md)); small-object tiling is planned |
+| 3 L2 spatial memory: 3D positions from mask + depth + pose, grouped sightings, bearing + distance directions | **Built on TUM** ([27](27-spatial-memory.md)): median 11 cm, bearings 100 % within 30°; the phone AprilTag home frame is next |
+| 4 Re-acquisition and segmentation: live guidance, "Found it!" mask, tracking, moved-object handling | **Built on TUM** ([29](29-guidance.md)), plus floor-path guidance and the Guide me tab ([32](32-colour-only.md), [33](33-objects-guide.md)) |
+| 5 Smart querying: LLM query parsing, hybrid retrieval, VLM reranking | **Built** ([30](30-smart-querying.md)); the realme gate waits on the recording |
+| 6 Real-time live pipeline: phone streaming to the laptop, async workers, latency budget | **Built** ([31](31-live-load.md)); colour-only phones estimated on the laptop ([32](32-colour-only.md)) |
 | 7 Robot integration: ROS 2, Nav2 paths (L3) | Planned |
 | 8 Evaluation and hardening (ongoing) | Planned |
 

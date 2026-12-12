@@ -18,7 +18,7 @@ loop each session
   eval -> src : open(session)
   loop frames at real-time speed
     src -> pipe : Frame{rgb, depth, K, pose (ground truth), t}
-    pipe -> store : keyframes → observations → tracks
+    pipe -> store : keyframes → embeddings in pgvector
   end
   eval -> gt : labelled objects + queries
   loop each query

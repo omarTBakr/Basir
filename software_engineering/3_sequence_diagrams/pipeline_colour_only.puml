@@ -1,0 +1,44 @@
+@startuml
+!include ../_style.iuml
+title Colour-only evaluation pipeline — runs on the laptop, shows in the Pipelines tab (as built, docs/36)
+autonumber "<b>0"
+
+actor User as user
+participant "Pipelines tab\n(POST /api/pipelines/colour_only/run)" as tab
+participant "scripts/run_pipeline.py colour_only" as cli
+participant "colour_only.run_locally" as run
+participant "basir.estimate.offline\nload_frames · cached_depths · replay" as off
+participant "MetricDepth\n(GPU, first run only)" as gpu
+database "outputs/depth_cache/*.npz" as cache
+database "MLflow\ncolour-only-pipeline" as ml
+
+user -> tab : Run colour-only eval
+alt a phone streams in camera mode, or a run is going
+  tab --> user : refused / "already running…"
+else
+  tab ->> cli : subprocess
+  tab --> user : running…
+end
+cli -> run : ColourOnlyParams(tum = fr1/desk + fr1/room, phone = newest recording)
+run -> ml : open_run(tags basir.pipeline = colour_only, workflow_id)\nartifacts dag.json, dag.mmd
+loop each step in DAG order (child run: basir.step, basir.depends_on, basir.status)
+  alt check_env
+    run -> ml : python, cuda, data folder
+  else replay_tum:<seq> / replay_phone:<recording>
+    run -> off : load_frames(root, 4 Hz)
+    off -> cache : depth for these timestamps?
+    opt missing
+      off -> gpu : estimate each frame
+      off -> cache : save
+    end
+    run -> off : replay(frames, depths, depth_scale = phone calibration)
+    off --> run : tracked share, segments, merges, longest run, ATE (TUM)
+    run -> ml : params + metrics
+  else gate
+    run -> run : TUM ATE ≤ 0.35 m, ≥ 90 % tracked;\nphone ≥ 85 % tracked, ≤ 4 separate maps
+    run -> ml : passed, missed
+  end
+end
+run -> ml : close_run(basir.status = succeeded | failed)
+tab -> ml : (refresh) runs tagged basir.pipeline + dag.json → stage graph
+@enduml

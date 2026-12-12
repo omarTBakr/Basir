@@ -1,0 +1,23 @@
+<h2>Memory</h2>
+{% if not on %}
+<p class="muted">The keyframe memory is off: {{ reason or "not started" }}. Basir answers "where is …?" only from what it remembered.</p>
+{% else %}
+<p class="muted">{{ keyframes }} keyframes remembered{% if queued %}, {{ queued }} waiting to be embedded{% endif %}{% if errors %}, <span class="bad">{{ errors }} errors</span>{% endif %}. Sharp, distinct frames are kept from every stream (about one a second while the view changes); ask "where is my …?" on the phone.</p>
+{% if sessions %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Session</th><th>Phone</th><th class="n">Keyframes</th><th>Last seen</th><th>Latest</th><th></th></tr></thead>
+  <tbody>
+  {% for s in sessions %}
+  <tr>
+    <td>{{ s.session }}</td><td>{{ s.device }}</td><td class="n">{{ s.keyframes }}</td>
+    <td>{{ ((now - s.last) / 60) | round | int }} min ago</td>
+    <td>{% for k in s.latest %}<img src="/memory/keyframes/{{ k }}.jpg" alt="" loading="lazy" style="height:36px;border-radius:4px;margin-right:3px">{% endfor %}</td>
+    <td><button class="btn" hx-post="/api/memory/sessions/{{ s.session }}/delete" hx-target="#memory" hx-confirm="Forget the {{ s.keyframes }} keyframes of {{ s.session }}?">Forget</button></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="muted">Nothing yet: start a stream on the phone.</p>
+{% endif %}
+{% endif %}

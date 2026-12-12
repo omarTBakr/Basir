@@ -14,13 +14,13 @@ import numpy as np
 import pytest
 
 from basir.api.framebus import QueuedFrame
-from basir.api.mapping import MapManager, frame_points
+from basir.api.mapping import MapManager, frame_points, smooth_surfaces
 from basir.api.phone_simulator import RecordedFrame, record
 from basir.api.protocol import encode_frame
 from basir.api.rgbd import unpack_points
 from basir.ingest.datasets.toy import TOY_BASE_DEPTH_M, create_toy_dataset
 from basir.ingest.sources.tum import TUMDatasetSource
-from basir.spatial.live_map import VoxelMap
+from basir.spatial.live_map import KeyframeGate, VoxelMap
 from tests.conftest import server_settings
 from utilities.config import get_settings
 
@@ -229,3 +229,260 @@ def test_reset_waits_for_a_running_fuse_step(
     assert kinds == ["points", "stats", "reset"]  # the whole fuse step, then the reset; never interleaved
     xyz, _ = unpack_points(messages[0])  # type: ignore[arg-type]
     assert np.isfinite(xyz).all()
+
+
+def test_a_found_object_is_marked_in_a_live_map_and_kept_for_new_viewers(tmp_path: Path) -> None:
+    maps = manager(tmp_path)
+    assert not maps.add_marker("nobody", "keys", [0, 0, 0], "now")  # no map: nothing to mark
+    session = maps.session("sim")
+    assert session is not None
+    viewer: asyncio.Queue[bytes | str] = asyncio.Queue(8)
+    session.subscribers.add(viewer)
+    assert maps.add_marker("sim", "teddy bear", [1.5, 0.8, 0.9], "1 minute ago")
+    sent = json.loads(viewer.get_nowait())  # type: ignore[arg-type]
+    assert sent["type"] == "marker" and sent["label"] == "teddy bear" and sent["xyz"] == [1.5, 0.8, 0.9]
+    assert [m["label"] for m in session.meta()["markers"]] == ["teddy bear"]
+    session.markers[0]["at"] -= 3600  # an hour later it is gone
+    assert session.meta()["markers"] == []
+
+
+def test_a_new_session_starts_the_phones_live_map_again(tmp_path: Path, toy_frames: list[RecordedFrame]) -> None:
+    async def scenario() -> None:
+        maps = manager(tmp_path)
+
+        async def fused(n: int) -> None:
+            for _ in range(200):
+                if maps.sessions["phone"].keyframes == n and maps.sessions["phone"].pending is None:
+                    return
+                await asyncio.sleep(0.01)
+            raise AssertionError("not fused")
+
+        maps.submit(queued(toy_frames[0], "phone"), "phone_phone_1")
+        await fused(1)
+        first = maps.sessions["phone"]
+        first.markers.append({"type": "marker", "label": "keys", "xyz": [0, 0, 0], "seen": "now", "at": time.time()})
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        first.subscribers.add(watcher)
+        maps.submit(queued(toy_frames[0], "phone"), "phone_phone_2")  # the phone reconnected: a new origin
+        await fused(1)
+        assert first.world == "phone_phone_2" and first.markers == [] and len(first.trail) == 1
+        messages = []
+        while not watcher.empty():
+            messages.append(watcher.get_nowait())
+        assert '{"type": "reset"}' in messages
+        await maps.stop()
+
+    asyncio.run(scenario())
+
+
+def test_depth_edges_are_left_out_of_the_map() -> None:
+    depth = np.full((20, 20), 1.0)
+    depth[:, 10:] = 3.0  # a table edge in front of a wall: pixels at the step would smear between the two
+    keep = smooth_surfaces(depth)
+    assert keep[5, 2] and keep[5, 15]
+    assert not keep[5, 9] and not keep[5, 10]  # both sides of the step
+    noisy = depth.copy()
+    noisy[4, 4] = 1.03  # 3 % off its neighbours: still one surface
+    assert smooth_surfaces(noisy)[4, 4]
+    assert not smooth_surfaces(np.zeros((3, 3))).any()  # no depth, nothing kept
+
+
+def test_the_map_meta_tells_viewers_which_way_is_up(tmp_path: Path, toy_frames: list[RecordedFrame]) -> None:
+    async def scenario() -> None:
+        from dataclasses import replace
+
+        maps = manager(tmp_path)
+        frame = queued(toy_frames[0], "phone")
+        frame = replace(frame, header=replace(frame.header, up=None))
+        maps.submit(frame, "w")
+        assert maps.sessions["phone"].meta()["up"] == [0.0, 1.0, 0.0]  # no up in the header: WebXR's +y
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        maps.sessions["phone"].subscribers.add(watcher)
+        maps.submit(replace(frame, header=replace(frame.header, up=[0.0, 0.0, 1.0])), "w")
+        assert maps.sessions["phone"].meta()["up"] == [0.0, 0.0, 1.0]  # meta always has the latest...
+        assert watcher.empty()  # ...but viewers hear of it at most every 2 s
+        session = maps.sessions["phone"]
+        assert session.up_sent is not None
+        session.up_sent = (session.up_sent[0], session.up_sent[1] - 10)
+        maps.submit(replace(frame, header=replace(frame.header, up=[0.0, 0.0, 1.0])), "w")
+        assert json.loads(watcher.get_nowait()) == {"type": "up", "up": [0.0, 0.0, 1.0]}  # 2 s later: sent
+        session.up_sent = (session.up_sent[0], session.up_sent[1] - 10)
+        maps.submit(replace(frame, header=replace(frame.header, up=[0.0, 0.01, 1.0])), "w")
+        assert watcher.empty()  # turned less than 2 degrees: not sent
+        await maps.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_short_tracking_loss_keeps_the_map_on_screen(tmp_path: Path, toy_frames: list[RecordedFrame]) -> None:
+    async def scenario() -> None:
+        maps = manager(tmp_path, map_switch_keyframes=2, map_keyframe_m=0.0, map_keyframe_deg=0.0)
+
+        async def settle() -> None:
+            for _ in range(200):
+                if maps.sessions["phone"].pending is None:
+                    await asyncio.sleep(0.05)
+                    return
+                await asyncio.sleep(0.01)
+
+        for f in toy_frames[:2]:
+            maps.submit(queued(f, "phone"), "s")
+            await settle()
+        session = maps.sessions["phone"]
+        shown = len(session.vmap)
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        session.subscribers.add(watcher)
+        maps.submit(queued(toy_frames[2], "phone"), "s.s1")  # lost: a new segment, its first keyframe
+        await settle()
+        assert session.world == "s" and len(session.vmap) == shown and "s.s1" in session.background
+        assert not any(m == '{"type": "reset"}' for m in _drain_all(watcher))  # nothing wiped on screen
+        maps.submit(queued(toy_frames[0], "phone"), "s.s1")  # two keyframes, but no bigger than the map on screen
+        await settle()
+        assert session.world == "s" and not any(m == '{"type": "reset"}' for m in _drain_all(watcher))
+        maps.submit(queued(toy_frames[1], "phone"), "s.s1")  # now it shows more than "s": it takes the screen
+        await settle()
+        assert session.world == "s.s1" and "s" in session.background
+        messages = _drain_all(watcher)
+        assert messages[0] == '{"type": "reset"}' and json.loads(messages[1])["type"] == "meta"
+        await maps.stop()
+
+    asyncio.run(scenario())
+
+
+def test_a_segment_that_merges_back_is_folded_into_the_map_on_screen(
+    tmp_path: Path, toy_frames: list[RecordedFrame]
+) -> None:
+    async def scenario() -> None:
+        maps = manager(tmp_path, map_switch_keyframes=2, map_keyframe_m=0.0, map_keyframe_deg=0.0)
+
+        async def settle() -> None:
+            for _ in range(200):
+                session = maps.sessions["phone"]
+                if session.pending is None and not session.merges:
+                    await asyncio.sleep(0.05)
+                    return
+                await asyncio.sleep(0.01)
+
+        for f in toy_frames[:2]:
+            maps.submit(queued(f, "phone"), "s")
+            await settle()
+        session = maps.sessions["phone"]
+        before, keyframes = session.vmap.shown_count(), session.keyframes
+        maps.submit(queued(toy_frames[2], "phone"), "s.s1")  # lost: a segment off screen
+        await settle()
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        session.subscribers.add(watcher)
+        shift = np.eye(4)
+        shift[0, 3] = 5.0  # the tracker found segment 1 lies 5 m along x in "s"
+        maps.merge("phone", "s.s1", "s", shift)
+        await settle()
+        assert session.world == "s" and "s.s1" not in session.background
+        assert session.vmap.shown_count() > before and session.keyframes == keyframes + 1
+        messages = _drain_all(watcher)
+        assert '{"type": "reset"}' not in messages  # folded in: nothing wiped on screen
+        points = [m for m in messages if isinstance(m, bytes)]
+        assert points and json.loads(next(m for m in messages if isinstance(m, str)))["type"] == "meta"
+        xyz, _ = unpack_points(points[0])
+        assert float(np.min(xyz[:, 0])) > 3.0  # the new voxels were moved into "s"'s frame
+        await maps.stop()
+
+    asyncio.run(scenario())
+
+
+def test_the_largest_background_map_is_never_dropped() -> None:
+    from basir.api.mapping import WorldMap, _trim
+
+    def world(points: int) -> WorldMap:
+        vmap = VoxelMap(0.1, 10_000, 1)
+        vmap.insert(np.arange(points * 3, dtype=np.float64).reshape(points, 3), np.zeros((points, 3), np.uint8))
+        return WorldMap(vmap, KeyframeGate(0.0, 0.0))
+
+    background = {"big": world(50), **{f"s{i}": world(i + 1) for i in range(8)}}
+    _trim(background, keep=3)
+    assert set(background) == {"big", "s7", "s6"}
+
+
+def test_absorbing_a_voxel_map_keeps_its_observation_counts() -> None:
+    a, b = VoxelMap(0.1, 1000, min_obs=2), VoxelMap(0.1, 1000, min_obs=2)
+    p = np.array([[0.05, 0.05, 0.05]])
+    c = np.array([[200, 100, 0]], np.uint8)
+    b.insert(p, c)
+    b.insert(p, c)  # seen twice in segment b: shown there
+    a.insert(p + np.array([1.0, 0.0, 0.0]), c)  # seen once in a, where b's voxel lands after the move below
+    shift = np.eye(4)
+    shift[0, 3] = 1.0
+    shown = a.absorb(b, shift)
+    assert a.shown_count() == 1 and len(shown) == 1
+    xyz, rgb = a.points(shown)
+    assert xyz[0] == pytest.approx([1.05, 0.05, 0.05], abs=1e-6) and list(rgb[0]) == [200, 100, 0]
+
+
+def _drain_all(queue: asyncio.Queue[bytes | str]) -> list[bytes | str]:
+    items = []
+    while not queue.empty():
+        items.append(queue.get_nowait())
+    return items
+
+
+def test_a_slow_viewer_loses_text_before_points() -> None:
+    from basir.api.mapping import MapSession
+
+    session = MapSession("p", VoxelMap(0.02, 100), KeyframeGate(0.05, 5))
+    queue: asyncio.Queue[bytes | str] = asyncio.Queue(3)
+    session.subscribers.add(queue)
+    session.broadcast(b"P1")
+    session.broadcast("stats")
+    session.broadcast("stats")
+    session.broadcast("stats")  # full: text dropped, quietly
+    session.broadcast(b"P2")  # full of text: the text goes, the points stay
+    assert _drain_all(queue) == [b"P1", b"P2"]
+    for _ in range(3):
+        session.broadcast(b"P")
+    session.broadcast(b"P")  # full of points: only now a resync
+    assert _drain_all(queue) == ['{"type": "resync"}']
+
+
+def test_a_merge_correction_moves_a_chained_segment_s_points_and_the_camera_goes_out_every_frame(
+    tmp_path: Path, toy_frames: list[RecordedFrame]
+) -> None:
+    """Colour-only chained segments share the session's world; a merge that measures one segment's anchor moves the
+    points it fused (they were placed by a guess), instead of leaving them doubled (2026-12-10 walk)."""
+    from dataclasses import replace
+
+    async def scenario() -> None:
+        maps = manager(tmp_path, map_keyframe_m=0.0, map_keyframe_deg=0.0)
+
+        async def settle() -> None:
+            for _ in range(200):
+                session = maps.sessions["phone"]
+                if session.pending is None and not session.corrections:
+                    await asyncio.sleep(0.05)
+                    return
+                await asyncio.sleep(0.01)
+
+        frames = [replace(queued(f, "phone"), header=replace(f.header, estimated=True)) for f in toy_frames]
+        watcher: asyncio.Queue[bytes | str] = asyncio.Queue()
+        maps.submit(frames[0], "s", "s")
+        await settle()
+        session = maps.sessions["phone"]
+        assert session.vmap.min_obs == 1  # estimated depth: shown at the first hit
+        session.subscribers.add(watcher)
+        session.camera_sent = 0.0
+        maps.submit(frames[1], "s", "s.s1")
+        await settle()
+        assert set(session.parts) == {"s", "s.s1"}
+        messages = [json.loads(m) for m in _drain_all(watcher) if isinstance(m, str)]
+        assert any(m["type"] == "camera" for m in messages)
+        shift = np.eye(4)
+        shift[0, 3] = 5.0
+        maps.correct("phone", "s.s1", shift)
+        await settle()
+        messages = _drain_all(watcher)
+        assert '{"type": "reset"}' in messages  # the corrected map replaces the guessed one
+        xyz = np.concatenate([unpack_points(m)[0] for m in messages if isinstance(m, bytes)])
+        assert float(np.max(xyz[:, 0])) > 4.0 and float(np.min(xyz[:, 0])) < 1.0  # s.s1 moved, s stayed
+        maps.tracking("phone", {"lost": True, "segment": 1, "segments": 2, "merges": 0})
+        assert json.loads(_drain_all(watcher)[-1])["lost"] is True and session.meta()["tracking"]["lost"]
+        await maps.stop()
+
+    asyncio.run(scenario())

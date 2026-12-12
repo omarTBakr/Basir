@@ -1,0 +1,78 @@
+@startuml
+!include ../_style.iuml
+title Object catalogue, Objects and Guide me tabs (as built, docs/33)
+
+package basir.memory {
+  class Catalogue {
+    +nouns: list[str]
+    +start() / stop()
+    +scan(keyframe): list[CatalogueObject]
+    explore_s: newest keyframe while a phone streams
+    -_explore() / -_remember(seen)
+    +status(): dict
+  }
+  class CatalogueObject << (D,#dddddd) dataclass >> {
+    id, world, label, xyz | None
+    first_seen, last_seen, sightings
+    keyframe_id, box, score, thumb_path
+  }
+  class Seen << (D,#dddddd) dataclass >>
+  class "merge(objects, seen, merge_m)" as merge << (F,#dddddd) function >>
+  class Remembered << (D,#dddddd) dataclass >> {
+    id, label, world, xyz (world)
+    score, t_wall, keyframe_id, source
+  }
+  class GuidanceOutcomes {
+    +__call__(device, phrase, kind, xyz, world)
+    found → add_sighting(source = guidance)
+    moved → mark_stale(within 0.75 m)
+  }
+  class MemoryStore {
+    +uncatalogued(limit, newest) / mark_catalogued(id)
+    +add_sighting(...) / remembered(labels, root, since) / mark_stale(ids)
+    +objects(world, label) / get_object(id) / save_object(o)
+    +clear_objects() / forget_all() / table_counts()
+    +session_transform(session) / join_world(...)
+    +nearest_views(embedding, world, k)
+  }
+}
+package basir.api {
+  class "objects router" as objr << (R,#ffddaa) router >> {
+    GET /objects, /partials/objects
+    GET /api/objects, /objects/{id}/thumb.jpg
+    POST /api/objects/clear
+  }
+  class "guide router" as gr << (R,#ffddaa) router >> {
+    GET /guide, /partials/guide, /api/guide/{device}
+    POST /api/guide, /api/guide/stop, /api/guide/replan
+  }
+  class LiveMapRoutes {
+    +grid(device, up): FloorGrid | None
+    +route_for(device): Route
+  }
+}
+package basir.guidance {
+  class GuidanceManager {
+    +route_for: device -> Route
+    +start(...) / stop(...) / replan(device)
+  }
+  class GuidanceSession {
+    +route: Route
+    +path
+    +replan()
+  }
+}
+Catalogue --> MemoryStore : objects + object_sightings
+MemoryStore ..> Remembered
+GuidanceOutcomes --> MemoryStore
+GuidanceManager ..> GuidanceOutcomes : on_outcome
+Catalogue ..> merge
+merge --> CatalogueObject
+merge ..> Seen
+objr --> MemoryStore
+gr --> MemoryStore
+gr --> GuidanceManager
+LiveMapRoutes ..> GuidanceSession : Route
+GuidanceManager --> GuidanceSession
+GuidanceManager ..> LiveMapRoutes
+@enduml

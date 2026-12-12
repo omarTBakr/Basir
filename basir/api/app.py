@@ -1,6 +1,6 @@
 """The Basir Console: phone ingest, live view, live map, Prometheus `/metrics` and the web UI in one app.
 
-    python scripts/serve.py      # Console on 127.0.0.1:8000 + phone listener on the LAN (:8001)
+    python scripts/serve.py      # Console on 127.0.0.1:18000 + phone listener on the LAN (:18001)
 
 The lifespan starts the GPU worker process and the batcher, and stops them (and the live
 map fusion tasks) on shutdown. `basir.api.ingest.create_ingest_app` serves the phone
@@ -17,27 +17,71 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+import functools
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from basir import __version__
-from basir.api import devices_page, ingest, mapping, metrics, ui, viewer
+from basir.api import ask, devices_page, guide, ingest, mapping, metrics, objects, ui, viewer
+from basir.api import memory as memory_api
 from basir.api.airflow_view import AirflowView
 from basir.api.batcher import Batcher
 from basir.api.devices import DeviceRegistry
+from basir.api.estimate import ColourOnlyEstimator
 from basir.api.framebus import InProcessFrameBus
+from basir.api.guide import LiveMapRoutes
 from basir.api.ingest import IngestState
 from basir.api.mapping import MapManager
+from basir.api.memory import SightingLinks, render_sighting
 from basir.api.middleware import LOOPBACK_HOSTS, TEST_HOSTS, add_standard_middleware
 from basir.api.mlflow_view import MLflowView
 from basir.api.pairing import PairingRequests
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
 from basir.api.worker import InferenceBackend, ProcessBackend
+from basir.ask.tools import NoMemoryYet, Sighting
+from basir.estimate.calibration import DepthScales
+from basir.guidance.ask import AskGuide
+from basir.guidance.manager import GuidanceManager, GuidanceOptions
+from basir.memory.catalogue import Catalogue, load_nouns
+from basir.memory.locator import MemoryLocator
+from basir.memory.relocaliser import Relocaliser
+from basir.memory.service import WorkerPerception, open_memory, perception_options
+from basir.memory.sightings import GuidanceOutcomes
 from basir.pipelines.airflow_client import credentials
+from basir.query.rerank import reranker_from
 from utilities.config import Settings, get_settings
+
+
+def _colour_only_estimator(
+    device: str,
+    session: str,
+    sink: Any,
+    *,
+    depth_fn: Any,
+    relocalise: Any,
+    hz: float,
+    depth_width: int,
+    hfov_deg: float,
+    scales: DepthScales,
+    chain: bool = True,
+) -> ColourOnlyEstimator:
+    return ColourOnlyEstimator(
+        device,
+        session,
+        depth_fn,
+        sink,
+        hz=hz,
+        depth_width=depth_width,
+        hfov_deg=hfov_deg,
+        relocalise=relocalise,
+        depth_scale=scales.get(device) or 1.0,
+        on_calibrated=lambda d, scale, distance: scales.set(d, scale, distance),
+        chain=chain,
+    )
 
 
 def create_app(settings: Settings | None = None, backend: InferenceBackend | None = None) -> FastAPI:
@@ -46,34 +90,143 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        engine = backend or ProcessBackend(settings.device, settings.worker_startup_timeout_s)
+        engine = backend or ProcessBackend(
+            settings.device,
+            settings.worker_startup_timeout_s,
+            perception=settings.perception_model == "siglip",
+            perception_options=perception_options(settings),
+        )
         await asyncio.to_thread(engine.start)
+        memory, why = await open_memory(settings, engine)
+        app.state.memory, app.state.memory_off_reason = memory, why
         bus = InProcessFrameBus(settings.ingest_queue_size)
         devices = DeviceRegistry()
         maps = MapManager(settings)
         tokens = TokenStore(settings.devices_file, settings.token_ttl_days)  # TOKEN_TTL_DAYS
-        app.state.ingest = IngestState(bus, devices, engine.device, LatestFrames(), maps, tokens, PairingRequests())
+        app.state.depth_scales = DepthScales(settings.devices_file.with_name("depth_scales.json"))
+        app.state.ingest = IngestState(
+            bus,
+            devices,
+            engine.device,
+            LatestFrames(),
+            maps,
+            tokens,
+            PairingRequests(),
+            settings.datasets_dir,
+            memory=memory,
+        )
+        if memory is not None:
+            reranker = reranker_from(settings)
+            app.state.ask.locator = MemoryLocator(
+                memory.store,
+                memory.perception,
+                settings.locate_top_k,
+                settings.locate_det_min,
+                poses=app.state.ingest,
+                first_k=settings.locate_first_k,
+                confident=settings.locate_confident,
+                reranker=reranker,
+                separate_sessions=settings.separate_sessions,
+                nouns=load_nouns(),
+                remember_s=settings.remember_max_age_s,
+            )
+            if reranker is not None:  # in the background: a missing llm container only means a cold first check
+                app.state.rerank_warm = asyncio.create_task(reranker.warm())
+        else:
+            app.state.ask.locator = NoMemoryYet(why)
+        app.state.ask.on_sighting = functools.partial(_mark_sighting, app.state.ingest)
+        if settings.estimate and getattr(engine, "perception", False):
+            depth_fn = (memory.perception if memory is not None else WorkerPerception(engine)).estimate_depth
+            relocaliser = (
+                Relocaliser(memory.store, memory.perception, settings.home_world)
+                if memory is not None and settings.home_world and not settings.separate_sessions
+                else None
+            )
+            app.state.relocaliser = relocaliser
+            app.state.ingest.estimate = functools.partial(
+                _colour_only_estimator,
+                depth_fn=depth_fn,
+                relocalise=relocaliser.offer if relocaliser is not None else None,
+                hz=settings.estimate_hz,
+                depth_width=settings.estimate_depth_width,
+                hfov_deg=settings.estimate_hfov_deg,
+                scales=app.state.depth_scales,
+                chain=settings.estimate_chain_segments,
+            )
+        catalogue = None
+        if memory is not None and settings.catalogue:
+            catalogue = Catalogue(
+                memory.store,
+                memory.perception,
+                load_nouns(),
+                chunk=settings.catalogue_chunk,
+                min_score=settings.catalogue_min_score,
+                merge_m=settings.catalogue_merge_m,
+                idle_s=settings.catalogue_idle_s,
+                idle_for=getattr(engine, "idle_for", None),
+                explore_s=settings.catalogue_explore_s,
+            )
+            catalogue.start()
+        app.state.catalogue = catalogue
+        if memory is not None and settings.guidance:
+            routes = LiveMapRoutes(maps, app.state.ingest.trails)
+            guidance = GuidanceManager(
+                memory.perception,
+                GuidanceOptions.from_settings(settings),
+                route_for=routes.route_for,
+                trust_for=app.state.ingest.trust_for,
+            )
+            guidance.on_outcome = GuidanceOutcomes(memory.store, app.state.ingest, load_nouns())
+            guidance.on_event = app.state.ingest.record_guide
+            app.state.ingest.guidance = guidance
+            app.state.ask.guide = AskGuide(guidance, app.state.ingest)
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
         task = asyncio.create_task(batcher.run())
         try:
             yield
         finally:
+            for device in list(app.state.ingest.recordings):  # flush and close any recording in progress
+                await asyncio.to_thread(app.state.ingest.stop_recording, device)
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            if app.state.ingest.guidance is not None:
+                await app.state.ingest.guidance.close()
+            if catalogue is not None:
+                await catalogue.stop()
             await maps.stop()
+            if memory is not None:
+                await memory.stop()
+                await memory.store.close()
             await asyncio.to_thread(engine.stop)
 
     app = FastAPI(title="Basir", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.mlflow = MLflowView(settings.mlflow_uri, settings.mlflow_ui_url)
     app.state.airflow = AirflowView(settings.airflow_url, credentials(settings))
+    app.state.sighting_links = SightingLinks(renderer=functools.partial(render_sighting, app))
+    app.state.memory, app.state.memory_off_reason = None, "the Console is starting"
+    app.state.ask = ask.AskServices.from_settings(settings, sighting_url=app.state.sighting_links.url)
     add_standard_middleware(app, trusted_hosts=[*LOOPBACK_HOSTS, *TEST_HOSTS])
     app.include_router(metrics.router)
     app.include_router(ingest.router)
     app.include_router(viewer.router)
     app.include_router(mapping.router)
     app.include_router(devices_page.router)
+    app.include_router(memory_api.router)
+    app.include_router(memory_api.phone_router)
+    app.include_router(objects.router)
+    app.include_router(guide.router)
+    app.include_router(ask.router)  # before ui.router, whose /{key} catches the rest
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
     return app
+
+
+def _mark_sighting(ingest: IngestState, sighting: Sighting, phrase: str) -> None:
+    """Put the found object in the 3D map of every phone streaming in the world it was seen in."""
+    if sighting.position is None or sighting.world is None:
+        return
+    for device, pose in list(ingest.poses.items()):
+        if pose.world == sighting.world:
+            ingest.maps.add_marker(device, phrase, sighting.position, sighting.seen)

@@ -13,6 +13,15 @@ Phone -> server, one binary WebSocket message per frame:
         "timestamp": 1305031453.36,      # seconds on the phone's own clock (required; the web page sends
                                          # performance.now(), not wall time: the server keeps its own receipt time)
         "pose": [16 floats] | null,      # T_world_cam, row-major 4x4 (optional)
+        "up": [x, y, z] | null,          # the pose's world up axis (optional; absent = [0, 1, 0], WebXR)
+        "gravity": [x, y, z] | null,     # up in this frame's camera axes (x right, y down, z forward) from the
+                                         # phone's accelerometer (optional; colour-only phones send it, docs/32)
+        "rotation": [x, y, z, w] | null, # the phone's orientation from its gyroscope, a unit quaternion of
+                                         # device (screen) axes (x right, y up, z out of the screen) in a reference
+                                         # frame of the phone's choosing (optional; only differences between two
+                                         # frames are used: how far it turned while tracking was lost, docs/32)
+        "world": "tum-freiburg1" | null, # name of the pose's world frame, when several sessions share one
+                                         # (optional; absent = this connection's own world, as in WebXR)
         "intrinsics": {"fx", "fy", "cx", "cy", "width", "height"} | null,  # of the colour image (optional)
         "depth": {"width", "height", "scale"} | null,  # scale = metres per unit (ARCore DEPTH16: 0.001)
         "jpeg_bytes": 48213 | null       # length of the JPEG part; required when "depth" is set
@@ -46,6 +55,7 @@ from typing import Any
 
 _LENGTH = struct.Struct(">I")
 _INTRINSIC_KEYS = ("fx", "fy", "cx", "cy", "width", "height")
+_WORLD = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _DEPTH_KEYS = ("width", "height", "scale")
 
 DEVICE_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")  # every route and socket that takes a device id checks it
@@ -66,6 +76,14 @@ class FrameHeader:
     intrinsics: dict[str, float] | None = None
     depth: dict[str, float] | None = None
     jpeg_bytes: int | None = None
+    up: list[float] | None = None
+    world: str | None = None
+    gravity: list[float] | None = None  # up in the camera frame, from the phone's accelerometer
+    rotation: list[float] | None = None  # unit quaternion [x, y, z, w], device (screen) axes in the phone's reference
+    estimated: bool = False  # set by the server (never read from a phone): depth and pose come from basir.estimate
+    # set by the server: "camera" (tracked) or "gyro" (a tracking drop bridged by the gyroscope, docs/39: guidance
+    # only, never mapped or remembered)
+    pose_source: str = "camera"
 
 
 @dataclass(frozen=True)
@@ -184,9 +202,48 @@ def _validate(raw: Any, max_side: int = MAX_IMAGE_SIDE) -> FrameHeader:
             "height": _side(depth["height"], "depth.height", max_side),
             "scale": _positive(depth["scale"], "depth.scale"),
         }
+    up = _direction(raw.get("up"), "up")
+    gravity = _direction(raw.get("gravity"), "gravity")
+    world = raw.get("world")
+    if world is not None and (not isinstance(world, str) or not _WORLD.fullmatch(world)):
+        raise ProtocolError("'world' must be 1-64 letters, digits, '-' or '_'")
     jpeg_bytes = raw.get("jpeg_bytes")
     if jpeg_bytes is not None and (isinstance(jpeg_bytes, bool) or not isinstance(jpeg_bytes, int) or jpeg_bytes < 0):
         raise ProtocolError("'jpeg_bytes' must be a non-negative integer")
     return FrameHeader(
-        seq=seq, timestamp=timestamp, pose=pose, intrinsics=intrinsics, depth=depth, jpeg_bytes=jpeg_bytes
+        seq=seq,
+        timestamp=timestamp,
+        pose=pose,
+        intrinsics=intrinsics,
+        depth=depth,
+        jpeg_bytes=jpeg_bytes,
+        up=up,
+        world=world,
+        gravity=gravity,
+        rotation=_quaternion(raw.get("rotation")),
     )
+
+
+def _quaternion(value: Any) -> list[float] | None:
+    """An optional rotation as 4 numbers, normalised; a near-zero one is refused."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) != 4:
+        raise ProtocolError("'rotation' must be 4 numbers (a quaternion x, y, z, w)")
+    q = [_number(v, "rotation") for v in value]
+    n = math.sqrt(sum(v * v for v in q))
+    if n < 1e-3:
+        raise ProtocolError("'rotation' must not be the zero quaternion")
+    return [v / n for v in q]
+
+
+def _direction(value: Any, name: str) -> list[float] | None:
+    """An optional 3-vector that must not be zero (an axis)."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) != 3:
+        raise ProtocolError(f"'{name}' must be 3 numbers")
+    vector = [_number(v, name) for v in value]
+    if sum(v * v for v in vector) < 1e-6:
+        raise ProtocolError(f"'{name}' must not be the zero vector")
+    return vector

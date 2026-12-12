@@ -1,0 +1,123 @@
+@startuml
+!include ../_style.iuml
+title Colour-only phones — estimate, relocalise, navigate (as built, docs/32)
+
+package basir.estimate {
+  class MetricDepth {
+    +device
+    +load()
+    +__call__(rgb, width): depth_m
+  }
+  class FeatureTracker {
+    +intrinsics: CameraIntrinsics
+    +segment: int
+    +last_inliers: int
+    +closures / rejoins / merges: int
+    +track(rgb, depth_m): Track
+    -_align(keyframe, features): pose
+    -_close_loop(): older keyframe nearby
+    -_rejoin(): while lost
+    -_try_merge(): new segment → earlier one
+  }
+  class _Keyframe << (D,#dddddd) dataclass >> {
+    points, descriptors
+    pose, index
+  }
+  class Track << (D,#dddddd) dataclass >> {
+    pose | None
+    segment
+    keyframe
+    lost
+  }
+  class "encode_depth(depth_m)" as enc << (F,#dddddd) function >>
+  class "imu" as imu << (M,#dddddd) module >> {
+    +camera_turn(q_before, q_after): 3x3
+    +level(R_world_cam, gravity_cam, up): 3x3
+    +quaternion_matrix(q): 3x3
+  }
+  class GravityUp {
+    +settle = 20, agree_deg = 5
+    +frozen: tuple | None
+    +add(T_world_cam, gravity_cam)
+    +up: tuple | None
+  }
+  class DepthScales {
+    +path: depth_scales.json
+    +get(device): float | None
+    +set(device, scale, distance_m)
+  }
+  class "calibration" as cal << (F,#dddddd) functions >> {
+    centre_median(depth_m)
+    scale_from(medians, distance_m)
+  }
+}
+package basir.api.estimate {
+  class ColourOnlyEstimator {
+    +device, session
+    +joined: dict[str, Joined]
+    +chain: bool
+    +anchors: dict[int, T_root_segment]
+    +exact: set[int]  ' segments in segment 0's merge group
+    +turns: {gyroscope, gravity, none}
+    +lost_since: float | None
+    +on_tracking (callback: the live map)
+    +ups: dict[str, GravityUp]
+    +on_merge / on_correct (callbacks)
+    +depth_scale: float
+    +offer(frame)
+    +calibrate(distance_m): (scale | None, why)
+    +run()
+    +process(frame): QueuedFrame | None
+    +stats(): dict
+    +anchored(session_a, session_b): bool
+    -_anchor(track, rotation, gravity, up): turned by the gyroscope
+    -_exact(newer, into, T): measured on a merge
+  }
+}
+package basir.memory {
+  class Relocaliser {
+    +home: str
+    +offer(device, session, jpeg, K, T_session_cam, up): Joined | None
+  }
+  class Joined << (D,#dddddd) dataclass >> {
+    world
+    T_world_session
+    up
+  }
+  class "PerceptionModel" as pm {
+    +estimate_depth(jpeg, width)
+    +detect_nouns(jpeg, nouns)
+  }
+}
+package basir.spatial {
+  class "relocalise.locate_in_view()" as liv << (F,#dddddd) function >>
+  class SessionAligner {
+    +add(fix, T_session_cam): T | None
+  }
+  class FloorGrid {
+    +cell(xyz) / point(cell)
+    +blocked, seen
+    +to_json()
+  }
+  class "navigation" as nav << (F,#dddddd) functions >> {
+    build_grid(points, up)
+    plan_path(grid, start, target)
+    next_step(path, T_world_cam, up): NextStep
+  }
+}
+ColourOnlyEstimator --> FeatureTracker
+ColourOnlyEstimator --> GravityUp : one per segment
+ColourOnlyEstimator ..> imu : a new segment's turn
+ColourOnlyEstimator ..> cal
+ColourOnlyEstimator ..> DepthScales : on_calibrated
+ColourOnlyEstimator ..> pm : estimate_depth (GPU worker, ESTIMATE)
+ColourOnlyEstimator ..> Relocaliser : background task
+FeatureTracker --> Track
+FeatureTracker *-- "map" _Keyframe
+pm --> MetricDepth
+pm ..> enc
+Relocaliser --> SessionAligner
+Relocaliser ..> liv
+Relocaliser --> Joined
+nav --> FloorGrid
+@enduml

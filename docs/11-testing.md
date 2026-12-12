@@ -8,13 +8,14 @@ uv run pytest -q -m "not network and not slow" # quick loop: skips spawned proce
 uv run pytest -q -m network                   # live checks: every TUM preset URL, Langfuse auth, local stack targets
 ```
 
-The suite is configured in [`pyproject.toml`](../pyproject.toml) (`[tool.pytest.ini_options]`): tests live in `tests/`, the project root is on the import path, and **`network` tests are deselected by default** (`addopts = "-m 'not network'"`).
+The suite is configured in [`pyproject.toml`](../pyproject.toml) (`[tool.pytest.ini_options]`): tests live in `tests/`, the project root is on the import path, and **`network` and `gpu` tests are deselected by default** (`addopts = "-m 'not network and not gpu'"`).
 
 | Marker | Runs | Needs |
 |---|---|---|
 | (none) | By default | Nothing: no internet, no GPU required, no running services |
 | `slow` | By default (skip with `-m "not network and not slow"`) | Time: the spawned GPU worker (imports torch), uvicorn live servers, the phone simulator, LAN pairing, map save (open3d + MLflow), the live Airflow end-to-end test (`network`) |
-| `gpu` | By default | A CUDA GPU. No test needs one yet; reserved for Phase 1 perception |
+| `gpu` | Only with `-m gpu` | A CUDA GPU with ~1.7 GB free and the pinned perception models: `tests/test_memory_gpu.py` runs SigLIP 2, Grounding DINO and SAM 2 on fr1_room |
+| `pg` | By default; skipped when Postgres is not running | The stack's Postgres with pgvector: `tests/test_memory_store.py` uses a throwaway `basir_test` database |
 | `network` | Only with `-m network` | The internet, real Langfuse keys in `env/.env` (skipped without them), and the [local stack](08-local-stack.md) running |
 
 The `network` tests check that every TUM preset URL still answers, that the Langfuse keys authenticate, and that every Prometheus target except the Basir server is up.

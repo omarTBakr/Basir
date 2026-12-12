@@ -45,7 +45,7 @@ class SigLIP2Embedder {
   ' text <-> image retrieval
 }
 class DINOv2Embedder {
-  ' image <-> image matching (fusion)
+  ' image <-> image matching, only if needed
   +embed_text(): NotImplemented
 }
 Embedder <|-- SigLIP2Embedder
