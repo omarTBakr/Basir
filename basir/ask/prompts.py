@@ -71,6 +71,41 @@ SYSTEM = {
 }
 
 
+# docs/41: appended to the system prompt of a phone's session (not part of the Langfuse prompts, so a production
+# version there that predates people still gets it).
+PEOPLE_PROMPT = {
+    "en": "\n".join(
+        [
+            "You also remember people the user introduces, by their face, for this session only.",
+            "When the user introduces someone ('this is Ahmed', 'meet my brother Ahmed'), or tells you who the person",
+            "is after you asked, call introduce_person with the name (and relation or notes if given). Then ask for",
+            "what the tool says is missing, one short question at a time: who they are to the user, then anything",
+            "to remember about them; if the user says no or skip, stop asking. Save answers with update_person.",
+            "If the user does not want to say who someone is, call skip_person.",
+            "For 'who is this?' or 'who is here?' call who_is_here; for 'where is Ahmed?' call find_person;",
+            "for 'forget Ahmed' call forget_person. Never guess who someone is; only say what the tools return.",
+        ]
+    ),
+    "ar": "\n".join(
+        [
+            "أنت تتذكر أيضاً الأشخاص الذين يعرّفك بهم المستخدم، من وجوههم، لهذه الجلسة فقط.",
+            "عندما يعرّفك المستخدم بشخص (مثلاً: ده أحمد، أخويا)، أو يقول لك من هو بعد أن سألته، استدعِ",
+            "introduce_person بالاسم (ومعه صلته أو ملاحظات إن قالها). ثم اسأل عمّا تقول الأداة إنه ناقص، سؤالاً",
+            "قصيراً واحداً في كل مرة: صلته بالمستخدم، ثم أي شيء يريد أن تتذكره عنه؛ وإذا قال لا فتوقف. احفظ",
+            "الإجابات بـ update_person. وإذا لم يرد أن يقول من هو، استدعِ skip_person.",
+            "لسؤال «مين ده؟» أو «مين هنا؟» استدعِ who_is_here؛ ولسؤال «فين أحمد؟» استدعِ find_person؛ ولـ «انسى",
+            "أحمد» استدعِ forget_person. لا تخمّن أبداً من هو الشخص؛ قل فقط ما تعيده الأدوات.",
+        ]
+    ),
+}
+PENDING_HINT = {
+    "en": "(You just asked who the person in front of the camera is. If this gives a name, call introduce_person;"
+    " if the user declines, call skip_person.)",
+    "ar": "(لقد سألت للتو من هو الشخص أمام الكاميرا. إذا ذكر هذا اسماً فاستدعِ introduce_person؛ وإذا رفض المستخدم"
+    " فاستدعِ skip_person.)",
+}
+
+
 def system_prompt(lang: str) -> str:
     """The code's text (what `scripts/langfuse_prompts.py` pushes)."""
     return SYSTEM.get(lang, SYSTEM["en"])

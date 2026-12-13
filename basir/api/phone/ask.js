@@ -242,7 +242,8 @@ function settle() {
 function onEvent(e) {
   // the guided walk (phone/walk.js) follows questions and guidance: an ask step sees the question, a follow step ends
   // when the object is found
-  if (e.type === "user" || e.type === "tool" || e.type?.startsWith("guide")) {
+  if (e.type === "user" || e.type === "tool" || e.type?.startsWith("guide") || e.type?.startsWith("person")
+      || e.type === "people") {
     window.dispatchEvent(new CustomEvent("basir-ask-event", { detail: e }));
   }
   switch (e.type) {

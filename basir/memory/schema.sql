@@ -80,3 +80,33 @@ CREATE TABLE IF NOT EXISTS object_sightings (
     stale       boolean NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS object_sightings_label ON object_sightings (label, t_wall DESC);
+
+-- docs/41: people you introduced, for one phone session only. `session` is the phone session's root (session_root),
+-- so a reconnect within SESSION_END_GRACE_S (a `.c<n>` part of the same root) keeps them. Erased with the session's
+-- objects when it ends; unknown faces are never stored.
+CREATE TABLE IF NOT EXISTS people (
+    id          uuid PRIMARY KEY,
+    session     text NOT NULL,
+    device      text NOT NULL,
+    name        text NOT NULL,
+    relation    text NOT NULL DEFAULT '',
+    notes       text NOT NULL DEFAULT '',
+    created     timestamptz NOT NULL DEFAULT now(),
+    last_seen   timestamptz,
+    world       text,                          -- where `xyz` is (a world of this session), NULL without a position
+    xyz         real[],
+    thumb_path  text                           -- face thumbnail, relative to KEYFRAME_DIR
+);
+CREATE INDEX IF NOT EXISTS people_session ON people (session);
+CREATE TABLE IF NOT EXISTS person_faces (
+    id          bigserial PRIMARY KEY,
+    person_id   uuid NOT NULL REFERENCES people ON DELETE CASCADE,
+    embedding   vector(512) NOT NULL,          -- ArcFace, L2-normalised
+    t_wall      timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS person_faces_person ON person_faces (person_id);
+-- Phone sessions that ended (docs/41): their objects are gone, and re-scanning the catalogue skips their keyframes.
+CREATE TABLE IF NOT EXISTS ended_sessions (
+    session     text PRIMARY KEY,              -- the root
+    ended       timestamptz NOT NULL DEFAULT now()
+);

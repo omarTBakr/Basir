@@ -1,0 +1,23 @@
+<div class="card object-card person-card">
+  {% if p.has_thumb %}<img src="/people/{{ p.id }}/thumb.jpg" alt="{{ p.name }}" loading="lazy">{% else %}<div class="no-thumb">☺</div>{% endif %}
+  <div class="object-body">
+    <strong>{{ p.name }}</strong>
+    {% if p.relation %}<span>{{ p.relation }}</span>{% endif %}
+    {% if p.notes %}<span class="muted">{{ p.notes }}</span>{% endif %}
+    <span class="muted">{% if p.last_seen %}seen {{ ((now - p.last_seen) / 60) | round | int }} min ago{% else %}not seen since introduced{% endif %} · {{ p.faces }} face view{{ "s" if p.faces != 1 }}</span>
+    <span class="muted">{{ p.session }}</span>
+    <details>
+      <summary>Edit</summary>
+      <form hx-post="/api/people/{{ p.id }}" hx-target="closest .person-card" hx-swap="outerHTML">
+        <input name="name" value="{{ p.name }}" maxlength="60" required aria-label="Name">
+        <input name="relation" value="{{ p.relation }}" maxlength="60" placeholder="relation" aria-label="Relation">
+        <input name="notes" value="{{ p.notes }}" maxlength="500" placeholder="notes" aria-label="Notes">
+        <button class="btn primary">Save</button>
+      </form>
+    </details>
+    <span class="card-actions">
+      <button class="btn" hx-delete="/api/people/{{ p.id }}" hx-target="closest .person-card" hx-swap="outerHTML"
+        hx-confirm="Forget {{ p.name }}? Their name and face are removed.">Remove</button>
+    </span>
+  </div>
+</div>

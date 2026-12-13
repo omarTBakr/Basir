@@ -47,12 +47,12 @@ def _angle_deg(a: Sequence[float], b: Sequence[float]) -> float:
     return float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
 
 
-_DERIVED = re.compile(r"(\.r\d+)?(\.s\d+)?(\.h)?$")
+_DERIVED = re.compile(r"(\.c\d+)?(\.r\d+)?(\.s\d+)?(\.h)?$")
 
 
 def session_root(session: str) -> str:
-    """The phone session a memory session belongs to: `x.r1` (AR restart), `x.s2` (tracking segment) and `x.s2.h`
-    (relocalised) -> `x`."""
+    """The phone session a memory session belongs to: `x.c1` (reconnected within the grace period, docs/41),
+    `x.r1` (AR restart), `x.s2` (tracking segment) and `x.s2.h` (relocalised) -> `x`."""
     return _DERIVED.sub("", session, count=1)
 
 
@@ -149,6 +149,49 @@ class CatalogueObject:
             "score": round(self.score, 3),
             "has_thumb": self.thumb_path is not None,
         }
+
+
+@dataclass(frozen=True)
+class Person:
+    """Someone introduced in one phone session (docs/41)."""
+
+    id: str
+    session: str  # the phone session's root
+    device: str
+    name: str
+    relation: str
+    notes: str
+    created: float
+    last_seen: float | None
+    world: str | None
+    xyz: tuple[float, ...] | None
+    thumb_path: str | None = None
+    faces: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "session": self.session,
+            "device": self.device,
+            "name": self.name,
+            "relation": self.relation,
+            "notes": self.notes,
+            "created": self.created,
+            "last_seen": self.last_seen,
+            "world": self.world,
+            "xyz": [round(v, 3) for v in self.xyz] if self.xyz is not None else None,
+            "has_thumb": self.thumb_path is not None,
+            "faces": self.faces,
+        }
+
+
+MAX_FACES = 8  # face embeddings kept per person: the first, then views unlike those kept
+FACE_SAME_VIEW = 0.9  # a new face this similar to a kept one adds nothing
+
+
+def _family(column: str) -> str:
+    """SQL: `column` is the phone session %s (the root) or one of its parts (root.…); takes the root twice."""
+    return f"({column} = %s OR left({column}, length(%s) + 1) = %s || '.')"
 
 
 @dataclass(frozen=True)
@@ -488,7 +531,16 @@ class MemoryStore:
                 ),
             )
 
-    MEMORY_TABLES = ("object_sightings", "objects", "detections", "keyframes", "memory_sessions")
+    MEMORY_TABLES = (
+        "person_faces",
+        "people",
+        "ended_sessions",
+        "object_sightings",
+        "objects",
+        "detections",
+        "keyframes",
+        "memory_sessions",
+    )
 
     async def table_counts(self) -> dict[str, int]:
         """Rows in each memory table."""
@@ -507,11 +559,228 @@ class MemoryStore:
         return counts
 
     async def clear_objects(self) -> int:
-        """Forget the catalogue (objects and the scanned marks), e.g. after changing the noun list."""
+        """Forget the catalogue (objects and the scanned marks), e.g. after changing the noun list. Keyframes of
+        ended phone sessions stay marked, so their objects do not come back (docs/41)."""
         async with self._pool.connection() as conn:
             cur = await conn.execute("DELETE FROM objects")
-            await conn.execute("UPDATE keyframes SET catalogued_at = NULL")
+            await conn.execute(
+                "UPDATE keyframes k SET catalogued_at = NULL WHERE NOT EXISTS (SELECT 1 FROM ended_sessions e"
+                " WHERE k.session = e.session OR left(k.session, length(e.session) + 1) = e.session || '.')"
+            )
         return int(cur.rowcount or 0)
+
+    async def delete_object(self, object_id: str, merge_m: float = 0.5) -> CatalogueObject | None:
+        """Remove one catalogue object, its thumbnail, and its sightings (same label and world, within `merge_m`);
+        None if there is no such object. It comes back only if the camera sees it again."""
+        obj = await self.get_object(object_id)
+        if obj is None:
+            return None
+        stale: list[int] = []
+        if obj.xyz is not None:
+            here = np.asarray(obj.xyz, dtype=np.float64)
+            for r in await self.remembered([obj.label], limit=10_000):
+                if r.world == obj.world and float(np.linalg.norm(np.asarray(r.xyz) - here)) <= merge_m:
+                    stale.append(r.id)
+        async with self._pool.connection() as conn:
+            await conn.execute("DELETE FROM objects WHERE id = %s", (object_id,))
+            if stale:
+                await conn.execute("DELETE FROM object_sightings WHERE id = ANY(%s)", (stale,))
+        self._unlink(obj.thumb_path)
+        return obj
+
+    def _unlink(self, rel: str | None) -> None:
+        """Remove a file under keyframe_dir (never outside it)."""
+        if not rel:
+            return
+        path = (self.keyframe_dir / rel).resolve()
+        if self.keyframe_dir.resolve() in path.parents:
+            path.unlink(missing_ok=True)
+
+    # --- people (docs/41) -------------------------------------------------------------------
+
+    async def add_person(
+        self,
+        session: str,
+        device: str,
+        name: str,
+        embedding: np.ndarray,
+        t_wall: float,
+        relation: str = "",
+        notes: str = "",
+        thumb_jpeg: bytes | None = None,
+    ) -> Person:
+        """A new person in phone session `session` (a root), with their first face."""
+        pid = str(uuid.uuid4())
+        rel = None
+        if thumb_jpeg:
+            rel = f"people/{pid}.jpg"
+            (self.keyframe_dir / "people").mkdir(parents=True, exist_ok=True)
+            (self.keyframe_dir / rel).write_bytes(thumb_jpeg)
+        seen = datetime.fromtimestamp(t_wall, UTC)
+        async with self._pool.connection() as conn, conn.transaction():
+            await conn.execute(
+                "INSERT INTO people (id, session, device, name, relation, notes, last_seen, thumb_path)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (pid, session, device, name, relation, notes, seen, rel),
+            )
+            await conn.execute(
+                "INSERT INTO person_faces (person_id, embedding, t_wall) VALUES (%s, %s, %s)",
+                (pid, np.asarray(embedding, dtype=np.float32), seen),
+            )
+        person = await self.get_person(pid)
+        assert person is not None
+        return person
+
+    async def add_face(self, person_id: str, embedding: np.ndarray, t_wall: float) -> bool:
+        """Keep another view of a person's face, unless `MAX_FACES` are kept or it is like one of them."""
+        vector = np.asarray(embedding, dtype=np.float32)
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT count(*), coalesce(max(1 - (embedding <=> %s)), 0) FROM person_faces WHERE person_id = %s",
+                    (vector, person_id),
+                )
+            ).fetchone()
+            if row is None or int(row[0]) >= MAX_FACES or float(row[1]) >= FACE_SAME_VIEW:
+                return False
+            await conn.execute(
+                "INSERT INTO person_faces (person_id, embedding, t_wall) VALUES (%s, %s, %s)",
+                (person_id, vector, datetime.fromtimestamp(t_wall, UTC)),
+            )
+        return True
+
+    async def update_person(
+        self, person_id: str, name: str | None = None, relation: str | None = None, notes: str | None = None
+    ) -> Person | None:
+        sets, args = [], []
+        for column, value in (("name", name), ("relation", relation), ("notes", notes)):
+            if value is not None:
+                sets.append(f"{column} = %s")
+                args.append(value)
+        if sets:
+            async with self._pool.connection() as conn:
+                await conn.execute(f"UPDATE people SET {', '.join(sets)} WHERE id = %s", (*args, person_id))
+        return await self.get_person(person_id)
+
+    async def saw_person(
+        self, person_id: str, t_wall: float, world: str | None = None, xyz: Sequence[float] | None = None
+    ) -> None:
+        """They were in view at `t_wall` (at `xyz` in `world`, when the frame had depth and a pose)."""
+        async with self._pool.connection() as conn:
+            if xyz is None:
+                await conn.execute(
+                    "UPDATE people SET last_seen = %s WHERE id = %s", (datetime.fromtimestamp(t_wall, UTC), person_id)
+                )
+            else:
+                await conn.execute(
+                    "UPDATE people SET last_seen = %s, world = %s, xyz = %s WHERE id = %s",
+                    (datetime.fromtimestamp(t_wall, UTC), world, [float(v) for v in xyz], person_id),
+                )
+
+    _PERSON = (
+        "SELECT p.id, p.session, p.device, p.name, p.relation, p.notes, extract(epoch from p.created),"
+        " extract(epoch from p.last_seen), p.world, p.xyz, p.thumb_path,"
+        " (SELECT count(*) FROM person_faces f WHERE f.person_id = p.id) FROM people p"
+    )
+
+    async def get_person(self, person_id: str) -> Person | None:
+        async with self._pool.connection() as conn:
+            row = await (await conn.execute(self._PERSON + " WHERE p.id = %s", (person_id,))).fetchone()
+        return _person(row) if row else None
+
+    async def people(self, session: str | None = None, limit: int = 200) -> list[Person]:
+        """People, most recently seen first; of one phone session (root) when given."""
+        sql, args = self._PERSON, list[Any]()
+        if session is not None:
+            sql += " WHERE p.session = %s"
+            args.append(session)
+        sql += " ORDER BY coalesce(p.last_seen, p.created) DESC LIMIT %s"
+        args.append(limit)
+        async with self._pool.connection() as conn:
+            rows = await (await conn.execute(sql, args)).fetchall()
+        return [_person(r) for r in rows]
+
+    async def person_faces(self, session: str) -> list[tuple[str, np.ndarray]]:
+        """(person id, face embedding) of everyone in a phone session: what a face in view is compared with."""
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT f.person_id, f.embedding FROM person_faces f JOIN people p ON p.id = f.person_id"
+                    " WHERE p.session = %s",
+                    (session,),
+                )
+            ).fetchall()
+        return [(str(r[0]), _vector(r[1])) for r in rows]
+
+    async def delete_person(self, person_id: str) -> Person | None:
+        """Forget a person: their row, face embeddings and thumbnail; None if there is no such person."""
+        person = await self.get_person(person_id)
+        if person is None:
+            return None
+        async with self._pool.connection() as conn:
+            await conn.execute("DELETE FROM people WHERE id = %s", (person_id,))
+        self._unlink(person.thumb_path)
+        return person
+
+    # --- the end of a phone session (docs/41) ------------------------------------------------
+
+    async def erase_session_memory(self, root: str) -> dict[str, int]:
+        """A phone session ended: forget its people and its objects (and their sightings and thumbnails), and mark
+        its keyframes scanned, so the catalogue does not find them again. Keyframes themselves stay."""
+        family = _family("session")
+        three = (root, root, root)
+        async with self._pool.connection() as conn:
+            sessions = {
+                r[0]
+                for r in await (
+                    await conn.execute(f"SELECT DISTINCT session FROM keyframes WHERE {family}", three)
+                ).fetchall()
+            }
+            rows = await (
+                await conn.execute(f"SELECT session, world FROM memory_sessions WHERE {family}", three)
+            ).fetchall()
+            sessions |= {r[0] for r in rows}
+            worlds = sessions | {r[1] for r in rows}
+            if worlds:
+                shared = await (
+                    await conn.execute(
+                        f"SELECT DISTINCT world FROM memory_sessions WHERE world = ANY(%s) AND NOT {family}",
+                        (list(worlds), *three),
+                    )
+                ).fetchall()
+                worlds -= {r[0] for r in shared}  # a world other sessions still use (a shared home) keeps its objects
+            people = await (await conn.execute("SELECT thumb_path FROM people WHERE session = %s", (root,))).fetchall()
+            gone = await (
+                await conn.execute("DELETE FROM objects WHERE world = ANY(%s) RETURNING thumb_path", (list(worlds),))
+            ).fetchall()
+            sightings = await conn.execute(f"DELETE FROM object_sightings WHERE {family}", three)
+            removed_people = await conn.execute("DELETE FROM people WHERE session = %s", (root,))
+            await conn.execute(
+                f"UPDATE keyframes SET catalogued_at = now() WHERE catalogued_at IS NULL AND {family}", three
+            )
+            await conn.execute(
+                "INSERT INTO ended_sessions (session) VALUES (%s) ON CONFLICT (session) DO UPDATE SET ended = now()",
+                (root,),
+            )
+        for (rel,) in [*people, *gone]:
+            self._unlink(rel)
+        return {
+            "people": int(removed_people.rowcount or 0),
+            "objects": len(gone),
+            "sightings": int(sightings.rowcount or 0),
+        }
+
+    async def open_phone_sessions(self) -> list[str]:
+        """Roots of phone sessions that have keyframes or people and have not ended (for the start-up sweep)."""
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT DISTINCT session FROM keyframes WHERE session LIKE 'phone\\_%%'"
+                    " UNION SELECT DISTINCT session FROM people"
+                )
+            ).fetchall()
+            ended = {r[0] for r in await (await conn.execute("SELECT session FROM ended_sessions")).fetchall()}
+        return sorted({session_root(r[0]) for r in rows} - ended)
 
     async def add_sighting(
         self,
@@ -666,6 +935,29 @@ def _object(r: Any) -> CatalogueObject:
         box=tuple(float(v) for v in r[8]),
         score=float(r[9]),
         thumb_path=r[10],
+    )
+
+
+def _vector(value: Any) -> np.ndarray:
+    """A pgvector column as float32 (psycopg's adapter returns `pgvector.Vector`, or an array)."""
+    to_numpy = getattr(value, "to_numpy", None)
+    return np.asarray(to_numpy() if to_numpy is not None else value, dtype=np.float32)
+
+
+def _person(r: Any) -> Person:
+    return Person(
+        id=str(r[0]),
+        session=r[1],
+        device=r[2],
+        name=r[3],
+        relation=r[4],
+        notes=r[5],
+        created=float(r[6]),
+        last_seen=float(r[7]) if r[7] is not None else None,
+        world=r[8],
+        xyz=tuple(float(v) for v in r[9]) if r[9] else None,
+        thumb_path=r[10],
+        faces=int(r[11]),
     )
 
 

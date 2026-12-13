@@ -90,6 +90,8 @@ class IngestState:
     estimate: Callable[[str, str, Callable[[QueuedFrame, str, str], None]], ColourOnlyEstimator] | None = None
     estimators: dict[str, ColourOnlyEstimator] = field(default_factory=dict)  # by device, while connected
     calibrations: dict[str, asyncio.Task[None]] = field(default_factory=dict)  # a running distance calibration
+    lifetime: Any = None  # basir.people.lifetime.SessionLifetime: phone session roots and their end (docs/41)
+    people: Any = None  # basir.people.service.PeopleService, when people are on (docs/41)
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
         """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`, or
@@ -298,6 +300,8 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
         state.devices.disconnect(device_id)
         state.latest.forget(device_id)
         state.maps.disconnected(device_id)  # map evicted after MAP_IDLE_TTL_S
+        if state.lifetime is not None:  # the session ends unless the phone is back within the grace period
+            state.lifetime.disconnected(device_id)
         if (stopped := state.stop_recording(device_id)) is not None:  # the phone resumes it on reconnect
             logger.info("Recording %s paused at %d frames (disconnected)", device_id, stopped["frames"])
         session.closed.set()
@@ -347,7 +351,14 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     device = session.device
     owner = getattr(websocket.app.state, "console", websocket.app)
     max_side = owner.state.settings.ingest_max_image_side
-    memory_session = new_session_id(device, session.connected_at)  # keyframes of this connection
+    lifetime = state.lifetime
+    # keyframes of this connection: the phone session's root, or `<root>.c<n>` when it came back in time (docs/41)
+    memory_session = (
+        lifetime.begin(device, session.connected_at)
+        if lifetime is not None
+        else new_session_id(device, session.connected_at)
+    )
+    root = lifetime.base(device) if lifetime is not None else memory_session
     estimator: ColourOnlyEstimator | None = None
     estimator_task: asyncio.Task[None] | None = None
     origins = OriginSessions(memory_session)  # an AR restart (new origin) gets its own memory session
@@ -369,6 +380,17 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
             except ProtocolError as e:
                 await websocket.send_text(json.dumps({"error": str(e)}))
                 continue
+            if lifetime is not None and (base := lifetime.base(device)) is not None and base != root:
+                # End session on the phone: what follows is a new phone session (its own world and memory)
+                root = memory_session = base
+                origins = OriginSessions(memory_session)
+                if estimator_task is not None:
+                    estimator_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await estimator_task
+                if estimator is not None and state.estimators.get(device) is estimator:
+                    del state.estimators[device]
+                estimator, estimator_task = None, None
             frame = QueuedFrame(device, header, jpeg, time.perf_counter(), depth)
             state.latest.publish(frame)
             if (recorder := state.recordings.get(device)) is not None:
@@ -507,6 +529,8 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
             recorder.estimated(header.timestamp, session, header.pose, header.intrinsics, header.up)
         if state.guidance is not None:
             state.guidance.submit(frame, world, session)
+    if state.people is not None:  # docs/41: faces in view, at most PEOPLE_CHECK_HZ
+        state.people.offer(frame.device, session, frame, world)
 
 
 async def _control(websocket: WebSocket, state: IngestState, session: DeviceSession, text: str) -> None:
@@ -518,6 +542,8 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
     `{"type": "mark", "step", "kind", ...}`: a guided walk moved to a step; into the recording's marks.jsonl,
     answered with `{"type": "marked", "step", "recording": bool}`.
     `{"type": "record_status"}`: the current recording's numbers.
+    `{"type": "end_session"}`: End session (docs/41): this phone session's people and objects are erased now, and the
+    frames that follow start a new session; answered with `{"type": "session_ended", "session": new root}`.
     `{"type": "status", "battery", "charging", "pressure", "fps_target", ...}`: the phone's own state,
     shown on the Live and Devices tabs.
     `{"type": "calibrate", "distance_m": 2.0}`: a colour-only phone faces a wall that far away. Measured in the
@@ -620,6 +646,10 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
     elif kind == "record_status":
         recorder = state.recordings.get(device)
         await websocket.send_text(json.dumps(recorder.status() if recorder else {"type": "recording", "on": False}))
+    elif kind == "end_session":
+        # docs/41: forget this session's people and objects now; the phone goes on in a new session
+        new = await state.lifetime.end_now(device) if state.lifetime is not None else None
+        await websocket.send_text(json.dumps({"type": "session_ended", "session": new}))
     else:
         await websocket.send_text(json.dumps({"error": f"unknown control message {kind!r}"}))
 

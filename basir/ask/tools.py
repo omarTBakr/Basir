@@ -74,6 +74,143 @@ FIND_OBJECT = {
 
 TOOLS = [FIND_OBJECT]
 
+
+def _tool(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": required},
+        },
+    }
+
+
+_NAME = {"type": "string", "description": "The person's name as the user said it: 'Ahmed', 'أحمد'."}
+_RELATION_ARG = {
+    "type": "string",
+    "description": "Who they are to the user, in the user's words: 'brother', 'my doctor', 'أخويا'.",
+}
+_NOTES = {"type": "string", "description": "Anything else the user asked to remember about them."}
+
+# docs/41: people the user introduces, remembered by face for this phone session only.
+PEOPLE_TOOLS = [
+    _tool(
+        "introduce_person",
+        "Remember the person whose face is in front of the camera now, by name, for this session. Call it when the"
+        " user introduces someone ('this is Ahmed, my brother') or answers who the person is after you asked.",
+        {"name": _NAME, "relation": _RELATION_ARG, "notes": _NOTES},
+        ["name"],
+    ),
+    _tool(
+        "update_person",
+        "Add or change what is remembered about someone already introduced: their relation, notes or name.",
+        {"name": _NAME, "relation": _RELATION_ARG, "notes": _NOTES, "new_name": {"type": "string"}},
+        ["name"],
+    ),
+    _tool("who_is_here", "Who is in front of the camera now (people introduced in this session).", {}, []),
+    _tool(
+        "find_person",
+        "When and where someone introduced in this session was last seen, with directions when known.",
+        {"name": _NAME},
+        ["name"],
+    ),
+    _tool(
+        "forget_person", "Forget someone introduced in this session: their name and face.", {"name": _NAME}, ["name"]
+    ),
+    _tool(
+        "skip_person",
+        "The user does not want to say who the person is (after you asked): do not ask about them again.",
+        {},
+        [],
+    ),
+]
+PEOPLE_TOOL_NAMES = frozenset(str(t["function"]["name"]) for t in PEOPLE_TOOLS)
+
+# Questions about people that must call a tool: who is here, introductions.
+_PEOPLE_AR = "مين|مين ده|مين دي|من هذا|من هذه|من هو|من هي|ده اسمه|دي اسمها|اسمه|اسمها|هذا هو|هذه هي|افتكر|انسى|انسي"
+_PEOPLE = re.compile(
+    r"\b(who('s| is| are)? (this|that|here|there|in front|around|with me)|who do you see|do you (know|recogni[sz]e)"
+    r"|this is \w+|meet \w+|(his|her) name is|remember (him|her|this person)|forget \w+)\b"
+    rf"|(^|\s)({_PEOPLE_AR})(\s|$|[؟?،,.])",
+    re.IGNORECASE,
+)
+
+
+def asks_people(text: str) -> bool:
+    """True when the question is about who is in view, or introduces / forgets someone."""
+    return bool(_PEOPLE.search(text or ""))
+
+
+class People(Protocol):
+    """What the people tools call (basir.people.service.PeopleService)."""
+
+    async def introduce(self, device: str, name: str, relation: str = "", notes: str = "") -> Any: ...
+    async def update(
+        self, device: str, name: str, relation: str | None = None, notes: str | None = None, new_name: str | None = None
+    ) -> Any: ...
+    async def who_is_here(self, device: str) -> Any: ...
+    async def find(self, device: str, name: str) -> Any: ...
+    async def forget(self, device: str, name: str) -> Any: ...
+    async def skip(self, device: str) -> Any: ...
+    def pending(self, device: str) -> bool: ...
+
+
+@dataclass(frozen=True)
+class PersonResult:
+    """What a people tool hands back to the LLM, as JSON (status, message, the people it is about)."""
+
+    phrase: str  # the name, as find_object's phrase (the page shows it)
+    status: str
+    message: str
+    people: list[dict[str, Any]] = field(default_factory=list)
+    sightings: list[Sighting] = field(default_factory=list)  # always empty: the session treats results alike
+    phrase_en: str = ""
+
+    def to_json(self) -> str:
+        return json.dumps({"status": self.status, "message": self.message, "people": self.people}, ensure_ascii=False)
+
+
+def _text(args: dict[str, Any], key: str, limit: int = 200) -> str:
+    value = args.get(key)
+    return " ".join(str(value).split())[:limit] if isinstance(value, str | int | float) else ""
+
+
+async def run_people_tool(name: str, arguments: str | dict[str, Any], people: People, device: str) -> PersonResult:
+    """Run one of PEOPLE_TOOLS for `device`; a bad call becomes an answer the model can read."""
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments)
+    except (TypeError, ValueError):
+        return PersonResult("", "error", "The tool arguments were not valid JSON.")
+    if not isinstance(args, dict):
+        args = {}
+    who = _text(args, "name", 60)
+    if name in ("introduce_person", "update_person", "find_person", "forget_person") and not who:
+        return PersonResult("", "error", "No name was given. Ask the user for the person's name.")
+    if name == "introduce_person":
+        answer = await people.introduce(device, who, _text(args, "relation", 60), _text(args, "notes"))
+    elif name == "update_person":
+        answer = await people.update(
+            device,
+            who,
+            _text(args, "relation", 60) or None,
+            _text(args, "notes") or None,
+            _text(args, "new_name", 60) or None,
+        )
+    elif name == "who_is_here":
+        answer = await people.who_is_here(device)
+    elif name == "find_person":
+        answer = await people.find(device, who)
+    elif name == "forget_person":
+        answer = await people.forget(device, who)
+    elif name == "skip_person":
+        answer = await people.skip(device)
+    else:
+        return PersonResult(who, "error", f"Unknown tool {name!r}.")
+    logger.info("%s(%r) -> %s", name, who, answer.status)
+    return PersonResult(who, answer.status, answer.message, list(answer.people))
+
+
 # Questions that ask to locate something or be led to it, in English and Arabic (MSA, Egyptian, Levantine,
 # Gulf): "where is …?", "have you seen …?", and also directions, the way, "take me to …", "can you find …".
 # For these the first LLM round must call find_object: Gemma 4 E4B otherwise answered «وين الكرسي؟» with

@@ -85,6 +85,9 @@ Only what the built features use is configurable. Each later feature adds its ow
 | `CATALOGUE`, `CATALOGUE_CHUNK`, `CATALOGUE_MIN_SCORE` | `true`, `128`, `0.25` | The background object catalogue: on, nouns per OWLv2 pass, box score floor (OWLv2 scale, [37](37-detector-benchmark.md)) ([33](33-objects-guide.md)) |
 | `CATALOGUE_MERGE_M`, `CATALOGUE_IDLE_S` | `0.5`, `0.5` | Same label and world this close is one object; quiet time on the GPU worker before each scan |
 | `CATALOGUE_EXPLORE_S` | `2.0` | While a phone streams, scan its newest keyframe this often (0 = only when idle) |
+| `PEOPLE`, `FACE_MODEL_DIR`, `FACE_MATCH` | `true`, `~/.cache/basir/faces`, `0.40` | Recognise people you introduce, by face, for one phone session; where the face model is; the cosine for the same person ([41](41-people-and-session-lifetime.md)) |
+| `PEOPLE_CHECK_HZ`, `PEOPLE_ASK_AFTER_S`, `PEOPLE_ANNOUNCE_COOLDOWN_S` | `2`, `3`, `120` | Face checks a second per phone; an unknown face in view this long makes Basir ask once (`0` = never); out of view this long before being announced again |
+| `SESSION_END_GRACE_S`, `BLUR_FACES` | `120`, `true` | A phone gone this long has ended its session (its people and objects are erased); blur faces in stored keyframes |
 | `REMEMBER_MAX_AGE_S` | `21600` | A where-question answers from a remembered sighting this recent before searching (0 = never) |
 | `GUIDANCE` | `true` | After a found answer, guide the asking phone to the object ([29](29-guidance.md)) |
 | `GUIDANCE_CHECK_HZ`, `GUIDANCE_TIMEOUT_S`, `GUIDANCE_TRACK_S` | `2`, `120`, `10` | Perception checks a second; stop after this long; keep the mask on it this long after "Found it" |

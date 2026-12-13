@@ -43,10 +43,22 @@ from typing import Any, Protocol
 from basir.api.metrics import ASK_ANSWER_AUDIO, ASK_FIRST_AUDIO, ASK_FIRST_TOKEN, ASK_QUESTIONS, ASK_TOOL_CALLS
 from basir.ask.language import LANGS, pick_lang, script_lang, with_answer_line
 from basir.ask.llm import ChatLLM, Finished, LLMError, TextDelta, ToolCall
-from basir.ask.prompts import served_prompt
+from basir.ask.prompts import PENDING_HINT, PEOPLE_PROMPT, served_prompt
 from basir.ask.sentences import SentenceBuffer
 from basir.ask.speech import SpeechUnavailable, SpokenAudio
-from basir.ask.tools import TOOLS, FindResult, Locator, Sighting, asks_location, run_tool
+from basir.ask.tools import (
+    PEOPLE_TOOL_NAMES,
+    PEOPLE_TOOLS,
+    TOOLS,
+    FindResult,
+    Locator,
+    People,
+    Sighting,
+    asks_location,
+    asks_people,
+    run_people_tool,
+    run_tool,
+)
 from utilities.tracing import generation, observe
 
 logger = logging.getLogger("basir.ask")
@@ -130,8 +142,10 @@ class AskSession:
         device: str | None = None,
         on_sighting: Callable[[Sighting, str], None] | None = None,
         guide: Guide | None = None,
+        people: People | None = None,
     ) -> None:
         self.llm = llm
+        self.people = people if device is not None else None  # docs/41: only a phone's session knows faces
         self.guide = guide  # live guidance to what was found (basir.guidance)
         self.device = device  # the asking phone: directions are given from its current pose
         self.on_sighting = on_sighting  # e.g. put a marker in the 3D map
@@ -248,9 +262,18 @@ class AskSession:
         question = text
         if where and self.last_object:
             question = f"{text}\n{FOLLOW_UP.get(lang, FOLLOW_UP['en']).format(obj=self.last_object)}"
+        people = self.people
+        pending = people is not None and self.device is not None and people.pending(self.device)
+        about_people = people is not None and (asks_people(text) or pending)
+        if pending:  # Basir just asked who the person in view is: a bare name is the answer
+            question = f"{question}\n{PENDING_HINT.get(lang, PENDING_HINT['en'])}"
         prompt = await asyncio.to_thread(served_prompt, lang)  # Langfuse's production version, or the code's
+        system = prompt.text
+        if people is not None:
+            system += "\n" + PEOPLE_PROMPT.get(lang, PEOPLE_PROMPT["en"])
+        all_tools = TOOLS + PEOPLE_TOOLS if people is not None else TOOLS
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": prompt.text},
+            {"role": "system", "content": system},
             *self.history,
             {"role": "user", "content": with_answer_line(question, lang)},
         ]
@@ -262,7 +285,7 @@ class AskSession:
             sentences.put_nowait(Filler(LOOKING.get(lang, LOOKING["en"])))
         for round_ in range(MAX_TOOL_ROUNDS + 1):
             calls: list[ToolCall] = []
-            tools = TOOLS if round_ < MAX_TOOL_ROUNDS else None
+            tools = all_tools if round_ < MAX_TOOL_ROUNDS else None
             self.trace(
                 "llm_request",
                 round=round_,
@@ -272,7 +295,7 @@ class AskSession:
             )
             # A locating question (where, seen, directions, take me to) must search: Gemma otherwise
             # sometimes only says it will, or answers from the history.
-            choice = "required" if round_ == 0 and tools and where else "auto"
+            choice = "required" if round_ == 0 and tools and (where or about_people) else "auto"
             said = len(answer)
             with generation(
                 f"ask.llm.{round_}",
@@ -312,19 +335,29 @@ class AskSession:
                     ],
                 }
             )
-            if self.speaking and not looking and not answer.strip():  # a search the question did not announce
+            searches = any(c.name in ("find_object", "find_person", "who_is_here") for c in calls)
+            if self.speaking and searches and not looking and not answer.strip():  # a search not announced yet
                 sentences.put_nowait(Filler(LOOKING.get(lang, LOOKING["en"])))
                 looking = True
             phrase = _phrase(calls[0].arguments)
             await self.send({"type": "searching", "name": calls[0].name, "phrase": phrase})
             for call in calls:
-                result = await run_tool(call.name, call.arguments, self.locator, from_device=self.device)
+                result: FindResult | Any
+                if call.name in PEOPLE_TOOL_NAMES and people is not None and self.device is not None:
+                    result = await run_people_tool(call.name, call.arguments, people, self.device)
+                else:
+                    result = await run_tool(call.name, call.arguments, self.locator, from_device=self.device)
                 ASK_TOOL_CALLS.labels(call.name, result.status).inc()
                 self.trace("tool", name=call.name, arguments=call.arguments, result=asdict(result))
                 await self.send({"type": "tool", "name": call.name, "phrase": result.phrase, "status": result.status})
-                if result.status in ("found", "not_found"):
+                if call.name == "find_object" and result.status in ("found", "not_found"):
                     self.last_object = result.phrase_en or _phrase(call.arguments, "phrase_en") or self.last_object
-                if result.status == "found" and result.sightings:
+                if (
+                    isinstance(result, FindResult)
+                    and call.name == "find_object"
+                    and result.status == "found"
+                    and result.sightings
+                ):
                     await self._show_sighting(result)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": result.to_json()})
         if rest := buffer.flush():

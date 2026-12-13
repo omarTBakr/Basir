@@ -9,7 +9,7 @@ design plan, plus the deployment decision taken since: a realme phone running AR
 
 ## Implementation status (living section, updated as work lands)
 
-_Last updated: 2026-12-12._ ✅ built on [`main`](https://github.com/omarTBakr/Basir/tree/main) · 🔄 built, its real-phone check still to do · the branch named is where it was built (kept on GitHub) · ⏳ designed, not built.
+_Last updated: 2026-12-13._ ✅ built on [`main`](https://github.com/omarTBakr/Basir/tree/main) · 🔄 built, its real-phone check still to do · the branch named is where it was built (kept on GitHub) · ⏳ designed, not built.
 
 | Area | Diagrams | Status |
 |---|---|---|
@@ -40,6 +40,7 @@ _Last updated: 2026-12-12._ ✅ built on [`main`](https://github.com/omarTBakr/B
 | Reliable directions (docs/38) | [directions_heading](3_sequence_diagrams/directions_heading.png), [directions (classes)](4_class_diagrams/directions.png) | ✅ 2026-12-10 on `colour_only_and_directions`: the user's 19:10 walk had wrong-side arrows; cause: the phone sent no motion sensors, so 19 tracking restarts were joined with no turn: from the stored sightings, directions across a drop were 69° off (arrow right 21 %, wrong side 17 %) vs 6° / 83 % / 0 % within a segment (`scripts/eval_directions.py`, MLflow `directions`). Now: trust per step (sure / rough / lost): rough shows no arrow and asks to turn slowly, the detector looks at the whole frame and two sightings re-anchor the target in the current pose; lost says stop; shortest path along the walked trail (Dijkstra, grid shortcuts, grid A* fallback), kept unless 15 % shorter; one action rule (forward ≤ 30°, turn, turn around > 135°) with a 1 m look-ahead and a 0.5 s hold; every check that sees the object compares pose vs picture (`guide_check`, `basir_direction_error_degrees`); the phone reports why its sensors are silent; recordings keep `estimated.txt` and `guide.jsonl`; simulated walker with 8° yaw noise: no wrong-side arrow |
 | Exact heading (docs/39) | [directions_heading](3_sequence_diagrams/directions_heading.png), [directions (classes)](4_class_diagrams/directions.png) | ✅ 2026-12-11 on `colour_only_and_directions`: one exact angle to move (+ = right) with an uncertainty cone, in every guide event; the phone turns the arrow at screen rate by its own gyroscope between updates; tracking drops are bridged by the gyroscope (`pose_source` gyro, guidance only), so the arrow is never hidden and no line says lost; motion sensors required (409 `needs_sensors`, phone prompt); robot feed `GET /api/guide/{device}/heading`, `WS /ws/guide/{device}`, `WS /ws/heading/{device_id}`; accuracy gate median ≤ 5°, 95 % ≤ 15° in `eval_directions.py` (camera vs gyro); simulated walker with drops meets it on 5 seeds; real-walk gate waits on a walk recorded with sensors on |
 | Guided walks and cues (docs/40) | [guided_walk](3_sequence_diagrams/guided_walk.png), [directions (classes)](4_class_diagrams/directions.png), [04_phone_app](1_user_stories/04_phone_app.png) | 🔄 2026-12-12 on `guided_walks_and_cues`: the exact heading as sound (pitch ahead/behind, stereo side, on-track double tick, faster when close) and vibration patterns (right / left / behind), silent while Ask hears, thinks or speaks, Try the cues in Settings; a guided test walk (`eval/walks/*.yaml`) spoken and marked step by step into the recording (`marks.jsonl`), every phone Ask question saved with it (`questions.jsonl`), `scripts/score_walk.py` scores each step and the heading gate; checked in desktop Chrome against a test server; the walk on the realme C75 is the user's test |
+| People and session lifetime (docs/41) | [people (sequence)](3_sequence_diagrams/people.png), [people (classes)](4_class_diagrams/people.png), [people (use cases)](2_use_case_diagrams/people.png), [08_people_and_session_lifetime](1_user_stories/08_people_and_session_lifetime.png) | 🔄 2026-12-13 on `people_and_session_lifetime`: faces on the GPU (InsightFace buffalo_l, SCRFD + ArcFace run in PyTorch via onnx2torch, ~9 + 5 ms, 0.2 GB); people introduced by voice or after Basir asks once about an unknown face, with relation and notes; announced on coming into view; who is here / where is / forget; people **and** the session's objects erased when the phone session ends (End session, or 2 min gone; a reconnect in time continues it as `.c<n>`); start-up sweep; People tab with Edit / Remove, Remove on every object; faces blurred in stored keyframes; `FACE_MATCH` 0.40 not yet measured on phone frames, the live test is the user's |
 | Robot integration | [06_robot_integration](1_user_stories/06_robot_integration.png) | ⏳ planned |
 
 ## Observability
@@ -77,6 +78,7 @@ different jar. `_style.iuml` holds the shared look.
 | Evaluation and development on the laptop | [05_evaluation_and_development](1_user_stories/05_evaluation_and_development.png) |
 | Robot integration (later, L3) | [06_robot_integration](1_user_stories/06_robot_integration.png) |
 | Colour-only phones, object catalogue, Guide me (*as built*) | [07_colour_only_objects_guide](1_user_stories/07_colour_only_objects_guide.png) |
+| People and memory that lasts one session (*as built*, docs/41) | [08_people_and_session_lifetime](1_user_stories/08_people_and_session_lifetime.png) |
 
 ## 2. Use case diagrams — `2_use_case_diagrams/`
 
@@ -87,6 +89,7 @@ different jar. `_style.iuml` holds the shared look.
 | Asking where an object is | [querying](2_use_case_diagrams/querying.png) |
 | Guidance and re-acquisition (*as built*) | [guidance](2_use_case_diagrams/guidance.png) |
 | Phone app | [phone_app](2_use_case_diagrams/phone_app.png) |
+| People and session lifetime (*as built*, docs/41) | [people](2_use_case_diagrams/people.png) |
 | Evaluation and development | [evaluation](2_use_case_diagrams/evaluation.png) |
 
 ## 3. Sequence diagrams — `3_sequence_diagrams/`
@@ -99,6 +102,7 @@ different jar. `_style.iuml` holds the shared look.
 | Guidance loop: live directions, re-acquisition, tracking, next sighting (*as built*) | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png) |
 | Exact heading: gyroscope bridge, never lost, robot feed (*as built*, docs/39; replaces the docs/38 trust sequence) | [directions_heading](3_sequence_diagrams/directions_heading.png) |
 | Guided test walk + sound and vibration cues (*as built*, docs/40) | [guided_walk](3_sequence_diagrams/guided_walk.png) |
+| People: recognise, ask once, introduce, end of session (*as built*, docs/41) | [people](3_sequence_diagrams/people.png) |
 | Ask (as built): hold to talk → Whisper → Gemma 4 + find_object → spoken answer, barge-in | [ask_voice](3_sequence_diagrams/ask_voice.png) |
 | Phone page (as built): WebXR session, token auth, WebSocket stream, recording, reconnect, resume | [phone_stream](3_sequence_diagrams/phone_stream.png) |
 | Async ingest (as built): per-phone queues → batcher → GPU worker → results, live view and map fan-out | [async_ingest](3_sequence_diagrams/async_ingest.png) |
@@ -122,6 +126,7 @@ different jar. `_style.iuml` holds the shared look.
 | Frame sources, keyframes, localization (`basir.ingest`, `basir.spatial`) | [ingest_and_spatial](4_class_diagrams/ingest_and_spatial.png) |
 | Model adapters (`basir.perception`) | [perception](4_class_diagrams/perception.png) |
 | Keyframe memory as built: gate, service, pgvector store, locator, GPU models, sighting links (`basir.memory`, `basir.api.memory`) | [memory](4_class_diagrams/memory.png) |
+| People and session lifetime as built: faces, PeopleService, SessionLifetime, store, Ask tools (`basir.people`, docs/41) | [people](4_class_diagrams/people.png) |
 | Query engine, LLM clients, guidance, server (`basir.query`, `basir.guidance`, `basir.api`; planned) | [query_and_guidance](4_class_diagrams/query_and_guidance.png) |
 | Guidance (`basir.guidance`, *as built*) | [guidance](4_class_diagrams/guidance.png) |
 | Reliable directions (`basir.spatial.walked`, `basir.spatial.validate`, `basir.guidance.scoring`, *as built*) | [directions](4_class_diagrams/directions.png) |

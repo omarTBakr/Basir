@@ -75,7 +75,9 @@ class PerceptionModel:
 
     detector_name = DETECTOR_NAME
 
-    def __init__(self, device: str, idle_unload_s: float = 0.0, compile_detector: bool = False) -> None:
+    def __init__(
+        self, device: str, idle_unload_s: float = 0.0, compile_detector: bool = False, face_dir: str | None = None
+    ) -> None:
         import torch
         from transformers import AutoModel, AutoProcessor
 
@@ -92,6 +94,8 @@ class PerceptionModel:
         self._owlv2: Any = None
         self._sam: Any = None
         self._depth: Any = None  # basir.estimate.depth.MetricDepth, loaded by the first colour-only phone
+        self.face_dir = face_dir  # docs/41: where det_10g.onnx and w600k_r50.onnx are; None = no faces
+        self._faces: Any = None  # basir.people.faces.ArcFaceModel, loaded by the first face request
         self._last_query = 0.0
         self.memory: dict[str, float] = {"siglip_gb": self._allocated_gb()}
 
@@ -279,6 +283,21 @@ class PerceptionModel:
             self.memory["depth_gb"] = self._allocated_gb() - before
             logger.info("Loaded the depth model (%.2f GB)", self.memory["depth_gb"])
         return encode_depth(self._depth(decode_rgb(jpeg), width))
+
+    def faces(self, jpeg: bytes) -> list[Any]:
+        """Faces in one frame (docs/41): `basir.people.faces.Face` list, best first."""
+        if self.face_dir is None:
+            raise RuntimeError("the face model is off (FACE_MODEL_DIR)")
+        if self._faces is None:
+            from pathlib import Path
+
+            from basir.people.faces import ArcFaceModel
+
+            before = self._allocated_gb()
+            self._faces = ArcFaceModel(Path(self.face_dir), self.device)
+            self.memory["faces_gb"] = self._allocated_gb() - before
+            logger.info("Loaded the face model (%.2f GB)", self.memory["faces_gb"])
+        return list(self._faces.faces(jpeg))
 
     def idle(self) -> None:
         """Free Grounding DINO and SAM 2 after `idle_unload_s` without a question (never when it is 0)."""

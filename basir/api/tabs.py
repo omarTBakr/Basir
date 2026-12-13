@@ -44,6 +44,7 @@ TABS = (
     Tab("dashboards", "Dashboards", "▤", "Observe", "Grafana: server, host, GPU, Postgres, Airflow"),
     Tab("experiments", "Experiments", "⚖", "Observe", "MLflow runs"),
     Tab("objects", "Objects", "▣", "Operate", "Every object seen, with its mask, place and last-seen time"),
+    Tab("people", "People", "☺", "Operate", "People introduced in each phone session: face, name, relation, notes"),
     Tab("guide", "Guide me", "➤", "Operate", "Lead a phone to an object along a floor path"),
     Tab("pipelines", "Pipelines", "⇄", "Observe", "Airflow DAG runs and their task states"),
     Tab("robot", "Robot", "⚙", "Coming later", "ROS 2 bridge and Nav2 paths to remembered objects", phase=7),

@@ -1,0 +1,87 @@
+@startuml
+!include ../_style.iuml
+title People — classes (as built, docs/41, 2026-12-13)
+
+package "basir.people.faces" {
+  class Face <<dataclass>> {
+    box, score, landmarks
+    embedding : ndarray[512]
+    area / center
+    to_wire() / from_wire()
+  }
+  interface FaceModel {
+    faces(jpeg) : list[Face]
+  }
+  class ArcFaceModel {
+    detector : SCRFD-10G (onnx2torch)
+    embedder : ArcFace R50
+    detect(bgr) / embed(crops)
+  }
+  class "decode_scrfd() · align() · blur_faces() · face_thumbnail() · model_ready()" as ff <<functions>>
+}
+package "basir.people.service" {
+  class PeopleService {
+    options : PeopleOptions
+    phones : dict[device, PhonePeople]
+    offer(device, session, frame, world)
+    see(...) : list[InFrame]
+    introduce / update / who_is_here / find / forget / skip
+    forget_person(id) · forget_phone(device)
+    pending(device) : bool
+  }
+  class PhonePeople {
+    root : str
+    gallery · people · unknown : list[Unknown]
+    pending : Unknown | None
+    visible : dict[id, time]
+  }
+  class Unknown {
+    embedding · first · last · asked · skipped
+  }
+  class PeopleOptions {
+    match = 0.40 · check_hz = 2
+    ask_after_s = 3 · announce_cooldown_s = 120
+  }
+}
+package "basir.people.lifetime" {
+  class SessionLifetime {
+    grace_s = 120
+    roots / parts
+    begin(device) : root | root.c<n>
+    disconnected(device)
+    end_now(device) : new root
+    sweep()
+  }
+}
+package "basir.memory.store" {
+  class MemoryStore {
+    add_person / add_face / update_person / saw_person
+    people / person_faces / delete_person
+    delete_object(id, merge_m)
+    erase_session_memory(root)
+    open_phone_sessions()
+  }
+  class Person <<dataclass>>
+}
+package "basir.ask" {
+  class "PEOPLE_TOOLS · run_people_tool() · asks_people()" as tools <<module>>
+  class AskSession {
+    people : People | None
+  }
+}
+class "basir.memory.models.PerceptionModel" as pm {
+  faces(jpeg)
+}
+
+ArcFaceModel ..|> FaceModel
+pm --> ArcFaceModel : loads on first request
+PeopleService --> PhonePeople
+PhonePeople --> Unknown
+PeopleService ..> MemoryStore
+PeopleService ..> Face
+SessionLifetime ..> MemoryStore : erase_session_memory
+SessionLifetime ..> PeopleService : forget_phone
+AskSession ..> tools
+tools ..> PeopleService
+MemoryStore --> Person
+@enduml

@@ -1,0 +1,46 @@
+@startuml
+!include ../_style.iuml
+title People: recognise, ask once, introduce, end of session (as built, docs/41, 2026-12-13)
+autonumber "<b>0"
+
+actor User as user
+participant "Phone\nask.js · people.js" as phone
+participant "Ingest\n_fan_out · _control" as ingest
+participant "SessionLifetime" as life
+participant "PeopleService" as people
+participant "GPU worker\nfaces (LIVE)" as gpu
+participant "AskSession\n+ PEOPLE_TOOLS" as ask
+database "MemoryStore\npeople · person_faces" as store
+
+phone -> ingest : connect
+ingest -> life : begin(device)
+life --> ingest : root, or root.c<n> (back within the grace)
+loop every geometry frame
+  ingest -> people : offer(device, session, frame) (≤ 2 per s)
+  people -> gpu : faces(jpeg)
+  gpu --> people : boxes, landmarks, 512-d embeddings
+  people -> store : person_faces(root) (cached)
+  alt known (cosine ≥ FACE_MATCH)
+    people -> store : saw_person (last seen, position)
+    people -> ask : say("Your brother Ahmed is in front of you") once per appearance
+  else unknown, near, 3 s in view, Basir not busy
+    people -> ask : say("I don't know this person. Who is it?") once
+  end
+  people -> phone : {"type": "people", faces: [box, name]} → name chips
+end
+user -> ask : "This is Sara, my sister" / "Sara"
+ask -> ask : tools required (asks_people / pending hint)
+ask -> people : introduce_person(name, relation)
+people -> store : add_person(root, face, thumbnail)
+ask --> user : "Nice to meet Sara. Anything to remember about her?"
+user -> ask : "She likes tea" → update_person
+== End of the session ==
+alt End session on the phone
+  phone -> ingest : {"type": "end_session"}
+  ingest -> life : end_now(device)
+else gone longer than SESSION_END_GRACE_S
+  ingest -> life : disconnected(device) … grace timer
+end
+life -> store : erase_session_memory(root)\npeople, faces, objects, sightings, thumbnails
+life -> people : forget_phone(device)
+@enduml

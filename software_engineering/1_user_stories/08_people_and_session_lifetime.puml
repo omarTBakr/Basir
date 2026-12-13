@@ -1,0 +1,49 @@
+@startuml
+!include ../_style.iuml
+title Epic 8 — People, and memory that lasts one session (as built, docs/41, 2026-12-13)
+
+rectangle "People" {
+  card US8_1 [
+    **US-8.1  Introduce someone**
+    As a //user with low vision//, I want to say "this is Ahmed, my brother" while facing him,
+    so that Basir knows him for the rest of the visit.
+    ----
+    * introduce_person keeps his face (ArcFace, 512-d), name, relation and notes.
+    * Basir then asks, one question at a time, what is missing; "no" stops it.
+  ]
+  card US8_2 [
+    **US-8.2  Basir asks who someone is**
+    As a //user//, I want Basir to ask once about a face it does not know,
+    so that I do not have to remember to introduce everyone.
+    ----
+    * A near face in view 3 s; never while answering or guiding.
+    * "Skip" stops it for that face for the session.
+  ]
+  card US8_3 [
+    **US-8.3  Hear who is in front of me**
+    As a //user who cannot see faces//, I want "Your brother Ahmed is in front of you",
+    so that I know who I am talking to.
+    ----
+    * Once per appearance; again after 2 min out of view.
+    * "Who is here?", "Where is Ahmed?" (with directions), "Forget Ahmed".
+  ]
+}
+rectangle "Session lifetime" {
+  card US8_4 [
+    **US-8.4  Nothing about people outlives the visit**
+    As a //user//, I want people and objects forgotten when the session ends,
+    so that faces and names are not kept.
+    ----
+    * End session on the phone, or 2 min gone; a reconnect in time continues it.
+    * Keyframes stay, faces blurred.
+  ]
+  card US8_5 [
+    **US-8.5  Remove a person or an object**
+    As an //operator//, I want a Remove button on every person and object in the Console,
+    so that a wrong one goes at once.
+    ----
+    * People tab: face, name, relation, notes, Edit, Remove.
+    * Objects tab: Remove (with its sightings).
+  ]
+}
+@enduml

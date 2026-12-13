@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import dataclasses
 from dataclasses import dataclass, field
 import hashlib
 import logging
@@ -55,6 +56,12 @@ class WorkerPerception:
 
     async def detect_nouns(self, jpeg: bytes, nouns: list[str]) -> list[dict[str, Any]]:
         return list(await self.backend.request("detect_nouns", (jpeg, nouns)))
+
+    async def faces(self, jpeg: bytes) -> list[Any]:
+        """Faces in one frame (docs/41), best first: `basir.people.faces.Face`."""
+        from basir.people.faces import Face
+
+        return [Face.from_wire(f) for f in await self.backend.request("faces", jpeg)]
 
     async def estimate_depth(self, jpeg: bytes, width: int) -> tuple[bytes, dict[str, float]]:
         raw, header = await self.backend.request("estimate_depth", (jpeg, width))
@@ -110,10 +117,12 @@ class KeyframeMemory:
     max_per_s: float = 2.0
     blur_min: float = 60.0
     novelty_max: float = 0.92
+    blur_faces: bool = False  # docs/41: faces blurred in the stored keyframe pictures
     phones: dict[str, _Phone] = field(default_factory=dict)
     queue: asyncio.Queue[Candidate] = field(default_factory=lambda: asyncio.Queue(QUEUE_SIZE))
     dropped: int = 0
     errors: int = 0
+    blur_errors: int = 0
     _task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
@@ -164,6 +173,8 @@ class KeyframeMemory:
             batch = [await self.queue.get()]
             while len(batch) < EMBED_BATCH and not self.queue.empty():
                 batch.append(self.queue.get_nowait())
+            if self.blur_faces:
+                batch = [await self._blurred(c) for c in batch]
             try:
                 embeddings = await self.perception.embed_images([c.jpeg for c in batch])
             except Exception as e:
@@ -176,6 +187,22 @@ class KeyframeMemory:
                 continue
             for candidate, embedding in zip(batch, embeddings, strict=True):
                 await self._keep(candidate, embedding)
+
+    async def _blurred(self, c: Candidate) -> Candidate:
+        """The candidate with its faces blurred; unchanged when the face model fails (logged once in ten)."""
+        from basir.people.faces import blur_faces
+
+        try:
+            faces = await self.perception.faces(c.jpeg)
+        except Exception as e:
+            self.blur_errors += 1
+            if self.blur_errors in (1, 10, 100):
+                logger.warning("Blurring faces failed (%d so far): %s", self.blur_errors, e)
+            return c
+        if not faces:
+            return c
+        jpeg = await asyncio.to_thread(blur_faces, c.jpeg, [f.box for f in faces])
+        return dataclasses.replace(c, jpeg=jpeg)
 
     async def _keep(self, c: Candidate, embedding: np.ndarray) -> None:
         phone = self.phones[c.device]
@@ -237,12 +264,20 @@ def _depth_png(c: Candidate, size: tuple[int, int]) -> bytes | None:
     return png.tobytes() if ok else None
 
 
+def faces_on(settings: Any) -> bool:
+    """People are on and the face model's files are in FACE_MODEL_DIR (docs/41)."""
+    from basir.people.faces import model_ready
+
+    return bool(getattr(settings, "people", False)) and model_ready(settings.face_model_dir)
+
+
 def perception_options(settings: Any) -> dict[str, Any]:
     """The GPU worker's options for the perception models, from Settings."""
     return {
         "idle_unload_s": settings.memory_idle_unload_s,
         "warm": settings.memory_warm,
         "compile_detector": settings.detector_compile,
+        "face_dir": str(settings.face_model_dir) if faces_on(settings) else None,
     }
 
 
@@ -266,6 +301,7 @@ async def open_memory(settings: Any, backend: Any) -> tuple[KeyframeMemory | Non
         interval_s=settings.keyframe_interval_s,
         blur_min=settings.keyframe_blur_min,
         novelty_max=settings.keyframe_novelty_max,
+        blur_faces=faces_on(settings) and settings.blur_faces,
     )
     memory.start()
     logger.info(
