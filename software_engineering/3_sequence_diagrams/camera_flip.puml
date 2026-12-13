@@ -1,0 +1,49 @@
+@startuml
+!include ../_style.iuml
+title The camera flip button (as built, docs/43, 2026-12-13)
+autonumber "<b>0"
+
+actor User as user
+participant "Phone\nphone.js flip()" as phone
+participant "Ingest\n_control · _front_frame" as ingest
+participant "ColourOnlyEstimator" as est
+participant "FeatureTracker" as tracker
+participant "PeopleService" as people
+participant "GPU worker\nfaces" as gpu
+
+== To the front camera ==
+user -> phone : taps "Front camera"
+phone -> phone : wait for a back frame being encoded
+phone -> ingest : {"type": "camera", "facing": "front"}
+ingest -> est : pause()\n(drops a waiting back frame; no loss clock)
+ingest --> phone : {"type": "camera", "facing": "front"}
+phone -> phone : stop the back camera, open the front one (mirrored view)
+
+loop 2 a second while on the front camera
+  phone -> ingest : front frame (camera "front", rotation, gravity)
+  ingest -> est : pose_now(rotation)
+  est --> ingest : last back pose turned by the gyroscope,\nworld, memory session, up
+  ingest -> ingest : current pose = that pose\n(directions keep turning)
+  ingest -> ingest : front pose = pose · half turn about y,\nintrinsics from a 70° field of view
+  ingest -> people : offer_front(frame with pose)
+  people -> gpu : faces
+  gpu --> people : faces + embeddings
+  people -> people : known? place from the face's size (16 cm)\nsaw_person(xyz, world)
+end
+
+== Back to the back camera ==
+user -> phone : taps "Back camera"
+phone -> phone : stop the front camera, open the back one
+phone -> ingest : {"type": "camera", "facing": "back"}
+phone -> ingest : back frame (rotation)
+ingest -> est : offer → process
+est -> tracker : resume(gyroscope turn since the last back frame)
+est -> tracker : track(frame)
+alt the view matches the map near the turned pose
+  tracker --> est : pose in the same segment
+  est --> ingest : same world, same coordinates
+else nothing matches for 3 s
+  tracker --> est : new segment
+  est -> est : chained to the last pose by the gyroscope\n(one world for the session)
+end
+@enduml

@@ -200,7 +200,8 @@ class PeopleService:
         return True
 
     def offer_front(self, device: str, session: str, frame: Any) -> bool:
-        """A front-camera frame (docs/42): faces only, no position; while learning the owner, it is for that."""
+        """A front-camera frame (docs/42): faces only; with a pose from ingest (docs/43), faces get a place too. While
+        learning the owner, it is for that."""
         if not self.enabled:
             return False
         phone = self._phone(device, session_root(session))
@@ -209,7 +210,8 @@ class PeopleService:
         if phone.front_checking or (not enrol and wall - phone.front_last_check < 1.0 / self.options.check_hz):
             return False
         phone.front_checking, phone.front_last_check = True, wall
-        task = asyncio.get_running_loop().create_task(self._check(device, phone, frame, None, wall, "front"))
+        world = getattr(frame.header, "world", None)  # set with a pose by ingest (docs/43)
+        task = asyncio.get_running_loop().create_task(self._check(device, phone, frame, world, wall, "front"))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return True
@@ -622,9 +624,27 @@ def best_match(embedding: np.ndarray, gallery: list[tuple[str, np.ndarray]]) -> 
     return best, sim
 
 
+FACE_WIDTH_M = 0.16  # an adult face's box across (SCRFD), for its distance without depth
+
+
 def position(frame: Any, face: Face) -> list[float] | None:
-    """The face's point in the frame's world (depth at its centre, pose, intrinsics), or None."""
-    return position_at(frame, face.center)[0]
+    """The face's point in the frame's world (depth at its centre, pose, intrinsics), or None. Without depth (the
+    front camera, docs/43), the distance comes from the face's size."""
+    xyz = position_at(frame, face.center)[0]
+    if xyz is not None:
+        return xyz
+    header = getattr(frame, "header", None)
+    k = getattr(header, "intrinsics", None)
+    if header is None or header.pose is None or not k or "fx" not in k:
+        return None
+    width = face.box[2] - face.box[0]
+    if width < 8:
+        return None
+    z = k["fx"] * FACE_WIDTH_M / width
+    u, v = face.center
+    camera = np.array([(u - k["cx"]) / k["fx"] * z, (v - k["cy"]) / k["fy"] * z, z, 1.0])
+    world = np.asarray(header.pose, dtype=np.float64).reshape(4, 4) @ camera
+    return [float(world[0]), float(world[1]), float(world[2])]
 
 
 def position_at(frame: Any, pixel: tuple[float, float]) -> tuple[list[float] | None, float | None]:

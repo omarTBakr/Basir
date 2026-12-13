@@ -160,6 +160,29 @@ class ColourOnlyEstimator:
         self.bridged = 0  # lost frames sent on with a gyroscope pose (docs/39)
         self.last_error: str | None = None
         self.lost_since: float | None = None  # wall time the pose was lost (None while tracking): no stale answers
+        # docs/43: on the front camera the back camera is off. The gap is a pause: the next back frame resumes from
+        # the gyroscope's turn. `_out`: the last pose sent (in its world), its rotation, world, memory session, up.
+        self.paused = False
+        self.pauses = 0
+        self._out: tuple[Any, list[float] | None, str, str, tuple[float, ...]] | None = None
+
+    def pause(self) -> None:
+        """The phone switched to its front camera: no back frames until `paused` is cleared by the next one."""
+        if not self.paused:
+            self.paused = True
+            self.pauses += 1
+            self._latest = None  # a back frame from before the switch is stale
+
+    def pose_now(self, rotation: list[float] | None) -> tuple[Any, str, str, tuple[float, ...]] | None:
+        """While paused: the last pose sent, turned by what the gyroscope measured since (position held), with its
+        world, memory session and up; None before any pose."""
+        if self._out is None:
+            return None
+        pose, before, world, session, up = self._out
+        pose = pose.copy()
+        if before is not None and rotation is not None:
+            pose[:3, :3] = pose[:3, :3] @ camera_turn(before, rotation)
+        return pose, world, session, up
 
     def offer(self, frame: QueuedFrame) -> None:
         if self._latest is not None:
@@ -203,6 +226,8 @@ class ColourOnlyEstimator:
         return {
             "estimated": self.estimated,
             "bridged": self.bridged,
+            "pauses": self.pauses,
+            "resumes": getattr(self.tracker, "resumes", 0),
             "lost": self.lost,
             "skipped": self.skipped,
             "failed": self.failed,
@@ -246,6 +271,14 @@ class ColourOnlyEstimator:
 
     async def process(self, frame: QueuedFrame) -> QueuedFrame | None:
         """Estimate one frame; returns the completed frame (also given to the sink), or None while lost."""
+        import numpy as np
+
+        if self.paused:  # the first back frame after the front camera (docs/43)
+            self.paused = False
+            if self.tracker is not None:
+                before = self._out[1] if self._out is not None else None
+                turn = camera_turn(before, frame.header.rotation) if before and frame.header.rotation else None
+                self.tracker.resume(turn)
         t0 = time.perf_counter()
         depth_raw, depth_header = await self.depth_fn(frame.jpeg, self.depth_width)
         depth_raw, depth_header = self._scaled(depth_raw, depth_header)
@@ -309,6 +342,7 @@ class ColourOnlyEstimator:
         )
         done = replace(frame, header=header, depth=depth_raw)
         self.estimated += 1
+        self._out = (np.asarray(pose, dtype=np.float64), frame.header.rotation, world, memory_session, tuple(up))
         self.sink(done, world, memory_session)
         return done
 

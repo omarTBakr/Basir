@@ -11,7 +11,9 @@ as someone sitting beside you or walking with you, while the back camera keeps l
 
 - **Faces only:** front pictures are sent with `camera: "front"` in the frame header.
   - The laptop runs only the face check on them.
-  - They are never shown on the Live tab, mapped, remembered as keyframes, recorded or given a position.
+  - They are never shown on the Live tab, mapped, remembered as keyframes or recorded.
+  - A face on them gets a rough place: the back camera's pose turned half round, and a distance from the face's
+    size ([43](43-camera-flip.md)).
 - **Both cameras, or one at a time:** the phone first tries to open both cameras at once.
   - It keeps both only when the front picture is not black, the back camera is still live and the back picture is
     still moving. Many Android phones refuse a second camera, and the browser then stops or freezes the first.
