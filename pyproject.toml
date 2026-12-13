@@ -16,6 +16,8 @@ dependencies = [
     "langfuse>=5.2.0",
     "mlflow>=3.18.0",
     "numpy>=2.5.4",
+    "onnx>=1.23.2",
+    "onnx2torch>=1.5.15",
     "open3d>=0.20.0",
     "opencv-python>=5.0.0.93",
     "pgvector>=0.4",
@@ -89,7 +91,8 @@ clip = { git = "https://github.com/ultralytics/CLIP.git", rev = "7ffa84b3bfa40c4
 # override here, per module, only for a new dependency that has none.
 
 # ultralytics (YOLO-World / YOLOE in basir/bench/detectors.py) is in the optional `bench` group,
-# which CI does not install: without this mypy fails there on the import.
+# which CI does not install: without this mypy fails there on the import. onnx2torch (the face
+# model's ONNX loader, docs/41) ships no type information.
 [[tool.mypy.overrides]]
-module = ["ultralytics", "ultralytics.*"]
+module = ["ultralytics", "ultralytics.*", "onnx2torch", "onnx2torch.*"]
 ignore_missing_imports = true

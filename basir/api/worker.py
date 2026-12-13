@@ -275,6 +275,7 @@ def _serve(
                 model.device,
                 idle_unload_s=float(options.get("idle_unload_s", 0.0)),
                 compile_detector=bool(options.get("compile_detector", False)),
+                face_dir=options.get("face_dir"),
             )
             memory.embed_images([_blank_jpeg()])
     except Exception as e:  # e.g. CUDA out of memory: tell the parent why instead of just dying
@@ -328,6 +329,8 @@ def _perceive(memory: Any, kind: str, payload: Any) -> Any:
     if kind == "estimate_depth":
         jpeg, width = payload
         return memory.estimate_depth(jpeg, width)
+    if kind == "faces":  # docs/41: [Face.to_wire(), ...] for one frame
+        return [f.to_wire() for f in memory.faces(payload)]
     if kind == "memory":
         return dict(memory.memory)
     raise ValueError(f"unknown request {kind!r}")

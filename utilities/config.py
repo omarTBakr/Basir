@@ -186,6 +186,31 @@ class Settings(BaseModel):
     catalogue_explore_s: float = Field(
         default=2.0, ge=0, description="While a phone streams, scan its newest keyframe this often (0 = only when idle)"
     )
+    people: bool = Field(
+        default=True,
+        description="Recognise people you introduce to Basir, by face, for one phone session (docs/41); needs the face"
+        " model in FACE_MODEL_DIR",
+    )
+    face_model_dir: Path = Field(
+        default=Path.home() / ".cache" / "basir" / "faces",
+        description="InsightFace buffalo_l's det_10g.onnx and w600k_r50.onnx (non-commercial weights, docs/41)",
+    )
+    face_match: float = Field(
+        default=0.40, gt=0, lt=1, description="Face embeddings this similar (cosine) are the same person (docs/41)"
+    )
+    people_check_hz: float = Field(default=2.0, gt=0, le=10, description="Face checks a second per streaming phone")
+    people_ask_after_s: float = Field(
+        default=3.0, ge=0, description="An unknown face in view this long: Basir asks once who it is (0 = never asks)"
+    )
+    people_announce_cooldown_s: float = Field(
+        default=120.0, ge=0, description="A known person is announced again only after being out of view this long"
+    )
+    session_end_grace_s: float = Field(
+        default=120.0,
+        ge=0,
+        description="A phone gone this long has ended its session: its people and objects are erased (docs/41)",
+    )
+    blur_faces: bool = Field(default=True, description="Blur faces in stored keyframe pictures (docs/41)")
     remember_max_age_s: float = Field(
         default=6 * 3600.0,
         ge=0,

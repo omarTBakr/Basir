@@ -47,6 +47,9 @@
       walk: "Guided test walk", "walk-help": "Basir talks you through a short walk while it records, so the laptop can score it.",
       "walk-start": "Start", "walk-next": "Next", "walk-stop": "Stop the walk", "walk-done": "Walk finished. Saved on the laptop as",
       "walk-step": "Step", "walk-of": "of", "walk-ask": "Ask:", "walk-none": "No walks on the laptop (eval/walks).", "walk-stream": "Start the camera first.",
+      session: "This session", "session-help": "People you introduced and the objects seen live only for this session. Ending it forgets them all now; they are also forgotten a couple of minutes after you stop.",
+      "session-end": "End session and forget", "session-ended": "Session ended: people and objects forgotten.", "session-confirm": "Forget everyone you introduced and every object seen in this session?",
+      "people-unknown": "someone new", "people-here": "In view:",
     },
     ar: {
       title: "بصير", settings: "الإعدادات", close: "إغلاق", connecting: "جارٍ الاتصال", "connecting-text": "جارٍ الاتصال باللابتوب…",
@@ -76,6 +79,9 @@
       walk: "جولة اختبار موجّهة", "walk-help": "يرشدك بصير خلال جولة قصيرة وهو يسجّل، ليقيّمها اللابتوب.",
       "walk-start": "ابدأ", "walk-next": "التالي", "walk-stop": "أوقف الجولة", "walk-done": "انتهت الجولة. حُفظت على اللابتوب باسم",
       "walk-step": "الخطوة", "walk-of": "من", "walk-ask": "اسأل:", "walk-none": "لا توجد جولات على اللابتوب (eval/walks).", "walk-stream": "شغّل الكاميرا أولاً.",
+      session: "هذه الجلسة", "session-help": "الأشخاص الذين عرّفتني بهم والأشياء التي رأيتها تبقى لهذه الجلسة فقط. إنهاؤها ينساهم جميعاً الآن، وتُنسى أيضاً بعد دقيقتين من التوقف.",
+      "session-end": "أنهِ الجلسة وانسَ", "session-ended": "انتهت الجلسة: نُسي الأشخاص والأشياء.", "session-confirm": "أنسى كل من عرّفتني به وكل شيء رأيته في هذه الجلسة؟",
+      "people-unknown": "شخص جديد", "people-here": "أمامك:",
     },
   };
   const uiLang = () => {
@@ -220,7 +226,7 @@
         if (m.type === "calibration") onCalibration(m);
         if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
         // the guided walk (phone/walk.js) listens to its own replies and to the recording's state
-        if (m.type === "walks" || m.type === "marked" || m.type === "recording") {
+        if (m.type === "walks" || m.type === "marked" || m.type === "recording" || m.type === "session_ended") {
           window.dispatchEvent(new CustomEvent("basir-stream-message", { detail: m }));
         }
       };

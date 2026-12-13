@@ -71,11 +71,16 @@ that place with where they stand.
 
 ## Objects tab (`/objects`)
 
-- **Cards:** thumbnail, label, world, "seen 12 min ago", sightings, and **Guide me** (placed objects only).
+- **Cards:** thumbnail, label, world, "seen 12 min ago", sightings, **Guide me** (placed objects only) and
+  **Remove** (`DELETE /api/objects/{id}`: the object, its thumbnail and its sightings within `CATALOGUE_MERGE_M`; it
+  comes back only if the camera sees it again, 2026-12-13).
 - **Filters:** label and world. The cards refresh every 5 s, with a count of keyframes still to scan.
 - **JSON:** `GET /api/objects?world=&label=`.
 - **Thumbnails:** `GET /objects/{id}/thumb.jpg`.
-- **Reset:** `POST /api/objects/clear` forgets the catalogue and scans everything again (after editing the noun list).
+- **Reset:** `POST /api/objects/clear` forgets the catalogue and scans everything again (after editing the noun list),
+  except the keyframes of ended phone sessions.
+- **Lifetime (2026-12-13):** a phone session's objects are erased when the session ends
+  ([41](41-people-and-session-lifetime.md)).
 
 ## Guide me tab (`/guide`)
 

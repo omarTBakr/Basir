@@ -4,7 +4,8 @@ GET  /objects                     the tab (cards refresh every 5 s)
 GET  /partials/objects            the cards: thumbnail, label, world, last seen, sightings, Guide me
 GET  /api/objects?world=&label=   the same as JSON
 GET  /objects/{id}/thumb.jpg      an object's mask thumbnail
-POST /api/objects/clear           forget the catalogue and scan every keyframe again
+POST /api/objects/clear           forget the catalogue and scan every keyframe again (not of ended sessions)
+DELETE /api/objects/{id}          remove one object, its thumbnail and its sightings (docs/41)
 """
 
 from __future__ import annotations
@@ -91,3 +92,18 @@ async def object_thumb(request: Request, object_id: str) -> Response:
 async def objects_clear(request: Request) -> JSONResponse:
     removed = await _store(request).clear_objects()
     return JSONResponse({"removed": removed})
+
+
+@router.delete("/api/objects/{object_id}")
+async def object_remove(request: Request, object_id: str) -> Response:
+    """Remove one object (it comes back only if the camera sees it again)."""
+    try:
+        uuid.UUID(object_id)
+    except ValueError as err:
+        raise HTTPException(404, "no such object") from err
+    obj = await _store(request).delete_object(object_id, request.app.state.settings.catalogue_merge_m)
+    if obj is None:
+        raise HTTPException(404, "no such object")
+    if request.headers.get("hx-request"):
+        return HTMLResponse("")  # the card goes
+    return JSONResponse({"removed": obj.id, "label": obj.label})

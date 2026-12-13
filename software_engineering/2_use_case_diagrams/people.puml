@@ -1,0 +1,37 @@
+@startuml
+!include ../_style.iuml
+left to right direction
+title Use cases — People and session lifetime (as built, docs/41)
+
+actor User as user
+actor Operator as op
+actor "Face model\n(SCRFD + ArcFace, GPU)" as model <<system>>
+actor "LLM" as llm <<system>>
+
+rectangle "Basir" {
+  usecase "Introduce someone" as UC_intro
+  usecase "Answer who it is\n(Basir asked)" as UC_answer
+  usecase "Ask who is here /\nwhere someone is" as UC_who
+  usecase "Hear who came into view" as UC_announce
+  usecase "Forget a person" as UC_forget
+  usecase "End the session" as UC_end
+  usecase "Recognise faces in view" as UC_recognise
+  usecase "Remove a person\nor an object" as UC_remove
+  usecase "Edit a person" as UC_edit
+}
+
+user --> UC_intro
+user --> UC_answer
+user --> UC_who
+user --> UC_forget
+user --> UC_end
+UC_announce --> user
+op --> UC_remove
+op --> UC_edit
+UC_intro ..> UC_recognise : <<include>>
+UC_answer ..> UC_recognise : <<include>>
+UC_announce ..> UC_recognise : <<include>>
+UC_recognise --> model
+UC_intro --> llm
+UC_who --> llm
+@enduml

@@ -1,0 +1,517 @@
+"""People in one phone session (docs/41): who is in view, introductions, and what Basir says about them.
+
+    every geometry frame (`offer`) → at most PEOPLE_CHECK_HZ per phone, one check at a time:
+      faces in the frame (GPU worker, `LIVE`) → each compared with that session's people (cosine ≥ FACE_MATCH)
+        known   → last seen (+ position from depth and pose); "Ahmed is in front of you" once per appearance
+        unknown → a cluster in memory only; one in view for PEOPLE_ASK_AFTER_S → "I don't know this person.
+                  Who is it?" once (never while an answer is spoken or guidance runs)
+      → `{"type": "people", "faces": [...]}` to the phone's Ask socket (name tags over the faces)
+
+The Ask tools (`basir.ask.tools.PEOPLE_TOOLS`) call `introduce`, `update`, `who_is_here`, `find`, `forget` and
+`skip`. Everything is kept per phone session root; `forget_phone` drops the in-memory state when it ends.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass, field
+import logging
+import time
+from typing import Any
+
+import numpy as np
+
+from basir.core.priority import LIVE, WORKER_CALLER
+from basir.memory.store import Person, session_root
+from basir.people.faces import Face, face_thumbnail
+from basir.spatial.directions import CurrentPose, directions
+
+logger = logging.getLogger("basir.people")
+
+UNKNOWN_GAP_S = 1.5  # an unknown face out of view this long starts its in-view time again
+UNKNOWN_FORGET_S = 60.0  # a cluster not seen this long is dropped (unless the user said to skip it)
+ASK_MIN_FACE_PX = 60  # only a near face (the person you are with) makes Basir ask
+PENDING_S = 60.0  # an unanswered "who is it?" lapses after this long
+FRESH_FACE_S = 4.0  # introduce_person takes a face seen this recently
+ADD_FACE_EVERY_S = 5.0  # another view of a known face is offered to the store at most this often
+MAX_SKIPPED = 50
+
+ASK_LINE = {"en": "I don't know this person. Who is it?", "ar": "لا أعرف هذا الشخص. من هو؟"}
+SEEN_LINE = {"en": "{who} is in front of you.", "ar": "{who} أمامك."}
+
+
+def who(person: Person, lang: str) -> str:
+    """'Your brother Ahmed' / 'أحمد، أخوك' / 'Ahmed'."""
+    if not person.relation:
+        return person.name
+    if lang == "ar":
+        return f"{person.name}، {person.relation}،"
+    return f"Your {person.relation} {person.name}"
+
+
+@dataclass
+class Unknown:
+    """A face Basir does not know, seen in this session (memory only)."""
+
+    embedding: np.ndarray
+    first: float  # start of the current time in view
+    last: float
+    face: Face
+    jpeg: bytes  # the frame of `face`, for the thumbnail if it is introduced
+    asked: bool = False
+    skipped: bool = False
+
+    def add(self, face: Face, jpeg: bytes, wall: float) -> None:
+        if wall - self.last > UNKNOWN_GAP_S:
+            self.first = wall
+        self.last = wall
+        mean = self.embedding + face.embedding
+        self.embedding = (mean / max(float(np.linalg.norm(mean)), 1e-12)).astype(np.float32)
+        if face.area >= self.face.area * 0.8 or wall - self.last > 1.0:
+            self.face, self.jpeg = face, jpeg
+
+
+@dataclass
+class InFrame:
+    face: Face
+    person_id: str | None
+    similarity: float
+
+
+@dataclass
+class PhonePeople:
+    root: str
+    gallery: list[tuple[str, np.ndarray]] | None = None  # (person id, face) of this session; None = reload
+    people: dict[str, Person] = field(default_factory=dict)
+    unknown: list[Unknown] = field(default_factory=list)
+    pending: Unknown | None = None  # the face Basir asked about
+    pending_at: float = 0.0
+    visible: dict[str, float] = field(default_factory=dict)  # person id -> last time in view
+    faces_added: dict[str, float] = field(default_factory=dict)
+    latest: list[InFrame] = field(default_factory=list)
+    latest_wall: float = 0.0
+    latest_jpeg: bytes = b""
+    last_check: float = 0.0
+    checking: bool = False
+
+
+@dataclass
+class PeopleOptions:
+    match: float = 0.40
+    check_hz: float = 2.0
+    ask_after_s: float = 3.0
+    announce_cooldown_s: float = 120.0
+
+    @staticmethod
+    def from_settings(settings: Any) -> PeopleOptions:
+        return PeopleOptions(
+            settings.face_match,
+            settings.people_check_hz,
+            settings.people_ask_after_s,
+            settings.people_announce_cooldown_s,
+        )
+
+
+@dataclass(frozen=True)
+class PeopleAnswer:
+    """What a people tool hands back to the LLM (status, message and the people it is about)."""
+
+    status: str
+    message: str
+    people: list[dict[str, Any]] = field(default_factory=list)
+
+
+class PeopleService:
+    def __init__(
+        self,
+        store: Any,
+        perception: Any,
+        options: PeopleOptions | None = None,
+        asker: Callable[[str], Any] | None = None,
+        poses: Any = None,
+        guiding: Callable[[str], bool] | None = None,
+    ) -> None:
+        self.store = store
+        self.perception = perception
+        self.options = options or PeopleOptions()
+        self.asker = asker  # device -> its open AskSession (announcements, questions, name tags), or None
+        self.poses = poses  # IngestState: current_pose(device), for directions to a person
+        self.guiding = guiding or (lambda device: False)
+        self.phones: dict[str, PhonePeople] = {}
+        self.enabled = True
+        self.errors = 0
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    # --- frames --------------------------------------------------------------------------
+
+    def offer(self, device: str, session: str, frame: Any, world: str | None = None) -> bool:
+        """A frame with whatever geometry it has; checked for faces when it is time (never blocks)."""
+        if not self.enabled:
+            return False
+        root = session_root(session)
+        phone = self._phone(device, root)
+        wall = float(getattr(frame, "received_wall", time.time()))
+        if phone.checking or wall - phone.last_check < 1.0 / self.options.check_hz:
+            return False
+        phone.checking, phone.last_check = True, wall
+        task = asyncio.get_running_loop().create_task(self._check(device, phone, frame, world, wall))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return True
+
+    def _phone(self, device: str, root: str) -> PhonePeople:
+        phone = self.phones.get(device)
+        if phone is None or phone.root != root:
+            phone = self.phones[device] = PhonePeople(root)
+        return phone
+
+    async def _check(self, device: str, phone: PhonePeople, frame: Any, world: str | None, wall: float) -> None:
+        try:
+            token = WORKER_CALLER.set(LIVE)
+            try:
+                faces = await self.perception.faces(frame.jpeg)
+            finally:
+                WORKER_CALLER.reset(token)
+            await self.see(device, phone, faces, frame, world, wall)
+        except Exception as e:
+            self.errors += 1
+            if self.errors in (1, 10, 100, 1000):
+                logger.warning("Checking faces from %s failed (%d so far): %r", device, self.errors, e)
+        finally:
+            phone.checking = False
+
+    async def see(
+        self, device: str, phone: PhonePeople, faces: list[Face], frame: Any, world: str | None, wall: float
+    ) -> list[InFrame]:
+        """Match the faces of one frame and act on them (also called by tests, without the worker)."""
+        gallery = await self._gallery(phone)
+        seen: list[InFrame] = []
+        for face in faces:
+            pid, sim = best_match(face.embedding, gallery)
+            seen.append(InFrame(face, pid if sim >= self.options.match else None, sim))
+        phone.latest, phone.latest_wall, phone.latest_jpeg = seen, wall, frame.jpeg
+        for item in seen:
+            if item.person_id is not None:
+                await self._known(device, phone, item, frame, world, wall)
+            else:
+                self._unknown(phone, item.face, frame.jpeg, wall)
+        phone.unknown = [u for u in phone.unknown if u.skipped or wall - u.last < UNKNOWN_FORGET_S]
+        if phone.pending is not None and wall - phone.pending_at > PENDING_S:
+            phone.pending = None
+        await self._maybe_ask(device, phone, wall)
+        await self._tags(device, phone, frame)
+        return seen
+
+    async def _gallery(self, phone: PhonePeople) -> list[tuple[str, np.ndarray]]:
+        if phone.gallery is None:
+            phone.gallery = await self.store.person_faces(phone.root)
+            phone.people = {p.id: p for p in await self.store.people(phone.root)}
+        return phone.gallery
+
+    async def _known(
+        self, device: str, phone: PhonePeople, item: InFrame, frame: Any, world: str | None, wall: float
+    ) -> None:
+        pid = item.person_id
+        assert pid is not None
+        xyz = position(frame, item.face)
+        await self.store.saw_person(pid, wall, world if xyz is not None else None, xyz)
+        if item.similarity < 0.9 and wall - phone.faces_added.get(pid, 0.0) > ADD_FACE_EVERY_S:
+            phone.faces_added[pid] = wall
+            if await self.store.add_face(pid, item.face.embedding, wall):
+                phone.gallery = None
+        previous = phone.visible.get(pid)
+        phone.visible[pid] = wall
+        # in view a moment ago, or back after less than the cooldown: nothing to say (also when it is not said now
+        # because Basir is busy: it is said only after they have been away a while again)
+        if previous is not None and wall - previous < max(UNKNOWN_GAP_S, self.options.announce_cooldown_s):
+            return
+        person = phone.people.get(pid) or await self.store.get_person(pid)
+        session = self._ask_session(device)
+        if person is None or session is None or self._busy(device, session):
+            return
+        lang = getattr(session, "turn_lang", "en")
+        session.say(SEEN_LINE.get(lang, SEEN_LINE["en"]).format(who=who(person, lang)), lang)
+        await _send(session, {"type": "person_seen", "id": pid, "name": person.name, "relation": person.relation})
+
+    def _unknown(self, phone: PhonePeople, face: Face, jpeg: bytes, wall: float) -> None:
+        best, sim = None, -1.0
+        for u in phone.unknown:
+            s = float(np.dot(u.embedding, face.embedding))
+            if s > sim:
+                best, sim = u, s
+        if best is not None and sim >= self.options.match:
+            best.add(face, jpeg, wall)
+        else:
+            phone.unknown.append(Unknown(face.embedding.copy(), wall, wall, face, jpeg))
+
+    async def _maybe_ask(self, device: str, phone: PhonePeople, wall: float) -> None:
+        if self.options.ask_after_s <= 0 or phone.pending is not None:
+            return
+        for u in phone.unknown:
+            near = min(u.face.box[2] - u.face.box[0], u.face.box[3] - u.face.box[1]) >= ASK_MIN_FACE_PX
+            steady = u.last == wall and wall - u.first >= self.options.ask_after_s
+            if u.asked or u.skipped or not near or not steady:
+                continue
+            session = self._ask_session(device)
+            if session is None or self._busy(device, session):
+                return
+            u.asked = True
+            phone.pending, phone.pending_at = u, wall
+            lang = getattr(session, "turn_lang", "en")
+            session.say(ASK_LINE.get(lang, ASK_LINE["en"]), lang)
+            await _send(session, {"type": "person_unknown", "box": list(u.face.box)})
+            return
+
+    async def _tags(self, device: str, phone: PhonePeople, frame: Any) -> None:
+        session = self._ask_session(device)
+        if session is None:
+            return
+        tags = []
+        for item in phone.latest:
+            person = phone.people.get(item.person_id or "")
+            tags.append({"box": [round(v, 1) for v in item.face.box], "name": person.name if person else None})
+        size = _size(frame)
+        await _send(session, {"type": "people", "faces": tags, "width": size[0], "height": size[1]})
+
+    def _ask_session(self, device: str) -> Any:
+        return self.asker(device) if self.asker is not None else None
+
+    def _busy(self, device: str, session: Any) -> bool:
+        return bool(getattr(session, "answering", False)) or self.guiding(device)
+
+    # --- the Ask tools -----------------------------------------------------------------------
+
+    def pending(self, device: str) -> bool:
+        """Basir asked who someone is and the user has not answered yet (the question gets a hint)."""
+        phone = self.phones.get(device)
+        return phone is not None and phone.pending is not None
+
+    def _face_to_introduce(self, phone: PhonePeople) -> tuple[Face, bytes] | None:
+        now = time.time()
+        if phone.pending is not None and now - phone.pending.last <= PENDING_S:
+            return phone.pending.face, phone.pending.jpeg
+        if now - phone.latest_wall > FRESH_FACE_S:
+            return None
+        unknown = [i for i in phone.latest if i.person_id is None]
+        if not unknown:
+            return None
+        biggest = max(unknown, key=lambda i: i.face.area)
+        return biggest.face, phone.latest_jpeg
+
+    async def introduce(self, device: str, name: str, relation: str = "", notes: str = "") -> PeopleAnswer:
+        phone = self.phones.get(device)
+        if phone is None:
+            return PeopleAnswer("no_face", "The camera is not streaming. Ask the user to start the camera first.")
+        await self._gallery(phone)
+        existing = self._by_name(phone, name)
+        if existing is not None:
+            person = await self.store.update_person(existing.id, relation=relation or None, notes=notes or None)
+            phone.people[existing.id] = person or existing
+            return PeopleAnswer(
+                "updated", f"{name} was already introduced; the details were updated.", [_card(person or existing)]
+            )
+        found = self._face_to_introduce(phone)
+        if found is None:
+            return PeopleAnswer(
+                "no_face", "No face is in view. Ask the user to point the camera at the person's face and try again."
+            )
+        face, jpeg = found
+        thumb = await asyncio.to_thread(face_thumbnail, jpeg, face.box)
+        person = await self.store.add_person(
+            phone.root, device, name, face.embedding, time.time(), relation, notes, thumb
+        )
+        phone.people[person.id] = person
+        phone.gallery = None
+        phone.visible[person.id] = time.time()  # in view now: not announced right after being introduced
+        if phone.pending is not None and phone.pending.face is face:
+            phone.unknown = [u for u in phone.unknown if u is not phone.pending]
+            phone.pending = None
+        else:
+            same = self.options.match
+            phone.unknown = [u for u in phone.unknown if float(np.dot(u.embedding, face.embedding)) < same]
+        missing = [w for w, v in (("relation", relation), ("notes", notes)) if not v]
+        ask = f" Now ask, one at a time, for: {', '.join(missing)} (the user may say no)." if missing else ""
+        return PeopleAnswer("introduced", f"Remembered {name}'s face for this session.{ask}", [_card(person)])
+
+    async def update(
+        self, device: str, name: str, relation: str | None = None, notes: str | None = None, new_name: str | None = None
+    ) -> PeopleAnswer:
+        phone = self.phones.get(device)
+        if phone is None:
+            return PeopleAnswer("not_found", "Nobody has been introduced in this session.")
+        await self._gallery(phone)
+        person = self._by_name(phone, name)
+        if person is None:
+            return PeopleAnswer("not_found", f"Nobody called {name} was introduced in this session.")
+        if notes and person.notes and notes not in person.notes:
+            notes = f"{person.notes}; {notes}"
+        updated = await self.store.update_person(person.id, new_name or None, relation or None, notes or None)
+        phone.people[person.id] = updated or person
+        return PeopleAnswer("updated", f"Saved the details about {name}.", [_card(updated or person)])
+
+    async def who_is_here(self, device: str) -> PeopleAnswer:
+        phone = self.phones.get(device)
+        if phone is None or time.time() - phone.latest_wall > FRESH_FACE_S:
+            return PeopleAnswer("no_camera", "The camera is not streaming right now, so nobody can be seen.")
+        await self._gallery(phone)
+        known = [phone.people[i.person_id] for i in phone.latest if i.person_id in phone.people]
+        unknown = sum(1 for i in phone.latest if i.person_id is None)
+        if not known and not unknown:
+            return PeopleAnswer("nobody", "No face is in view.")
+        message = "In view: " + ", ".join(p.name for p in known) if known else "Nobody you introduced is in view."
+        if unknown:
+            message += f" Also {unknown} face{'s' if unknown > 1 else ''} not introduced yet."
+        return PeopleAnswer("people", message, [_card(p) for p in known])
+
+    async def find(self, device: str, name: str) -> PeopleAnswer:
+        phone = self.phones.get(device)
+        if phone is None:
+            return PeopleAnswer("not_found", "Nobody has been introduced in this session.")
+        await self._gallery(phone)
+        person = self._by_name(phone, name)
+        if person is None:
+            return PeopleAnswer("not_found", f"Nobody called {name} was introduced in this session.")
+        person = await self.store.get_person(person.id) or person
+        card = _card(person)
+        if person.last_seen is None:
+            return PeopleAnswer("not_seen", f"{person.name} has not been seen since the introduction.", [card])
+        ago = time.time() - person.last_seen
+        from basir.ask.tools import describe_age
+
+        card["seen"] = describe_age(ago)
+        in_view = ago < 2.0
+        current: CurrentPose | None = self.poses.current_pose(device) if self.poses is not None else None
+        if person.xyz is not None and current is not None and current.world == person.world:
+            card["directions"] = directions(np.asarray(person.xyz), current.pose, current.up).text
+        message = f"{person.name} is in view now." if in_view else f"{person.name} was last seen {describe_age(ago)}."
+        return PeopleAnswer("found", message, [card])
+
+    async def forget(self, device: str, name: str) -> PeopleAnswer:
+        phone = self.phones.get(device)
+        person = None
+        if phone is not None:
+            await self._gallery(phone)
+            person = self._by_name(phone, name)
+        if phone is None or person is None:
+            return PeopleAnswer("not_found", f"Nobody called {name} was introduced in this session.")
+        await self.forget_person(person.id)
+        return PeopleAnswer("forgotten", f"Forgot {person.name}: their name and face are gone.")
+
+    async def skip(self, device: str) -> PeopleAnswer:
+        phone = self.phones.get(device)
+        if phone is None or phone.pending is None:
+            return PeopleAnswer("nothing", "There was no one to skip.")
+        phone.pending.skipped = True
+        phone.pending = None
+        skipped = [u for u in phone.unknown if u.skipped]
+        if len(skipped) > MAX_SKIPPED:
+            phone.unknown.remove(skipped[0])
+        return PeopleAnswer("skipped", "Fine: this person will not be asked about again in this session.")
+
+    def _by_name(self, phone: PhonePeople, name: str) -> Person | None:
+        wanted = _norm(name)
+        if not wanted:
+            return None
+        people = list(phone.people.values())
+        exact = [p for p in people if _norm(p.name) == wanted]
+        if exact:
+            return exact[0]
+        partial = [p for p in people if wanted in _norm(p.name) or _norm(p.name) in wanted]
+        return partial[0] if len(partial) == 1 else None
+
+    # --- the Console and the end of a session --------------------------------------------------
+
+    async def forget_person(self, person_id: str) -> Person | None:
+        """Remove a person (Console Remove, or "forget Ahmed"); the phone's state follows."""
+        person = await self.store.delete_person(person_id)
+        for phone in self.phones.values():
+            if person_id in phone.people or phone.gallery is not None:
+                phone.people.pop(person_id, None)
+                phone.visible.pop(person_id, None)
+                phone.gallery = None
+        return person
+
+    async def edited(self, person: Person) -> None:
+        for phone in self.phones.values():
+            if person.id in phone.people:
+                phone.people[person.id] = person
+
+    def forget_phone(self, device: str, root: str | None = None) -> None:
+        """The phone's session ended: drop what was kept in memory for it."""
+        phone = self.phones.get(device)
+        if phone is not None and (root is None or phone.root == root):
+            del self.phones[device]
+
+    async def close(self) -> None:
+        for task in list(self._tasks):
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+
+def best_match(embedding: np.ndarray, gallery: list[tuple[str, np.ndarray]]) -> tuple[str | None, float]:
+    """The person whose kept face is most like `embedding`, and that cosine; (None, -1) for an empty gallery."""
+    best, sim = None, -1.0
+    for pid, face in gallery:
+        s = float(np.dot(face, embedding))
+        if s > sim:
+            best, sim = pid, s
+    return best, sim
+
+
+def position(frame: Any, face: Face) -> list[float] | None:
+    """The face's point in the frame's world (depth at its centre, pose, intrinsics), or None."""
+    header = getattr(frame, "header", None)
+    if header is None or header.pose is None or header.intrinsics is None or frame.depth is None or not header.depth:
+        return None
+    from basir.api.rgbd import decode_depth
+
+    try:
+        depth = decode_depth(frame.depth, header)
+    except ValueError:
+        return None
+    k = header.intrinsics
+    width, height = _size(frame)
+    if not width or not height:
+        return None
+    u, v = face.center
+    du, dv = int(u * depth.shape[1] / width), int(v * depth.shape[0] / height)
+    patch = depth[max(0, dv - 2) : dv + 3, max(0, du - 2) : du + 3]
+    readings = patch[patch > 0]
+    if not readings.size:
+        return None
+    z = float(np.median(readings))
+    camera = np.array([(u - k["cx"]) / k["fx"] * z, (v - k["cy"]) / k["fy"] * z, z, 1.0])
+    world = np.asarray(header.pose, dtype=np.float64).reshape(4, 4) @ camera
+    return [float(world[0]), float(world[1]), float(world[2])]
+
+
+def _size(frame: Any) -> tuple[int, int]:
+    k = getattr(getattr(frame, "header", None), "intrinsics", None) or {}
+    if k.get("width") and k.get("height"):
+        return int(k["width"]), int(k["height"])
+    import cv2
+
+    image = cv2.imdecode(np.frombuffer(frame.jpeg, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_2)
+    return (image.shape[1] * 2, image.shape[0] * 2) if image is not None else (0, 0)
+
+
+def _norm(name: str) -> str:
+    return " ".join(name.lower().replace("ـ", "").split())
+
+
+def _card(person: Person) -> dict[str, Any]:
+    """What the LLM reads about a person."""
+    card: dict[str, Any] = {"name": person.name}
+    if person.relation:
+        card["relation"] = person.relation
+    if person.notes:
+        card["notes"] = person.notes
+    return card
+
+
+async def _send(session: Any, event: dict[str, Any]) -> None:
+    try:
+        await session.send(event)
+    except Exception as e:  # the phone went away mid-send
+        logger.debug("Sending %s failed: %s", event.get("type"), e)

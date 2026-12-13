@@ -18,6 +18,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 import functools
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from basir import __version__
-from basir.api import ask, devices_page, guide, ingest, mapping, metrics, objects, ui, viewer
+from basir.api import ask, devices_page, guide, ingest, mapping, metrics, objects, people, ui, viewer
 from basir.api import memory as memory_api
 from basir.api.airflow_view import AirflowView
 from basir.api.batcher import Batcher
@@ -49,11 +50,15 @@ from basir.guidance.manager import GuidanceManager, GuidanceOptions
 from basir.memory.catalogue import Catalogue, load_nouns
 from basir.memory.locator import MemoryLocator
 from basir.memory.relocaliser import Relocaliser
-from basir.memory.service import WorkerPerception, open_memory, perception_options
+from basir.memory.service import WorkerPerception, faces_on, open_memory, perception_options
 from basir.memory.sightings import GuidanceOutcomes
+from basir.people.lifetime import SessionLifetime
+from basir.people.service import PeopleOptions, PeopleService
 from basir.pipelines.airflow_client import credentials
 from basir.query.rerank import reranker_from
 from utilities.config import Settings, get_settings
+
+logger = logging.getLogger("basir.api.app")
 
 
 def _colour_only_estimator(
@@ -180,6 +185,30 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             guidance.on_event = app.state.ingest.record_guide
             app.state.ingest.guidance = guidance
             app.state.ask.guide = AskGuide(guidance, app.state.ingest)
+        app.state.people = people_service = None
+        if memory is not None and faces_on(settings):  # docs/41
+            ingest_state = app.state.ingest
+            people_service = PeopleService(
+                memory.store,
+                memory.perception,
+                PeopleOptions.from_settings(settings),
+                asker=app.state.ask.phones.get,
+                poses=ingest_state,
+                guiding=lambda device: ingest_state.guidance is not None and device in ingest_state.guidance.active,
+            )
+            app.state.people = app.state.ingest.people = app.state.ask.people = people_service
+        elif settings.people:
+            logger.warning("People are off: the face model is not in %s (docs/41)", settings.face_model_dir)
+
+        def session_ended(device: str, root: str) -> None:
+            if people_service is not None:
+                people_service.forget_phone(device, root)
+
+        lifetime = SessionLifetime(
+            memory.store if memory is not None else None, settings.session_end_grace_s, session_ended
+        )
+        app.state.ingest.lifetime = app.state.lifetime = lifetime
+        sweep = asyncio.create_task(lifetime.sweep())  # sessions an earlier run left open (docs/41)
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
         task = asyncio.create_task(batcher.run())
         try:
@@ -190,6 +219,11 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            sweep.cancel()
+            await asyncio.gather(sweep, return_exceptions=True)
+            await lifetime.close()
+            if people_service is not None:
+                await people_service.close()
             if app.state.ingest.guidance is not None:
                 await app.state.ingest.guidance.close()
             if catalogue is not None:
@@ -206,6 +240,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
     app.state.airflow = AirflowView(settings.airflow_url, credentials(settings))
     app.state.sighting_links = SightingLinks(renderer=functools.partial(render_sighting, app))
     app.state.memory, app.state.memory_off_reason = None, "the Console is starting"
+    app.state.people = None
     app.state.ask = ask.AskServices.from_settings(settings, sighting_url=app.state.sighting_links.url)
     add_standard_middleware(app, trusted_hosts=[*LOOPBACK_HOSTS, *TEST_HOSTS])
     app.include_router(metrics.router)
@@ -216,6 +251,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
     app.include_router(memory_api.router)
     app.include_router(memory_api.phone_router)
     app.include_router(objects.router)
+    app.include_router(people.router)
     app.include_router(guide.router)
     app.include_router(ask.router)  # before ui.router, whose /{key} catches the rest
     app.include_router(ui.router)

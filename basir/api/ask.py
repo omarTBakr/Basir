@@ -68,6 +68,7 @@ class AskServices:
     on_sighting: Any = None  # (Sighting, phrase) -> None: the Console puts a marker in the 3D maps
     guide: Any = None  # basir.guidance.ask.AskGuide: live guidance after a found answer
     phones: dict[str, AskSession] = field(default_factory=dict)  # open phone Ask sockets, by device (Guide tab)
+    people: Any = None  # basir.people.service.PeopleService (docs/41), when people are on
 
     def __post_init__(self) -> None:
         attach_log_handler(self.monitor)  # the newest Console's monitor gets the Ask log lines
@@ -105,6 +106,7 @@ class AskServices:
             device=device,
             on_sighting=self.on_sighting,
             guide=self.guide,
+            people=self.people,
         )
 
 

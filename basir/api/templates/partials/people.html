@@ -1,0 +1,13 @@
+{% if not on %}
+<p class="muted">People are off: {{ reason or "not started" }}.</p>
+{% else %}
+<p class="muted">{{ people | length }} {{ "person" if people | length == 1 else "people" }}{% if sessions %} in {{ sessions | length }} session{{ "s" if sessions | length != 1 }}{% endif %}.
+  A session ends {{ (grace_s / 60) | round(1) }} min after its phone disconnects.</p>
+{% if people %}
+<div class="object-cards">
+  {% for p in people %}{% include "partials/person_card.html" %}{% endfor %}
+</div>
+{% else %}
+<p class="muted">Nobody introduced yet: on the phone, point the camera at someone and say "this is …", or answer when Basir asks who it is.</p>
+{% endif %}
+{% endif %}

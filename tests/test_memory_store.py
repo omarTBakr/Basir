@@ -138,3 +138,90 @@ async def test_forget_all_empties_every_memory_table(store: MemoryStore) -> None
     before = await store.forget_all()
     assert before["keyframes"] == 1 and before["object_sightings"] == 1
     assert set((await store.table_counts()).values()) == {0} and await store.count() == 0
+
+
+# --- people and the end of a session (docs/41) ---------------------------------------------------
+
+
+def _face(seed: int) -> np.ndarray:
+    v = np.random.default_rng(seed).normal(size=512).astype(np.float32)
+    return v / np.linalg.norm(v)
+
+
+async def test_people_are_kept_per_session_with_their_faces(store: MemoryStore) -> None:
+    now = time.time()
+    root = "phone_p_20261213-100000"
+    ahmed = await store.add_person(root, "p", "Ahmed", _face(1), now, "brother", "", b"\xff\xd8thumb")
+    await store.add_person("phone_q_20261213-100000", "q", "Sara", _face(2), now)
+    assert (store.keyframe_dir / ahmed.thumb_path).read_bytes() == b"\xff\xd8thumb"  # type: ignore[operator]
+    assert await store.add_face(ahmed.id, _face(3), now)
+    assert not await store.add_face(ahmed.id, _face(1), now)  # the same view again adds nothing
+    faces = await store.person_faces(root)
+    assert [pid for pid, _ in faces] == [ahmed.id, ahmed.id]
+    await store.saw_person(ahmed.id, now + 5, "w1", [1.0, 2.0, 3.0])
+    updated = await store.update_person(ahmed.id, notes="likes tea")
+    assert updated is not None and updated.notes == "likes tea" and updated.relation == "brother"
+    assert updated.xyz == (1.0, 2.0, 3.0) and updated.world == "w1" and updated.faces == 2
+    assert [p.name for p in await store.people(root)] == ["Ahmed"]
+    gone = await store.delete_person(ahmed.id)
+    assert gone is not None and not (store.keyframe_dir / ahmed.thumb_path).exists()  # type: ignore[operator]
+    assert await store.person_faces(root) == [] and await store.delete_person(ahmed.id) is None
+
+
+async def test_removing_one_object_takes_its_nearby_sightings(store: MemoryStore) -> None:
+    from basir.memory.store import CatalogueObject
+
+    now = time.time()
+    await store.insert(
+        NewKeyframe("p", "phone_p_1", now, 1.0, b"\xff\xd8", 640, 480, _unit(1), pose=list(np.eye(4).flatten()))
+    )
+    (store.keyframe_dir / "objects").mkdir(parents=True, exist_ok=True)
+    (store.keyframe_dir / "objects" / "m.jpg").write_bytes(b"\xff\xd8")
+    mug = CatalogueObject(
+        "00000000-0000-0000-0000-00000000000a",
+        "phone_p_1",
+        "mug",
+        (0.0, 0.0, 2.0),
+        now,
+        now,
+        2,
+        None,
+        (0, 0, 1, 1),
+        0.9,
+        "objects/m.jpg",
+    )
+    await store.save_object(mug)
+    await store.add_sighting("phone_p_1", "p", "mug", [0.1, 0.0, 2.0], 0.8, now)  # this mug
+    await store.add_sighting("phone_p_1", "p", "mug", [3.0, 0.0, 0.0], 0.8, now)  # another mug across the room
+    removed = await store.delete_object(mug.id, merge_m=0.5)
+    assert removed is not None and await store.get_object(mug.id) is None
+    assert not (store.keyframe_dir / "objects" / "m.jpg").exists()
+    assert [r.xyz for r in await store.remembered(["mug"])] == [(3.0, 0.0, 0.0)]
+
+
+async def test_a_session_end_erases_its_people_and_objects_but_not_its_keyframes(store: MemoryStore) -> None:
+    from basir.memory.store import CatalogueObject
+
+    now = time.time()
+    root, other = "phone_p_20261213-100000", "phone_q_20261213-100000"
+    pose = list(np.eye(4).flatten())
+    await store.insert(NewKeyframe("p", root, now, 1.0, b"\xff\xd8", 640, 480, _unit(1), pose=pose, world="arA"))
+    await store.insert(NewKeyframe("p", f"{root}.c1", now, 1.0, b"\xff\xd8", 640, 480, _unit(2), pose=pose))
+    await store.insert(NewKeyframe("q", other, now, 1.0, b"\xff\xd8", 640, 480, _unit(3), pose=pose))
+    for world, label in (("arA", "mug"), (f"{root}.c1", "keys"), (other, "chair")):
+        oid = f"00000000-0000-0000-0000-{abs(hash(label)) % 10**12:012d}"
+        await store.save_object(
+            CatalogueObject(oid, world, label, (0.0, 0.0, 1.0), now, now, 1, None, (0, 0, 1, 1), 0.9)
+        )
+    await store.add_sighting(f"{root}.c1", "p", "keys", [0.0, 0.0, 1.0], 0.8, now)
+    await store.add_person(root, "p", "Ahmed", _face(1), now)
+    await store.add_person(other, "q", "Sara", _face(2), now)
+    assert set(await store.open_phone_sessions()) == {root, other}
+    counts = await store.erase_session_memory(root)
+    assert counts == {"people": 1, "objects": 2, "sightings": 1}
+    assert [o.label for o in await store.objects()] == ["chair"]
+    assert [p.name for p in await store.people()] == ["Sara"]
+    assert await store.count() == 3 and await store.open_phone_sessions() == [other]
+    assert await store.uncatalogued(10) and all(k.session == other for k in await store.uncatalogued(10))
+    await store.clear_objects()  # a re-scan skips the ended session's keyframes
+    assert {k.session for k in await store.uncatalogued(10)} == {other}

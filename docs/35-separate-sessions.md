@@ -29,3 +29,9 @@ is one streaming connection, `phone_<device>_<start time>`.
 
 Other sessions' keyframes stay in the database (the Console's Memory tab lists them, and they can be deleted per
 session). They are never searched from a phone.
+
+**2026-12-13 ([41](41-people-and-session-lifetime.md)):**
+- **A session outlives a short drop.** A reconnect within `SESSION_END_GRACE_S` (2 min) continues the same session,
+  as a part `<session>.c<n>` (`session_root` strips it), with its own world, like an AR restart.
+- **What its end erases.** When a session ends (gone longer, or End session on the phone), its people and objects
+  are erased. Its keyframes stay, with faces blurred.

@@ -56,6 +56,9 @@
     #orb-icon:empty { display: none; }
     .caption { max-width: 94%; padding: 8px 14px; border-radius: 12px; background: rgba(0,0,0,.78); color: #fff; }
     .caption:empty { display: none; }
+    .people-here { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; max-width: 94%; }
+    .people-here span { padding: 4px 12px; border-radius: 999px; background: rgba(0,0,0,.78); color: #fff; font-size: 16px; font-weight: 600; }
+    .people-here span.unknown { color: #fde68a; font-weight: 400; }
     #overlay-heard { color: #e5e7eb; font-size: 17px; }
     #overlay-answer { font-size: 20px; max-height: 30vh; overflow-y: auto; pointer-events: auto; }
     /* Where the object was seen: the keyframe with its mask and box; tap to enlarge. */
@@ -190,6 +193,7 @@
     <canvas id="guide-canvas"></canvas>
     <div class="stage">
       <div class="sighting" id="overlay-sighting" hidden><img id="overlay-sighting-img" alt="Where it was seen"><div id="overlay-sighting-text" dir="auto"></div></div>
+      <div class="people-here" id="people-here" dir="auto" aria-live="polite" hidden></div>
       <div class="caption" id="overlay-heard" dir="auto"></div>
       <div class="caption" id="overlay-answer" dir="auto" aria-live="polite"></div>
       <div class="ask-state" id="overlay-state" aria-live="polite"></div>
@@ -259,6 +263,12 @@
       <button class="primary" id="walk-start" data-i18n="walk-start">Start</button>
       <p class="muted" id="walk-status" aria-live="polite"></p>
     </section>
+    <section id="session-settings">
+      <h3 data-i18n="session">This session</h3>
+      <p class="muted" data-i18n="session-help">People you introduced and the objects seen live only for this session.</p>
+      <button id="session-end" data-i18n="session-end">End session and forget</button>
+      <p class="muted" id="session-status" aria-live="polite"></p>
+    </section>
     <section id="calibration" hidden>
       <h3 data-i18n="calibrate">Calibrate distance</h3>
       <p class="muted" data-i18n="calibrate-text">Stand this far from a flat wall, aim the camera at its middle and tap Measure.</p>
@@ -288,5 +298,6 @@
   <script src="/phone/phone.js"></script>
   <script type="module" src="/phone/ask.js"></script>
   <script type="module" src="/phone/walk.js"></script>
+  <script type="module" src="/phone/people.js"></script>
 </body>
 </html>
