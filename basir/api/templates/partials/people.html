@@ -3,6 +3,27 @@
 {% else %}
 <p class="muted">{{ people | length }} {{ "person" if people | length == 1 else "people" }}{% if sessions %} in {{ sessions | length }} session{{ "s" if sessions | length != 1 }}{% endif %}.
   A session ends {{ (grace_s / 60) | round(1) }} min after its phone disconnects.</p>
+{% if owners %}
+<h3>Phone owners</h3>
+<p class="muted">Learnt once from the front camera and kept across sessions, so Basir never asks about or announces
+  the person holding the phone. Remove one and Basir learns it again the next time the front camera is on.</p>
+<div class="object-cards">
+  {% for o in owners %}
+  <div class="card object-card person-card">
+    {% if o.thumb_path %}<img src="/owners/{{ o.device }}/thumb.jpg" alt="owner of {{ o.device }}" loading="lazy">{% else %}<div class="no-thumb">☺</div>{% endif %}
+    <div class="object-body">
+      <strong>Owner of {{ o.device }}</strong>
+      <span class="muted">{{ o.faces }} view{{ "s" if o.faces != 1 }} · learnt {{ ((now - o.created) / 3600) | round(1) }} h ago</span>
+      <span class="card-actions">
+        <button class="btn" hx-delete="/api/owners/{{ o.device }}" hx-target="closest .object-card" hx-swap="outerHTML"
+          hx-confirm="Forget the face of the owner of {{ o.device }}?">Remove</button>
+      </span>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+<h3>People this session</h3>
+{% endif %}
 {% if people %}
 <div class="object-cards">
   {% for p in people %}{% include "partials/person_card.html" %}{% endfor %}

@@ -41,6 +41,7 @@ let client = null; // the open connection
 let connecting = null;
 let speech = true; // the laptop's speech service is up
 let state = "idle"; // idle | listening | hearing | thinking | speaking | offline | error
+window.BasirAskState = () => state; // docs/42: the front camera never switches in while Basir hears or speaks
 let held = false; // hold mode: the button is down
 let listening = false; // the microphone is on (bubble or hands-free)
 let streaming = false; // the stream view (and its bubble) is showing
@@ -243,7 +244,7 @@ function onEvent(e) {
   // the guided walk (phone/walk.js) follows questions and guidance: an ask step sees the question, a follow step ends
   // when the object is found
   if (e.type === "user" || e.type === "tool" || e.type?.startsWith("guide") || e.type?.startsWith("person")
-      || e.type === "people") {
+      || e.type === "people" || e.type === "object_unknown") {
     window.dispatchEvent(new CustomEvent("basir-ask-event", { detail: e }));
   }
   switch (e.type) {

@@ -329,6 +329,9 @@ def _perceive(memory: Any, kind: str, payload: Any) -> Any:
     if kind == "estimate_depth":
         jpeg, width = payload
         return memory.estimate_depth(jpeg, width)
+    if kind == "look":  # docs/42: OWLv2 boxes with objectness, sure or not
+        jpeg, nouns = payload
+        return memory.look(jpeg, nouns)
     if kind == "faces":  # docs/41: [Face.to_wire(), ...] for one frame
         return [f.to_wire() for f in memory.faces(payload)]
     if kind == "memory":

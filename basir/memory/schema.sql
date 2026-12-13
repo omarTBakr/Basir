@@ -110,3 +110,30 @@ CREATE TABLE IF NOT EXISTS ended_sessions (
     session     text PRIMARY KEY,              -- the root
     ended       timestamptz NOT NULL DEFAULT now()
 );
+
+-- docs/42: the phone owner's face, learnt once from the front camera so Basir never asks about or announces them.
+-- Kept across sessions (one row per phone); the Console's People tab can forget it.
+CREATE TABLE IF NOT EXISTS owners (
+    device      text PRIMARY KEY,
+    created     timestamptz NOT NULL DEFAULT now(),
+    thumb_path  text                           -- face thumbnail, relative to KEYFRAME_DIR
+);
+CREATE TABLE IF NOT EXISTS owner_faces (
+    id          bigserial PRIMARY KEY,
+    device      text NOT NULL REFERENCES owners ON DELETE CASCADE,
+    embedding   vector(512) NOT NULL           -- ArcFace, L2-normalised
+);
+CREATE INDEX IF NOT EXISTS owner_faces_device ON owner_faces (device);
+
+-- docs/42: objects the user named after Basir asked (or "what is this?"). They are catalogue objects with the user's
+-- name, the phone session root that taught them (erased with it), and how they look (SigLIP 2 crops) so they are
+-- recognised again; the catalogue's Clear keeps them.
+ALTER TABLE objects ADD COLUMN IF NOT EXISTS taught_session text;
+ALTER TABLE objects ADD COLUMN IF NOT EXISTS name text;
+CREATE TABLE IF NOT EXISTS object_looks (
+    id          bigserial PRIMARY KEY,
+    object_id   uuid NOT NULL REFERENCES objects ON DELETE CASCADE,
+    embedding   vector(768) NOT NULL,          -- SigLIP 2 image embedding of the crop, L2-normalised
+    t_wall      timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS object_looks_object ON object_looks (object_id);

@@ -104,6 +104,8 @@ async def object_remove(request: Request, object_id: str) -> Response:
     obj = await _store(request).delete_object(object_id, request.app.state.settings.catalogue_merge_m)
     if obj is None:
         raise HTTPException(404, "no such object")
+    if (teach := getattr(request.app.state, "teach", None)) is not None:
+        teach.removed(obj.id)  # docs/42: a taught object is not recognised any more
     if request.headers.get("hx-request"):
         return HTMLResponse("")  # the card goes
     return JSONResponse({"removed": obj.id, "label": obj.label})

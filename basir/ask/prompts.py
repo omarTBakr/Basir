@@ -106,6 +106,36 @@ PENDING_HINT = {
 }
 
 
+# docs/42: objects Basir is not sure about.
+TEACH_PROMPT = {
+    "en": "\n".join(
+        [
+            "When you are not sure what an object is, you ask the user, and remember their answer for this session.",
+            "When the user tells you what a thing is ('this is my blood pressure monitor'), or answers your question",
+            "about an object, call name_object with their name for it (and name_en in English). For 'what is this?'",
+            "call what_is_this; if it is not sure, ask the user what it is. If the user does not know or declines,",
+            "call skip_object. Things are objects; people are introduced with introduce_person.",
+        ]
+    ),
+    "ar": "\n".join(
+        [
+            "عندما لا تكون متأكداً ما هو شيء ما، تسأل المستخدم وتتذكر إجابته طوال هذه الجلسة.",
+            "عندما يخبرك المستخدم ما هو الشيء («ده جهاز الضغط بتاعي») أو يجيب عن سؤالك عن شيء، استدعِ name_object",
+            "باسمه كما قاله (و name_en بالإنجليزية). لسؤال «ايه ده؟» استدعِ what_is_this؛ وإذا لم يكن متأكداً فاسأل",
+            "المستخدم ما هو. إذا لم يعرف المستخدم أو رفض فاستدعِ skip_object. الأشياء أشياء؛ والأشخاص يُعرَّفون",
+            "بـ introduce_person.",
+        ]
+    ),
+}
+
+OBJECT_PENDING_HINT = {
+    "en": "(You just asked what the object in front of the camera is. If this names it, call name_object;"
+    " if the user does not know or declines, call skip_object.)",
+    "ar": "(لقد سألت للتو ما هو الشيء أمام الكاميرا. إذا ذكر هذا اسمه فاستدعِ name_object؛ وإذا لم يعرف المستخدم"
+    " أو رفض فاستدعِ skip_object.)",
+}
+
+
 def system_prompt(lang: str) -> str:
     """The code's text (what `scripts/langfuse_prompts.py` pushes)."""
     return SYSTEM.get(lang, SYSTEM["en"])

@@ -14,13 +14,14 @@
   <div class="card object-card">
     {% if o.has_thumb %}<img src="/objects/{{ o.id }}/thumb.jpg" alt="{{ o.label }}" loading="lazy">{% else %}<div class="no-thumb">▣</div>{% endif %}
     <div class="object-body">
-      <strong>{{ o.label }}</strong>
+      <strong>{{ o.name }}</strong>
+      {% if o.taught %}<span class="muted">named by you{% if o.name != o.label %} ({{ o.label }}){% endif %}</span>{% endif %}
       <span class="muted">{{ o.world }}{% if o.xyz is none %} · no position{% endif %}</span>
       <span>seen {{ ((now - o.last_seen) / 60) | round | int }} min ago · {{ o.sightings }} sighting{{ "s" if o.sightings != 1 }}</span>
       <span class="card-actions">
         {% if o.xyz is not none %}<a class="btn primary" href="/guide?object={{ o.id }}">Guide me</a>{% endif %}
         <button class="btn" hx-delete="/api/objects/{{ o.id }}" hx-target="closest .object-card" hx-swap="outerHTML"
-          hx-confirm="Remove this {{ o.label }}? It comes back only if the camera sees it again.">Remove</button>
+          hx-confirm="Remove this {{ o.name }}? It comes back only if the camera sees it again.">Remove</button>
       </span>
     </div>
   </div>

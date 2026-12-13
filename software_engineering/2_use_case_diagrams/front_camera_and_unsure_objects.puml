@@ -1,0 +1,37 @@
+@startuml
+!include ../_style.iuml
+left to right direction
+title Use cases — Front camera and unsure objects (as built, docs/42)
+
+actor User as user
+actor Operator as op
+actor "Face model\n(SCRFD + ArcFace)" as faces <<system>>
+actor "OWLv2 + SigLIP 2" as owl <<system>>
+actor "LLM" as llm <<system>>
+
+rectangle "Basir" {
+  usecase "Turn on the front camera" as UC_front
+  usecase "Learn the owner's face" as UC_enrol
+  usecase "Hear who is next to me" as UC_next
+  usecase "Answer what an object is\n(Basir asked)" as UC_answer
+  usecase "Ask \"what is this?\"" as UC_what
+  usecase "Find an object I named" as UC_find
+  usecase "Check objects in view" as UC_check
+  usecase "Forget the owner's face" as UC_owner
+}
+
+user --> UC_front
+user --> UC_answer
+user --> UC_what
+user --> UC_find
+UC_next --> user
+op --> UC_owner
+UC_front ..> UC_enrol : <<include>>
+UC_enrol --> faces
+UC_next --> faces
+UC_answer ..> UC_check : <<include>>
+UC_what ..> UC_check : <<include>>
+UC_check --> owl
+UC_answer --> llm
+UC_what --> llm
+@enduml

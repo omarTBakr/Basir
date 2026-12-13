@@ -211,6 +211,81 @@ async def run_people_tool(name: str, arguments: str | dict[str, Any], people: Pe
     return PersonResult(who, answer.status, answer.message, list(answer.people))
 
 
+# docs/42: objects Basir is not sure about; what the user calls them is remembered for this phone session.
+TEACH_TOOLS = [
+    _tool(
+        "name_object",
+        "Remember what the object in front of the camera is, by the user's name for it, for this session. Call it"
+        " when the user answers your question about an object, or says what a thing is ('this is my blood pressure"
+        " monitor'). Not for people: use introduce_person for them.",
+        {
+            "name": {"type": "string", "description": "The object's name in the user's words: 'جهاز الضغط'."},
+            "name_en": {"type": "string", "description": "The same name in English: 'blood pressure monitor'."},
+        },
+        ["name"],
+    ),
+    _tool(
+        "what_is_this",
+        "What the object in the middle of the camera view is ('what is this?', 'ايه ده؟'). If it is not sure, it"
+        " says so: then ask the user what it is.",
+        {},
+        [],
+    ),
+    _tool(
+        "skip_object",
+        "The user does not know or does not want to say what the object is (after you asked): do not ask again.",
+        {},
+        [],
+    ),
+]
+TEACH_TOOL_NAMES = frozenset(str(t["function"]["name"]) for t in TEACH_TOOLS)
+
+_OBJECT_AR = "ايه ده|إيه ده|ايه دي|إيه دي|ما هذا|ما هذه|شو هاد|ايش هذا|وش هذا|ده اسمه|دي اسمها"
+_OBJECT = re.compile(
+    r"\b(what('s| is) (this|that|in front of me)|what am i (holding|looking at)|this is (my|a|an|the) \w+"
+    r"|it'?s (my|a|an|the) \w+)\b"
+    rf"|(^|\s)({_OBJECT_AR})(\s|$|[؟?،,.])",
+    re.IGNORECASE,
+)
+
+
+def asks_object(text: str) -> bool:
+    """True for "what is this?" and for telling Basir what a thing is."""
+    return bool(_OBJECT.search(text or ""))
+
+
+class Teach(Protocol):
+    """What the object tools call (basir.teach.service.TeachService)."""
+
+    async def name_object(self, device: str, name: str, name_en: str = "") -> Any: ...
+    async def what_is_this(self, device: str) -> Any: ...
+    async def skip(self, device: str) -> Any: ...
+    def pending(self, device: str) -> bool: ...
+
+
+async def run_teach_tool(name: str, arguments: str | dict[str, Any], teach: Teach, device: str) -> PersonResult:
+    """Run one of TEACH_TOOLS for `device` (its result reads like a people tool's)."""
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments)
+    except (TypeError, ValueError):
+        return PersonResult("", "error", "The tool arguments were not valid JSON.")
+    if not isinstance(args, dict):
+        args = {}
+    what = _text(args, "name", 60)
+    if name == "name_object":
+        if not what:
+            return PersonResult("", "error", "No name was given. Ask the user what the object is.")
+        answer = await teach.name_object(device, what, _text(args, "name_en", 60))
+    elif name == "what_is_this":
+        answer = await teach.what_is_this(device)
+    elif name == "skip_object":
+        answer = await teach.skip(device)
+    else:
+        return PersonResult(what, "error", f"Unknown tool {name!r}.")
+    logger.info("%s(%r) -> %s", name, what, answer.status)
+    return PersonResult(what, answer.status, answer.message, list(answer.objects))
+
+
 # Questions that ask to locate something or be led to it, in English and Arabic (MSA, Egyptian, Levantine,
 # Gulf): "where is …?", "have you seen …?", and also directions, the way, "take me to …", "can you find …".
 # For these the first LLM round must call find_object: Gemma 4 E4B otherwise answered «وين الكرسي؟» with

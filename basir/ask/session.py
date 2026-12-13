@@ -43,20 +43,25 @@ from typing import Any, Protocol
 from basir.api.metrics import ASK_ANSWER_AUDIO, ASK_FIRST_AUDIO, ASK_FIRST_TOKEN, ASK_QUESTIONS, ASK_TOOL_CALLS
 from basir.ask.language import LANGS, pick_lang, script_lang, with_answer_line
 from basir.ask.llm import ChatLLM, Finished, LLMError, TextDelta, ToolCall
-from basir.ask.prompts import PENDING_HINT, PEOPLE_PROMPT, served_prompt
+from basir.ask.prompts import OBJECT_PENDING_HINT, PENDING_HINT, PEOPLE_PROMPT, TEACH_PROMPT, served_prompt
 from basir.ask.sentences import SentenceBuffer
 from basir.ask.speech import SpeechUnavailable, SpokenAudio
 from basir.ask.tools import (
     PEOPLE_TOOL_NAMES,
     PEOPLE_TOOLS,
+    TEACH_TOOL_NAMES,
+    TEACH_TOOLS,
     TOOLS,
     FindResult,
     Locator,
     People,
     Sighting,
+    Teach,
     asks_location,
+    asks_object,
     asks_people,
     run_people_tool,
+    run_teach_tool,
     run_tool,
 )
 from utilities.tracing import generation, observe
@@ -143,9 +148,11 @@ class AskSession:
         on_sighting: Callable[[Sighting, str], None] | None = None,
         guide: Guide | None = None,
         people: People | None = None,
+        teach: Teach | None = None,
     ) -> None:
         self.llm = llm
         self.people = people if device is not None else None  # docs/41: only a phone's session knows faces
+        self.teach = teach if device is not None else None  # docs/42: objects Basir is not sure about
         self.guide = guide  # live guidance to what was found (basir.guidance)
         self.device = device  # the asking phone: directions are given from its current pose
         self.on_sighting = on_sighting  # e.g. put a marker in the 3D map
@@ -267,11 +274,18 @@ class AskSession:
         about_people = people is not None and (asks_people(text) or pending)
         if pending:  # Basir just asked who the person in view is: a bare name is the answer
             question = f"{question}\n{PENDING_HINT.get(lang, PENDING_HINT['en'])}"
+        teach = self.teach
+        object_pending = teach is not None and self.device is not None and teach.pending(self.device)
+        about_object = teach is not None and (asks_object(text) or object_pending)
+        if object_pending:  # Basir just asked what the object in view is
+            question = f"{question}\n{OBJECT_PENDING_HINT.get(lang, OBJECT_PENDING_HINT['en'])}"
         prompt = await asyncio.to_thread(served_prompt, lang)  # Langfuse's production version, or the code's
         system = prompt.text
         if people is not None:
             system += "\n" + PEOPLE_PROMPT.get(lang, PEOPLE_PROMPT["en"])
-        all_tools = TOOLS + PEOPLE_TOOLS if people is not None else TOOLS
+        if teach is not None:
+            system += "\n" + TEACH_PROMPT.get(lang, TEACH_PROMPT["en"])
+        all_tools = TOOLS + (PEOPLE_TOOLS if people is not None else []) + (TEACH_TOOLS if teach is not None else [])
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system},
             *self.history,
@@ -290,12 +304,12 @@ class AskSession:
                 "llm_request",
                 round=round_,
                 prompt=prompt.label,
-                tools=[str(t["function"]["name"]) for t in tools or []],  # type: ignore[index]
+                tools=[str(t["function"]["name"]) for t in tools or []],
                 messages=[dict(m) for m in messages],
             )
             # A locating question (where, seen, directions, take me to) must search: Gemma otherwise
             # sometimes only says it will, or answers from the history.
-            choice = "required" if round_ == 0 and tools and (where or about_people) else "auto"
+            choice = "required" if round_ == 0 and tools and (where or about_people or about_object) else "auto"
             said = len(answer)
             with generation(
                 f"ask.llm.{round_}",
@@ -335,7 +349,7 @@ class AskSession:
                     ],
                 }
             )
-            searches = any(c.name in ("find_object", "find_person", "who_is_here") for c in calls)
+            searches = any(c.name in ("find_object", "find_person", "who_is_here", "what_is_this") for c in calls)
             if self.speaking and searches and not looking and not answer.strip():  # a search not announced yet
                 sentences.put_nowait(Filler(LOOKING.get(lang, LOOKING["en"])))
                 looking = True
@@ -345,6 +359,8 @@ class AskSession:
                 result: FindResult | Any
                 if call.name in PEOPLE_TOOL_NAMES and people is not None and self.device is not None:
                     result = await run_people_tool(call.name, call.arguments, people, self.device)
+                elif call.name in TEACH_TOOL_NAMES and teach is not None and self.device is not None:
+                    result = await run_teach_tool(call.name, call.arguments, teach, self.device)
                 else:
                     result = await run_tool(call.name, call.arguments, self.locator, from_device=self.device)
                 ASK_TOOL_CALLS.labels(call.name, result.status).inc()

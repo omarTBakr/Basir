@@ -1,0 +1,70 @@
+@startuml
+!include ../_style.iuml
+title Front camera and unsure objects — classes (as built, docs/42, 2026-12-13)
+
+package "basir.teach.service" {
+  class TeachService {
+    options : TeachOptions
+    phones : dict[device, PhoneTeach]
+    others_pending : (device) → bool
+    offer(device, session, frame, world)
+    see(...) : list[Candidate]
+    name_object / what_is_this / skip
+    pending(device) · removed(id) · forget_phone(device)
+  }
+  class PhoneTeach {
+    root · looks · objects
+    candidates · named
+    pending : Pending | None
+    skipped · last_asked
+  }
+  class Candidate {
+    box · objectness · guess
+    look : SigLIP 2 · crop
+    xyz · distance_m · first · centred
+  }
+  class TeachOptions {
+    check_hz = 1 · objectness = 0.3
+    near_m = 1.5 · ask_after_s = 2
+    cooldown_s = 120 · match = 0.85
+  }
+  class "unsure_boxes() · crop_jpeg()" as tf <<functions>>
+}
+package "basir.people.service" {
+  class PeopleService {
+    offer_front(device, session, frame)
+    enrol_start / enrol_done
+    owner_known / forget_owner
+    others_pending : (device) → bool
+  }
+  class Enrolment {
+    started · faces ≤ 6 · thumb
+  }
+  class "position_at(frame, pixel)" as pa <<function>>
+}
+package "basir.memory" {
+  class "PerceptionModel" as pm {
+    look(jpeg, nouns) : boxes + objectness
+  }
+  class MemoryStore {
+    add_taught_object / taught_objects / taught_looks
+    add_look / saw_taught
+    owner_faces / set_owner / owners / delete_owner
+  }
+}
+package "basir.ask" {
+  class "TEACH_TOOLS · run_teach_tool() · asks_object()" as tools <<module>>
+  class "Transcript\n(reopens after end)" as tr
+}
+class "FrameHeader\ncamera: back | front · enrol" as fh
+
+TeachService --> PhoneTeach
+PhoneTeach --> Candidate
+TeachService ..> pm : look (via the worker)
+TeachService ..> MemoryStore
+TeachService ..> pa
+PeopleService --> Enrolment
+PeopleService ..> MemoryStore : owners
+TeachService ..> PeopleService : one question at a time
+tools ..> TeachService
+@enduml

@@ -88,6 +88,8 @@ Only what the built features use is configurable. Each later feature adds its ow
 | `PEOPLE`, `FACE_MODEL_DIR`, `FACE_MATCH` | `true`, `~/.cache/basir/faces`, `0.40` | Recognise people you introduce, by face, for one phone session; where the face model is; the cosine for the same person ([41](41-people-and-session-lifetime.md)) |
 | `PEOPLE_CHECK_HZ`, `PEOPLE_ASK_AFTER_S`, `PEOPLE_ANNOUNCE_COOLDOWN_S` | `2`, `3`, `120` | Face checks a second per phone; an unknown face in view this long makes Basir ask once (`0` = never); out of view this long before being announced again |
 | `SESSION_END_GRACE_S`, `BLUR_FACES` | `120`, `true` | A phone gone this long has ended its session (its people and objects are erased); blur faces in stored keyframes |
+| `UNSURE_OBJECTS`, `UNSURE_CHECK_HZ`, `UNSURE_OBJECTNESS` | `true`, `1`, `0.3` | Ask about objects Basir cannot name and learn what you call them; checks a second per phone; OWLv2 objectness for an unnamed thing ([42](42-front-camera-and-unsure-objects.md)) |
+| `UNSURE_NEAR_M`, `UNSURE_ASK_AFTER_S`, `UNSURE_ASK_COOLDOWN_S`, `TAUGHT_MATCH` | `1.5`, `2`, `120`, `0.85` | Ask only about an object this close, centred this long, at most this often; SigLIP 2 cosine for an object you taught |
 | `REMEMBER_MAX_AGE_S` | `21600` | A where-question answers from a remembered sighting this recent before searching (0 = never) |
 | `GUIDANCE` | `true` | After a found answer, guide the asking phone to the object ([29](29-guidance.md)) |
 | `GUIDANCE_CHECK_HZ`, `GUIDANCE_TIMEOUT_S`, `GUIDANCE_TRACK_S` | `2`, `120`, `10` | Perception checks a second; stop after this long; keep the mask on it this long after "Found it" |
