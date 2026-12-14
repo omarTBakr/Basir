@@ -6,8 +6,10 @@ A phone session is one *root* (`phone_<device>_<start>`, `basir.ingest.recorder.
 the grace period continues it as a part `<root>.c<n>`: a new coordinate origin (so a new world, like an AR restart),
 but the same session for questions, people and objects (`basir.memory.store.session_root` strips `.c<n>`).
 
-At Console start every phone session that has not ended is ended (`sweep`): nothing is live yet, and a phone that
-comes back starts a new session.
+At Console start (`sweep`), a phone session that has not ended is kept if its phone was connected within
+`restart_grace_s` (docs/48): the server restarted under it, and the phone, which keeps retrying, continues it as
+the next part. It ends like any other session if the phone is not back within `grace_s`. Older open sessions are
+ended. While phones are connected, `heartbeat` records that they are (`live_sessions`), so a crash keeps them too.
 """
 
 from __future__ import annotations
@@ -29,9 +31,10 @@ OnEnd = Callable[[str, str], Awaitable[None] | None]  # (device, root), after th
 class SessionLifetime:
     """Phone session roots by device, and the timers that end them."""
 
-    def __init__(self, store: Any, grace_s: float, on_end: OnEnd | None = None) -> None:
+    def __init__(self, store: Any, grace_s: float, on_end: OnEnd | None = None, restart_grace_s: float = 600.0) -> None:
         self.store = store  # MemoryStore, or None (nothing is stored: the roots still change)
         self.grace_s = grace_s
+        self.restart_grace_s = restart_grace_s
         self.on_end = on_end
         self.roots: dict[str, str] = {}  # device -> its current (or pending-end) root
         self.parts: dict[str, int] = {}  # device -> connections so far in that root, minus one
@@ -98,6 +101,8 @@ class SessionLifetime:
         if self.store is not None:
             try:
                 counts = await self.store.erase_session_memory(root)
+                if hasattr(self.store, "drop_live_session"):
+                    await self.store.drop_live_session(root)
             except Exception as e:  # erasing must be tried again at the next start (sweep), not crash anything
                 logger.warning("Erasing session %s failed: %s", root, e)
         logger.info("Session %s ended: erased %s", root, counts or "nothing")
@@ -115,15 +120,54 @@ class SessionLifetime:
         except Exception as e:
             logger.warning("Listing open sessions failed: %s", e)
             return []
+        recent: dict[str, tuple[str, int, float]] = {}
+        if hasattr(self.store, "live_sessions"):
+            try:
+                recent = await self.store.live_sessions()
+            except Exception as e:
+                logger.warning("Reading live sessions failed: %s", e)
         live = set(self.roots.values())
-        ended = [r for r in roots if r not in live]
-        for root in ended:
-            await self.erase(device_of(root), root)
+        ended = []
+        for root in roots:
+            if root in live:
+                continue
+            seen = recent.get(root)
+            device = seen[0] if seen else device_of(root)
+            if seen is not None and seen[2] <= self.restart_grace_s and device and device not in self.roots:
+                self.restore(device, root, seen[1])
+                logger.info("Session %s kept through the restart (its phone was here %.0f s ago)", root, seen[2])
+                continue
+            ended.append(root)
+            await self.erase(device, root)
         if ended:
             logger.info("Ended %d phone sessions left open by the last run", len(ended))
         return ended
 
+    def restore(self, device: str, root: str, part: int) -> None:
+        """A session the last run left open, kept: it continues if its phone is back within the grace period."""
+        self.roots[device], self.parts[device] = root, part
+        self._ending[device] = asyncio.get_running_loop().create_task(self._end_later(device))
+
+    def open_sessions(self) -> list[tuple[str, str, int]]:
+        """(root, device, part) of the sessions whose phone is connected now."""
+        return [(self.roots[d], d, self.parts.get(d, 0)) for d in self.connected if d in self.roots]
+
+    async def touch(self) -> None:
+        if self.store is None or not hasattr(self.store, "touch_live_sessions"):
+            return
+        try:
+            await self.store.touch_live_sessions(self.open_sessions())
+        except Exception as e:
+            logger.debug("Recording live sessions failed: %s", e)
+
+    async def heartbeat(self, every_s: float = 30.0) -> None:
+        """Record every `every_s` which sessions have their phone connected (docs/48), until cancelled."""
+        while True:
+            await self.touch()
+            await asyncio.sleep(every_s)
+
     async def close(self) -> None:
+        await self.touch()  # a restart keeps the sessions of the phones connected now
         for task in list(self._ending.values()):
             task.cancel()
             with suppress(asyncio.CancelledError):

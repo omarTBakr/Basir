@@ -67,7 +67,7 @@ from basir.ask.tools import (
     run_tool,
 )
 from basir.prompts import PROMPTS, fill, served
-from utilities.tracing import Prompt, generation, observe
+from utilities.tracing import Prompt, current_trace_id, generation, observe
 
 logger = logging.getLogger("basir.ask")
 
@@ -268,6 +268,8 @@ class AskSession:
     @observe(name="ask.turn")
     async def _run_turn(self, text: str, lang: str, started: float) -> None:
         ASK_QUESTIONS.labels(lang, self.mode).inc()
+        if (trace_id := current_trace_id()) is not None:  # docs/48: deleted when the phone's session ends
+            self.trace("langfuse_trace", id=trace_id)
         await self.send({"type": "user", "text": text, "lang": lang})
         sentences: asyncio.Queue[str | None] = asyncio.Queue()
         speaker = asyncio.create_task(self._speak(sentences, started))

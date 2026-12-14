@@ -545,6 +545,7 @@ class MemoryStore:
         "person_faces",
         "people",
         "ended_sessions",
+        "live_sessions",
         "object_sightings",
         "objects",
         "detections",
@@ -993,6 +994,32 @@ class MemoryStore:
             "objects": len(gone),
             "sightings": int(sightings.rowcount or 0),
         }
+
+    async def touch_live_sessions(self, sessions: Sequence[tuple[str, str, int]]) -> None:
+        """(root, device, part) of every open session: its phone is connected now (docs/48)."""
+        if not sessions:
+            return
+        async with self._pool.connection() as conn:
+            for root, device, part in sessions:
+                await conn.execute(
+                    "INSERT INTO live_sessions (session, device, part) VALUES (%s, %s, %s) ON CONFLICT (session)"
+                    " DO UPDATE SET device = EXCLUDED.device, part = EXCLUDED.part, last_seen = now()",
+                    (root, device, part),
+                )
+
+    async def live_sessions(self) -> dict[str, tuple[str, int, float]]:
+        """root -> (device, part, seconds since its phone was last connected)."""
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT session, device, part, EXTRACT(EPOCH FROM now() - last_seen) FROM live_sessions"
+                )
+            ).fetchall()
+        return {r[0]: (r[1], int(r[2]), float(r[3])) for r in rows}
+
+    async def drop_live_session(self, root: str) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute("DELETE FROM live_sessions WHERE session = %s", (root,))
 
     async def open_phone_sessions(self) -> list[str]:
         """Roots of phone sessions that have keyframes or people and have not ended (for the start-up sweep)."""

@@ -57,13 +57,16 @@ package "basir.people.service" {
 }
 package "basir.people.lifetime" {
   class SessionLifetime {
-    grace_s = 120
+    grace_s = 120 · restart_grace_s = 600
     roots / parts
     begin(device) : root | root.c<n>
     disconnected(device)
     end_now(device) : new root
-    sweep()
+    sweep() : keeps sessions here ≤ restart_grace_s ago
+    restore(device, root, part)
+    heartbeat() · touch()
   }
+  class "blur_recording(folder, faces)" as blurrec <<function>>
 }
 package "basir.memory.store" {
   class MemoryStore {
@@ -72,6 +75,7 @@ package "basir.memory.store" {
     delete_object(id, merge_m)
     erase_session_memory(root)
     open_phone_sessions()
+    touch_live_sessions / live_sessions / drop_live_session
     set_owner / owner_faces / owners / delete_owner
     owner(device) · set_owner_name · owner_name_asked
   }

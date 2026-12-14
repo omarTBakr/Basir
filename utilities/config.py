@@ -219,7 +219,15 @@ class Settings(BaseModel):
         ge=0,
         description="A phone gone this long has ended its session: its people and objects are erased (docs/41)",
     )
+    session_restart_grace_s: float = Field(
+        default=600.0,
+        ge=0,
+        description="At start, keep an open session whose phone was connected this recently (a restart, docs/48)",
+    )
     blur_faces: bool = Field(default=True, description="Blur faces in stored keyframe pictures (docs/41)")
+    blur_faces_in_recordings: bool = Field(
+        default=True, description="Blur faces in a phone's recording once it stops (docs/48)"
+    )
     unsure_objects: bool = Field(
         default=True, description="Ask about objects Basir cannot name, and learn what the user calls them (docs/42)"
     )

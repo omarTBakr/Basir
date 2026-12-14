@@ -737,3 +737,43 @@ def test_the_console_shows_faces_in_view_and_names_one(with_people: tuple[TestCl
         page = client.get("/partials/people/live").text
         assert "<strong>Ahmed</strong>" in page and page.count("Someone new") == 1
     assert "In view now" in client.get("/people").text
+
+
+class LiveStore(EraseStore):
+    """docs/48: remembers when each open session's phone was last connected."""
+
+    def __init__(self, open_roots: list[str], live: dict[str, tuple[str, int, float]]) -> None:
+        super().__init__(open_roots)
+        self.live = live
+        self.touched: list[list[tuple[str, str, int]]] = []
+        self.dropped: list[str] = []
+
+    async def live_sessions(self) -> dict[str, tuple[str, int, float]]:
+        return self.live
+
+    async def touch_live_sessions(self, sessions: list[tuple[str, str, int]]) -> None:
+        self.touched.append(list(sessions))
+
+    async def drop_live_session(self, root: str) -> None:
+        self.dropped.append(root)
+
+
+async def test_a_restart_keeps_a_session_whose_phone_comes_back() -> None:
+    recent, old = "phone_p1_20261214-090000", "phone_p2_20261214-080000"
+    store = LiveStore([recent, old], {recent: ("p1", 2, 40.0), old: ("p2", 0, 3_600.0)})
+    life = SessionLifetime(store, grace_s=0.2, restart_grace_s=600)
+    assert await life.sweep() == [old] and store.erased == [old] and store.dropped == [old]
+    assert life.base("p1") == recent
+    assert life.begin("p1") == f"{recent}.c3"  # the phone is back: the same session, its next part
+    assert await life.touch() is None and store.touched[-1] == [(recent, "p1", 3)]
+    await life.close()
+
+
+async def test_a_kept_session_ends_if_its_phone_does_not_come_back() -> None:
+    root = "phone_p1_20261214-090000"
+    store = LiveStore([root], {root: ("p1", 0, 10.0)})
+    life = SessionLifetime(store, grace_s=0.1, restart_grace_s=600)
+    assert await life.sweep() == []
+    await asyncio.sleep(0.25)
+    assert store.erased == [root] and life.base("p1") is None
+    await life.close()

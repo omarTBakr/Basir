@@ -289,3 +289,14 @@ async def test_the_owner_s_name_is_kept_and_survives_learning_the_face_again(sto
     assert await store.set_owner_name("p", "Omar")
     await store.set_owner("p", [_face(2), _face(3)])  # the face learnt again: the name stays
     assert (await store.owner("p"))["name"] == "Omar" and (await store.owners())[0]["name"] == "Omar"  # type: ignore[index]
+
+
+async def test_live_sessions_remember_when_their_phone_was_here(store: MemoryStore) -> None:
+    """docs/48: what a restart needs to keep a session its phone comes back to."""
+    root = "phone_p_20261214-100000"
+    await store.touch_live_sessions([(root, "p", 0)])
+    await store.touch_live_sessions([(root, "p", 2)])  # the phone reconnected twice since
+    live = await store.live_sessions()
+    assert live[root][:2] == ("p", 2) and 0 <= live[root][2] < 5
+    await store.drop_live_session(root)
+    assert await store.live_sessions() == {}

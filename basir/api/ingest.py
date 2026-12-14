@@ -96,6 +96,8 @@ class IngestState:
     lifetime: Any = None  # basir.people.lifetime.SessionLifetime: phone session roots and their end (docs/41)
     people: Any = None  # basir.people.service.PeopleService, when people are on (docs/41)
     teach: Any = None  # basir.teach.service.TeachService: objects Basir is not sure about (docs/42)
+    blur_recordings: bool = True  # docs/48: faces blurred in a recording once it stops
+    blurring: set[asyncio.Task[Any]] = field(default_factory=set)
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
         """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`, or
@@ -151,7 +153,30 @@ class IngestState:
 
     def stop_recording(self, device: str) -> dict[str, Any] | None:
         recorder = self.recordings.pop(device, None)
-        return recorder.close() if recorder is not None else None
+        if recorder is None:
+            return None
+        status = recorder.close()
+        self._blur_later(recorder.root)
+        return status
+
+    def _blur_later(self, folder: Path) -> None:
+        """docs/48: the stopped recording's faces are blurred in the background (needs the GPU worker's face model)."""
+        if not self.blur_recordings or self.memory is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # server shutdown (a worker thread): left for the next stop of this recording
+            return
+        from basir.people.recording_blur import blur_recording
+
+        task = loop.create_task(blur_recording(folder, self.memory.perception.faces))
+        self.blurring.add(task)
+        task.add_done_callback(self._blurred)
+
+    def _blurred(self, task: asyncio.Task[Any]) -> None:
+        self.blurring.discard(task)
+        if not task.cancelled() and (e := task.exception()) is not None:
+            logger.warning("Blurring a recording's faces failed: %s", e)
 
 
 class PairAsk(BaseModel):
