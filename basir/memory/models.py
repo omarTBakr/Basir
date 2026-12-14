@@ -24,6 +24,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from basir.spatial.locate3d import mask_ok
+
 logger = logging.getLogger("basir.memory.models")
 
 SIGLIP = ("google/siglip2-base-patch16-256", "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab")
@@ -365,8 +367,10 @@ def mask_overlay(jpeg: bytes, box: list[float] | None, mask_png: bytes | None, l
     colour = np.array([255, 140, 30], np.float32)  # BGR: Basir blue
     if mask_png:
         mask = cv2.imdecode(np.frombuffer(mask_png, np.uint8), cv2.IMREAD_GRAYSCALE)
-        if mask is not None and mask.shape == bgr.shape[:2]:
-            on = mask > 127
+        on = mask > 127 if mask is not None and mask.shape == bgr.shape[:2] else None
+        if on is not None and box and on.any() and not mask_ok(on, box):  # docs/52: not one object: just the box
+            on = None
+        if on is not None:
             bgr[on] = (bgr[on] * 0.45 + colour * 0.55).astype(np.uint8)
             contours, _ = cv2.findContours(on.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             cv2.drawContours(bgr, contours, -1, (255, 255, 255), 2)

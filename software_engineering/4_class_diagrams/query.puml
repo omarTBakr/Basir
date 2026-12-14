@@ -32,6 +32,11 @@ package basir.memory {
     +find(phrase, since_minutes, phrase_en, from_device, describe): FindResult
     -_describe(ranked, describe, noun, timings): list[Candidate]
     -_check(ranked, described, timings): (ranked, checked, why)
+    -_confirm(ranked, what, timings): confirmed | unsure  (docs/52)
+    -_verify_remembered(places, english)
+    -_taught_labels(english, root)
+    +reject(phrase_en, sighting)  ("that's not it")
+    +rejected: places by bare label
     -_place(candidates, timings)
     -_boxes(keyframes, phrase, timings)
   }
@@ -80,7 +85,7 @@ run_tool --> MemoryLocator : find(…, describe)
 MemoryLocator ..> describe
 MemoryLocator ..> distinct
 MemoryLocator --> MemoryStore
-MemoryLocator --> Reranker : close calls only
+MemoryLocator --> Reranker : close calls, then every answer (docs/52)
 MemoryLocator ..> FindResult : returns
 MemoryLocator "1" o-- "*" Candidate
 Reranker ..> montage

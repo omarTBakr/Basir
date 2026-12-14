@@ -33,7 +33,7 @@ from basir.core.priority import QUESTION, WORKER_CALLER
 from basir.memory import describe as dsc
 from basir.memory.store import Keyframe, SessionFrame, session_root
 from basir.spatial.directions import CurrentPose, directions
-from basir.spatial.locate3d import box_mask, mask_position
+from basir.spatial.locate3d import box_mask, mask_ok, mask_position
 
 logger = logging.getLogger("basir.memory.locator")
 
@@ -208,6 +208,25 @@ def matching_labels(phrase: str, nouns: list[str]) -> list[str]:
     return [n for n in nouns if n and all(_singular(w) in words for w in n.split())]
 
 
+# Words that do not change which object is meant: "my bed" is the bed (docs/52; the 2026-12-14 session taught
+# "my bed" and then "where is the bed?" never searched its sightings).
+FILLER_WORDS = frozenset({"my", "the", "a", "an", "our", "your", "his", "her", "their", "this", "that", "these"})
+
+
+def bare_label(text: str) -> str:
+    """The object's words without possessives and articles ("My Bed" -> "bed"); the text itself if nothing is left."""
+    words = [w for w in text.lower().replace("-", " ").split() if w not in FILLER_WORDS]
+    return " ".join(words) or " ".join(text.lower().split())
+
+
+def same_thing(phrase: str, label: str) -> bool:
+    """True when one names the other: every word of the shorter is in the longer ("bed" and "my bed",
+    "wallet" and "red wallet"), singular and plural alike."""
+    a = {_singular(w) for w in bare_label(phrase).split()}
+    b = {_singular(w) for w in bare_label(label).split()}
+    return bool(a) and bool(b) and (a <= b or b <= a)
+
+
 class MemoryLocator:
     """`Locator` over the keyframe memory."""
 
@@ -238,6 +257,8 @@ class MemoryLocator:
         # a phone's question searches only its own session (SEPARATE_SESSIONS); the Console's searches every session
         self.separate_sessions = separate_sessions
         self.last_timings = LocateTimings()
+        # docs/52: places the user said were the wrong object ("that's not it"), by bare label: (world, xyz, keyframe)
+        self.rejected: dict[str, list[tuple[str | None, tuple[float, ...] | None, str]]] = {}
 
     async def find(
         self,
@@ -359,8 +380,17 @@ class MemoryLocator:
         start = time.perf_counter()
         await self._place(ranked[: PLACED_DESCRIBED if describe else MAX_PLACED], timings)
         timings.place_s = time.perf_counter() - start
+        ranked = [c for c in ranked if not self._is_rejected(english, c.world, c.position, c.keyframe.id)]
+        if not ranked:
+            return FindResult(
+                phrase=phrase,
+                status="not_found",
+                message=f"The only {english} found was the one the user said was wrong.",
+            )
         if self.reranker is not None and (describe.attributes or describe.near):
             ranked, checked, why = await self._check(ranked, described, timings)
+        if self.reranker is not None and not checked:  # docs/52: every answer is checked before it is said
+            ranked, checked, why = await self._confirm(ranked, described or english, timings)
         current = self.poses.current_pose(from_device) if self.poses is not None else None
         chosen = choose(ranked)
         await self._store_found(chosen[0], english)
@@ -389,6 +419,11 @@ class MemoryLocator:
             else "",
         )
         message = f"Seen {sightings[0].seen} on {sightings[0].device}."
+        if checked == "unsure":
+            message = (
+                f"The picture check could not confirm that this is a {english}: say where it probably is, but that"
+                f" you are not sure. {message}"
+            )
         if checked == "no_match":
             message = (
                 f"Saw a {english}, but none of the ones seen looked like a {described}."
@@ -410,17 +445,23 @@ class MemoryLocator:
     ) -> FindResult | None:
         """The answer from where the object was last seen while exploring, in the phone's current world; None to
         search the keyframes instead (no such sighting, no current pose, or the store keeps no sightings)."""
-        labels = list(dict.fromkeys([*matching_labels(english, self.nouns), english]))  # + guidance's own phrases
         fetch = getattr(self.store, "remembered", None)
         current = self.poses.current_pose(device) if self.poses is not None else None  # None: the latest phone
         if fetch is None or current is None:
             return None
+        taught = await self._taught_labels(english, session_root(current.session))  # "my bed" for "bed" (docs/52)
+        labels = list(dict.fromkeys([*taught, *matching_labels(english, self.nouns), english]))  # + guidance's own
         oldest = now - self.remember_s if since is None else max(since, now - self.remember_s)
         try:
-            seen = [r for r in await fetch(labels, scope, oldest) if r.world == current.world]
+            seen = [
+                r
+                for r in await fetch(labels, scope, oldest)
+                if r.world == current.world and not self._is_rejected(english, r.world, r.xyz, r.keyframe_id)
+            ]
         except Exception as e:  # no sightings table yet, a database hiccup: search as before
             logger.warning("Reading remembered sightings failed: %r", e)
             return None
+        seen.sort(key=lambda r: r.label not in taught)  # the user's own object first, newest first within
         places: list[Any] = []
         for r in seen:  # newest first: the latest sighting of each place, up to three places
             if all(float(np.linalg.norm(np.subtract(r.xyz, p.xyz))) > SAME_PLACE_M for p in places):
@@ -429,6 +470,16 @@ class MemoryLocator:
                 break
         if not places:
             return None
+        checked, why = "", ""
+        verdict, looked = await self._verify_remembered(places, english)
+        if verdict is not None and verdict.outcome == "none":  # docs/52: none of them is the object: search afresh
+            await self._mark_stale([r.id for r in looked])
+            logger.info("find %r: the picture check rejected %d remembered place(s); searching", english, len(looked))
+            return None
+        if verdict is not None and verdict.outcome == "pick" and verdict.pick is not None:
+            picked = looked[verdict.pick]
+            places = [picked, *[r for r in places if r is not picked]]
+            checked, why = "confirmed", verdict.why
         sightings = []
         for r in places:
             d = directions(np.asarray(r.xyz), current.pose, current.up)
@@ -451,13 +502,21 @@ class MemoryLocator:
             )
             if rough_direction(self.poses, current, r.session):
                 sightings[-1] = with_rough(sightings[-1])
-        logger.info("find %r: remembered %d place(s), last seen %s", english, len(places), sightings[0].seen)
+        logger.info(
+            "find %r: remembered %d place(s), last seen %s%s",
+            english,
+            len(places),
+            sightings[0].seen,
+            f", picture check {verdict.outcome}" if verdict is not None else "",
+        )
         return FindResult(
             phrase=phrase,
             status="found",
             message=f"Remembered from walking around: seen {sightings[0].seen} on {sightings[0].device}.",
             sightings=sightings,
             phrase_en=places[0].label,
+            checked=checked,
+            why=why,
         )
 
     async def _earlier(
@@ -592,6 +651,128 @@ class MemoryLocator:
             await self._place([chosen], timings)  # its SAM 2 mask, for the position and the picture
         return ranked, "match", verdict.why
 
+    async def _confirm(
+        self, ranked: list[Candidate], what: str, timings: LocateTimings
+    ) -> tuple[list[Candidate], str, str]:
+        """docs/52: the picture check on the best distinct candidates of a search nothing checked yet.
+
+        "confirmed" (its pick goes first), "unsure" (none of the crops shows it: the answer says so), or "" (the
+        check timed out or failed: the scored order stands)."""
+        assert self.reranker is not None
+        pool = distinct(ranked, self.reranker.top)
+        images: dict[str, np.ndarray] = {}
+        crops = []
+        for c in pool:
+            if c.keyframe.id not in images:
+                images[c.keyframe.id] = self._image(c.keyframe)
+            crops.append(dsc.crop(images[c.keyframe.id], c.box, dsc.CROP_MARGIN))
+        verdict = await self.reranker.choose(crops, what)
+        timings.rerank_s += verdict.seconds
+        timings.extra["confirm"] = verdict.outcome
+        _count_rerank(f"confirm_{verdict.outcome}", verdict.seconds)
+        logger.info(
+            "picture check %r over %d crops: %s %s (%s)", what, len(pool), verdict.outcome, verdict.pick, verdict.why
+        )
+        if verdict.outcome == "none":
+            return ranked, "unsure", verdict.why
+        if verdict.outcome != "pick" or verdict.pick is None or not 0 <= verdict.pick < len(pool):
+            return ranked, "", ""
+        chosen = pool[verdict.pick]
+        if chosen is not ranked[0]:
+            chosen.score = ranked[0].score + 1e-3
+            ranked = [chosen, *[c for c in ranked if c is not chosen]]
+            await self._place([chosen], timings)  # its SAM 2 mask, for the position and the picture
+        return ranked, "confirmed", verdict.why
+
+    async def _verify_remembered(self, places: list[Any], english: str) -> tuple[Any, list[Any]]:
+        """docs/52: the picture check on remembered places that have a keyframe: (verdict or None, places looked at).
+
+        Sightings of the background scan were never checked, and most answers of the 2026-12-14 session came from
+        them."""
+        get = getattr(self.store, "get", None)
+        if self.reranker is None or get is None:
+            return None, []
+        looked, crops = [], []
+        for r in places[: self.reranker.top]:
+            if not r.keyframe_id or not r.box:
+                continue
+            try:
+                kf = await get(r.keyframe_id)
+                if kf is None:
+                    continue
+                crops.append(dsc.crop(self._image(kf), [float(v) for v in r.box], dsc.CROP_MARGIN))
+                looked.append(r)
+            except Exception as e:  # a deleted picture: that place stays unchecked
+                logger.warning("Remembered sighting %s has no picture to check: %r", r.id, e)
+        if not crops:
+            return None, []
+        verdict = await self.reranker.choose(crops, english)
+        _count_rerank(f"remembered_{verdict.outcome}", verdict.seconds)
+        logger.info(
+            "picture check %r over %d remembered place(s): %s %s (%s)",
+            english,
+            len(crops),
+            verdict.outcome,
+            verdict.pick,
+            verdict.why,
+        )
+        if verdict.outcome not in ("pick", "none"):
+            return None, []
+        if verdict.outcome == "pick" and (verdict.pick is None or not 0 <= verdict.pick < len(looked)):
+            return None, []
+        return verdict, looked
+
+    async def _taught_labels(self, english: str, root: str | None) -> list[str]:
+        """Labels of objects this phone session taught that name the same thing as `english`."""
+        taught = getattr(self.store, "taught_objects", None)
+        if taught is None or not root:
+            return []
+        try:
+            return [o.label for o in await taught(root) if same_thing(english, o.label)]
+        except Exception as e:
+            logger.warning("Reading taught objects failed: %r", e)
+            return []
+
+    async def _mark_stale(self, ids: list[int]) -> None:
+        mark = getattr(self.store, "mark_stale", None)
+        if mark is None or not ids:
+            return
+        try:
+            await mark(ids)
+        except Exception as e:
+            logger.warning("Marking sightings stale failed: %r", e)
+
+    def _is_rejected(self, english: str, world: str | None, xyz: Any, keyframe_id: str | None) -> bool:
+        for w, p, k in self.rejected.get(bare_label(english), []):
+            if keyframe_id and k and keyframe_id == k:
+                return True
+            if world is None or w != world or p is None or xyz is None:
+                continue
+            if float(np.linalg.norm(np.subtract(xyz, p))) <= SAME_PLACE_M:
+                return True
+        return False
+
+    async def reject(self, phrase_en: str, sighting: Sighting) -> None:
+        """docs/52: the user said this sighting is not the object. It is not offered again, and the stored sightings
+        at that place are marked stale."""
+        english = phrase_en.strip().lower()
+        position = tuple(float(v) for v in sighting.position) if sighting.position else None
+        entries = self.rejected.setdefault(bare_label(english), [])
+        entries.append((sighting.world, position, sighting.keyframe_id))
+        del entries[:-20]
+        fetch = getattr(self.store, "remembered", None)
+        if fetch is None:
+            return
+        labels = list(dict.fromkeys([*matching_labels(english, self.nouns), english, bare_label(english)]))
+        try:
+            rows = await fetch(labels, None, None)
+        except Exception as e:
+            logger.warning("Reading sightings to reject failed: %r", e)
+            return
+        ids = [r.id for r in rows if self._is_rejected(english, r.world, r.xyz, r.keyframe_id)]
+        await self._mark_stale(ids)
+        logger.info("find %r: the user rejected a sighting; %d stored sighting(s) marked stale", english, len(ids))
+
     async def _place(self, candidates: list[Candidate], timings: LocateTimings) -> None:
         """A 3D position for each candidate whose keyframe has depth, a pose and intrinsics.
 
@@ -616,6 +797,9 @@ class MemoryLocator:
                     decoded = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
                     mask = decoded > 0 if decoded is not None else None
                     timings.masked += 1
+                    if mask is not None and mask.any() and not mask_ok(mask, c.box):  # docs/52: not one object
+                        c.parts["mask"] = 0.0
+                        mask = None
                 except Exception as e:
                     logger.warning("SAM 2 mask for keyframe %s failed, using the box: %s", kf.id, e)
             if mask is None or not mask.any():

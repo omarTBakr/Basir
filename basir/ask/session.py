@@ -33,7 +33,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import logging
 import re
@@ -52,6 +52,7 @@ from basir.ask.tools import (
     TEACH_TOOL_NAMES,
     TEACH_TOOLS,
     TOOLS,
+    WRONG_OBJECT,
     FindResult,
     Locator,
     People,
@@ -61,10 +62,12 @@ from basir.ask.tools import (
     asks_object,
     asks_people,
     asks_self,
+    follows_up,
     names_self,
     run_people_tool,
     run_teach_tool,
     run_tool,
+    says_wrong_object,
 )
 from basir.prompts import PROMPTS, fill, served
 from utilities.tracing import Prompt, current_trace_id, generation, observe
@@ -104,6 +107,31 @@ def _no_trace(kind: str, **data: Any) -> None:
     pass
 
 
+FOLLOW_WINDOW_S = 180.0  # docs/52: a follow-up or "that's not it" refers to a search at most this old
+# docs/52: an answer that says it did not look, from a round that called no tool (2026-12-14: "I haven't checked
+# where the bed is"): the turn gets one more round, with the search required.
+_DIDNT_LOOK = re.compile(
+    r"\b(have ?n[o']t (checked|looked|searched|seen)|have not (checked|looked|searched)|did ?n[o']t (check|look|search)"
+    r"|can ?n[o']?t see|cannot see|don'?t know where|not sure where|no information (about|on) where"
+    r"|don'?t have (any )?(information|directions|location))\b"
+    r"|لم أبحث|ما بحثت|مابحثتش|ما دورت|لم أر|ما شفت|ما شفتش|مش شايف|لا أعرف أين|معرفش فين|ما أعرف وين|ما بعرف وين",
+    re.IGNORECASE,
+)
+GUARD_NOTE = "(Do not answer that you have not checked: call find_object now and answer from what it returns.)"
+
+
+def didnt_look(text: str) -> bool:
+    """True when an answer says Basir has not looked for, or cannot see, the thing asked about."""
+    return bool(_DIDNT_LOOK.search(text or ""))
+
+
+def names_known(text: str, nouns: list[str]) -> bool:
+    """True when a question names one of the catalogue's objects ("is the bed near the door?")."""
+    words = set(re.findall(r"[a-z]+", (text or "").lower()))
+    words |= {w[:-1] for w in words if w.endswith("s")}
+    return "?" in (text or "") and any(n and all(w in words for w in n.split()) for n in nouns)
+
+
 MAX_TOOL_ROUNDS = 2  # find_object, then the answer; a model that keeps calling tools is cut off
 # Spoken while the memory search runs (~1.5 s), so the user hears Basir about a second after asking.
 LOOKING = {"en": "Let me look.", "ar": "لحظة، أبحث."}
@@ -119,6 +147,20 @@ FOLLOW_UP = {
     "en": "(If this question names no object, it means the {obj} from before.)",
     "ar": "(إذا لم يذكر هذا السؤال شيئاً، فالمقصود: {obj} من السؤال السابق.)",
 }
+
+
+def _summary(result: FindResult) -> str:
+    """The last search in a few English words, for the "Last search" line (docs/52)."""
+    parts = [f"{result.phrase_en or result.phrase}: {result.status}"]
+    top = result.sightings[0] if result.sightings else None
+    if top is not None:
+        parts.append(f"seen {top.seen}" if top.seen else "")
+        parts.append(top.directions or "")
+    if result.checked:
+        parts.append(f"checked {result.checked}")
+    if len(result.sightings) > 1:
+        parts.append(f"{len(result.sightings) - 1} other place(s)")
+    return "; ".join(p for p in parts if p)
 
 
 class Filler(str):
@@ -203,6 +245,7 @@ class AskSession:
         self.trace: Trace = trace or _no_trace
         self.answer_so_far = ""  # of the latest turn: what an echo would repeat
         self.last_object = ""  # English name of the latest object searched for (FOLLOW_UP)
+        self.last_find: tuple[FindResult, float] | None = None  # docs/52: the latest found answer, and when
         self._turn_ended: float | None = None  # perf_counter when the latest turn's audio was all sent
         self._turn: asyncio.Task[None] | None = None
         self.turn_lang = self.default_lang
@@ -308,6 +351,11 @@ class AskSession:
     async def _answer(self, text: str, lang: str, sentences: asyncio.Queue[str | None], started: float) -> str:
         """Run the LLM (and its tool calls) and feed finished sentences to the speaker; return the answer."""
         where = asks_location(text)
+        recent = self.last_find is not None and time.time() - self.last_find[1] <= FOLLOW_WINDOW_S
+        correcting = recent and says_wrong_object(text)  # docs/52: "no, that's not it"
+        if not where and not correcting and not asks_people(text) and not asks_object(text):
+            # docs/52: "how far is it?" after a find, or a question naming a known object, searches too
+            where = (recent and follows_up(text)) or names_known(text, list(getattr(self.locator, "nouns", None) or []))
         question = text
         if where and self.last_object:
             question = f"{text}\n{FOLLOW_UP.get(lang, FOLLOW_UP['en']).format(obj=self.last_object)}"
@@ -343,11 +391,17 @@ class AskSession:
                     system += "\n" + parts["ask-owner-unknown"].text
         if teach is not None:
             system += "\n" + parts["ask-teach"].text
+        if recent and self.last_find is not None:  # docs/52: what the last search found, for follow-ups
+            found, at = self.last_find
+            system += "\n" + fill(
+                parts["hint-last-search"], age=f"{round(time.time() - at)} seconds", summary=_summary(found)
+            )
         used = ["ask-system"]  # every part this turn used, with its version, in the trace
         used += ["ask-people"] if people is not None else []
         if people is not None and owner is not None and owner[0]:
             used += ["ask-owner-known" if owner[1] else "ask-owner-unknown"]
         used += ["ask-teach"] if teach is not None else []
+        used += ["hint-last-search"] if recent else []
         used += [
             h
             for h, on in (
@@ -358,6 +412,10 @@ class AskSession:
             if on
         ]
         all_tools = TOOLS + (PEOPLE_TOOLS if people is not None else []) + (TEACH_TOOLS if teach is not None else [])
+        if recent:  # docs/52: a find to correct; first when the user corrects it (a forced call names the first tool)
+            all_tools = [WRONG_OBJECT, *all_tools] if correcting else [*all_tools, WRONG_OBJECT]
+        guarded = False  # docs/52: one extra round when an answer says it did not look
+        force_next = False
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system},
             *self.history,
@@ -382,7 +440,9 @@ class AskSession:
             )
             # A locating question (where, seen, directions, take me to) must search: Gemma otherwise
             # sometimes only says it will, or answers from the history.
-            choice = "required" if round_ == 0 and tools and (where or about_people or about_object) else "auto"
+            locating = where or about_people or about_object or correcting
+            choice = "required" if tools and ((round_ == 0 and locating) or force_next) else "auto"
+            force_next = False
             said = len(answer)
             with generation(
                 f"ask.llm.{round_}",
@@ -413,6 +473,14 @@ class AskSession:
                     if hasattr(self.llm, "answered_by"):  # docs/47: Claude, or the local fallback
                         output["answered_by"] = self.llm.answered_by
                     recorded.update(output=output)
+            finds = any(t["function"]["name"] == "find_object" for t in tools or [])
+            if not calls and not guarded and finds and round_ < MAX_TOOL_ROUNDS - 1 and didnt_look(answer[said:]):
+                guarded = force_next = True  # docs/52: search now instead of "I haven't checked"
+                logger.info("Ask answer said it had not looked; searching (round %d)", round_)
+                self.trace("guard", text=answer[said:])
+                messages.append({"role": "assistant", "content": answer[said:] or None})
+                messages.append({"role": "user", "content": GUARD_NOTE})
+                continue
             if not calls:
                 break
             messages.append(
@@ -437,6 +505,8 @@ class AskSession:
                     result = await run_people_tool(call.name, call.arguments, people, self.device)
                 elif call.name in TEACH_TOOL_NAMES and teach is not None and self.device is not None:
                     result = await run_teach_tool(call.name, call.arguments, teach, self.device)
+                elif call.name == "wrong_object":
+                    result = await self._wrong_object()
                 else:
                     result = await run_tool(call.name, call.arguments, self.locator, from_device=self.device)
                 ASK_TOOL_CALLS.labels(call.name, result.status).inc()
@@ -444,9 +514,11 @@ class AskSession:
                 await self.send({"type": "tool", "name": call.name, "phrase": result.phrase, "status": result.status})
                 if call.name == "find_object" and result.status in ("found", "not_found"):
                     self.last_object = result.phrase_en or _phrase(call.arguments, "phrase_en") or self.last_object
+                if isinstance(result, FindResult) and call.name in ("find_object", "wrong_object"):
+                    self.last_find = (result, time.time()) if result.status == "found" else None
                 if (
                     isinstance(result, FindResult)
-                    and call.name == "find_object"
+                    and call.name in ("find_object", "wrong_object")
                     and result.status == "found"
                     and result.sightings
                 ):
@@ -455,6 +527,22 @@ class AskSession:
         if rest := buffer.flush():
             sentences.put_nowait(rest)
         return answer.strip()
+
+    async def _wrong_object(self) -> FindResult:
+        """docs/52: the user said the object just found is not the one: forget that place and search again."""
+        if self.last_find is None:
+            return FindResult("", "error", "There was no recent search to correct. Ask what they are looking for.")
+        last = self.last_find[0]
+        shown = last.sightings[0] if last.sightings else None
+        reject = getattr(self.locator, "reject", None)
+        if reject is not None and shown is not None:
+            await reject(last.phrase_en or last.phrase, shown)
+        arguments = json.dumps({"phrase": last.phrase, "phrase_en": last.phrase_en or last.phrase})
+        result = await run_tool("find_object", arguments, self.locator, from_device=self.device)
+        note = "The place found before was the wrong object and is forgotten."
+        if result.status != "found":
+            note += " No other place was found."
+        return replace(result, message=f"{note} {result.message}")
 
     async def _show_sighting(self, result: FindResult) -> None:
         """Tell the page where the object was seen, with the keyframe image (box + mask) to show."""
