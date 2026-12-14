@@ -50,6 +50,13 @@
       session: "This session", "session-help": "People you introduced and the objects seen live only for this session. Ending it forgets them all now; they are also forgotten a couple of minutes after you stop.",
       "session-end": "End session and forget", "session-ended": "Session ended: people and objects forgotten.", "session-confirm": "Forget everyone you introduced and every object seen in this session?",
       "people-unknown": "someone new", "people-here": "In view:",
+      people: "People", "people-off": "People are off on the laptop.", "people-inview": "In view now", "people-introduce": "Introduce the new face",
+      "people-name": "Name", "people-relation": "Relation (optional)", "people-save": "Save", "people-session": "Introduced this session",
+      "people-you": "You", "people-forget": "Forget", "people-none-inview": "No face in view.", "people-none": "Nobody introduced yet.",
+      "people-owner-ok": "Basir knows your face: it never asks about you.", "people-owner-no": "Basir has not learnt your face yet.",
+      "people-in-view": "in view", "people-seen": "seen {ago} ago", "people-not-seen": "not seen since introduced",
+      "people-forget-confirm": "Forget {name}?", "people-relearn-front": "Turn on the front camera first (Settings, or the flip button).",
+      "people-new-face": "Someone new", "people-stream-off": "Start the camera first.", "front-badge": "Front camera · faces only",
       front: "Front camera for faces", "front-help": "The selfie camera also looks for people next to you. Its pictures are only checked for faces: never saved, mapped or recorded.",
       "front-use": "Use the front camera", "front-enrol": "Learn my face again", "front-starting": "Opening the front camera…",
       "front-both": "Both cameras run at once.", "front-alternate": "This phone runs one camera at a time: the front camera looks for about a second every few seconds (never while Basir speaks or guides).",
@@ -88,6 +95,13 @@
       session: "هذه الجلسة", "session-help": "الأشخاص الذين عرّفتني بهم والأشياء التي رأيتها تبقى لهذه الجلسة فقط. إنهاؤها ينساهم جميعاً الآن، وتُنسى أيضاً بعد دقيقتين من التوقف.",
       "session-end": "أنهِ الجلسة وانسَ", "session-ended": "انتهت الجلسة: نُسي الأشخاص والأشياء.", "session-confirm": "أنسى كل من عرّفتني به وكل شيء رأيته في هذه الجلسة؟",
       "people-unknown": "شخص جديد", "people-here": "أمامك:",
+      people: "الأشخاص", "people-off": "التعرّف على الأشخاص متوقف على الحاسوب.", "people-inview": "أمامك الآن", "people-introduce": "عرّف بالوجه الجديد",
+      "people-name": "الاسم", "people-relation": "القرابة (اختياري)", "people-save": "حفظ", "people-session": "من عرّفتني بهم في هذه الجلسة",
+      "people-you": "أنت", "people-forget": "انسَ", "people-none-inview": "لا وجه أمام الكاميرا.", "people-none": "لم تعرّفني بأحد بعد.",
+      "people-owner-ok": "بصير يعرف وجهك: لن يسأل عنك.", "people-owner-no": "لم يتعلم بصير وجهك بعد.",
+      "people-in-view": "أمامك", "people-seen": "شوهد قبل {ago}", "people-not-seen": "لم يُرَ منذ التعريف",
+      "people-forget-confirm": "أنسى {name}؟", "people-relearn-front": "شغّل الكاميرا الأمامية أولًا (من الإعدادات أو زر التبديل).",
+      "people-new-face": "شخص جديد", "people-stream-off": "شغّل الكاميرا أولًا.", "front-badge": "الكاميرا الأمامية · للوجوه فقط",
       front: "الكاميرا الأمامية للوجوه", "front-help": "تبحث كاميرا السيلفي أيضاً عن الأشخاص بجانبك. صورها تُفحص للوجوه فقط: لا تُحفظ ولا تُسجَّل.",
       "front-use": "استخدم الكاميرا الأمامية", "front-enrol": "تعلّم وجهي من جديد", "front-starting": "جارٍ فتح الكاميرا الأمامية…",
       "front-both": "الكاميرتان تعملان معاً.", "front-alternate": "هذا الهاتف يشغّل كاميرا واحدة في كل مرة: تنظر الكاميرا الأمامية نحو ثانية كل بضع ثوانٍ (ولا تفعل أثناء كلام بصير أو إرشاده).",
@@ -107,8 +121,10 @@
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
     for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
+    for (const el of document.querySelectorAll("[data-i18n-placeholder]")) el.placeholder = t(el.dataset.i18nPlaceholder);
     if (!recording) $("record").textContent = t("record");
     if (mode) { setStreamText(reconnectStarted ? t("reconnecting") : statusLine()); $("mode-text").textContent = resumeAR ? t("ar-paused") : modeText(); }
+    window.dispatchEvent(new Event("basir-lang"));  // the flip button and people.js relabel themselves
   }
   window.BasirI18n = { t, apply: () => applyLang(), lang: uiLang };
 
@@ -238,8 +254,8 @@
         if (m.type === "calibration") onCalibration(m);
         if (m.type === "owner" || m.type === "owner_enrolled") onOwner(m);
         if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
-        // the guided walk (phone/walk.js) listens to its own replies and to the recording's state
-        if (m.type === "walks" || m.type === "marked" || m.type === "recording" || m.type === "session_ended") {
+        // the guided walk (phone/walk.js) and the People sheet (phone/people.js) listen to their own replies
+        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply"].includes(m.type)) {
           window.dispatchEvent(new CustomEvent("basir-stream-message", { detail: m }));
         }
       };
@@ -482,7 +498,39 @@
   // ---- camera only (any browser) ----------------------------------------------
   let stream = null, timer = null, resumeAR = false, hasDepthMode = false;
   const modeText = () => (mode === "ar" ? `AR: colour${hasDepthMode ? ", depth" : ""} and position.` : "Camera: colour only; depth estimated by the laptop.");
-  const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+  // Open the back or the front camera. Android often refuses the other camera for a moment right after one was
+  // stopped (NotReadableError / AbortError): try again a few times; a front camera not labelled exactly "user" is
+  // still found on the last try. A refused permission is final.
+  const CAMERA_TRIES = 4, CAMERA_RETRY_MS = 350;
+  async function openFacing(which) {
+    const size = { width: { ideal: 640 }, height: { ideal: 480 } };
+    let last = null;
+    for (let i = 0; i < CAMERA_TRIES; i++) {
+      const facingMode = which === "front" ? (i < CAMERA_TRIES - 1 ? { exact: "user" } : { ideal: "user" }) : "environment";
+      try {
+        return await navigator.mediaDevices.getUserMedia({ video: { facingMode, ...size }, audio: false });
+      } catch (e) {
+        last = e;
+        if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) break;
+        await new Promise((ok) => setTimeout(ok, CAMERA_RETRY_MS));
+      }
+    }
+    throw last || new Error("no camera");
+  }
+  const openCamera = () => openFacing("back");
+
+  // Show a camera stream on the screen's video: `srcObject` set once (setting it again reloads the element, which
+  // then stays paused and black: the flip bug of 2026-12-14), played, and waited for until frames really arrive.
+  async function showStream(video, s) {
+    if (video.srcObject !== s) video.srcObject = s;
+    try { await video.play(); } catch (e) { /* autoplay refused: retried below */ }
+    const end = performance.now() + 2500;
+    while (performance.now() < end && (!video.videoWidth || video.paused)) {
+      if (video.paused) { try { await video.play(); } catch (e) { /* not yet */ } }
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+    return !!video.videoWidth && !video.paused;
+  }
   async function startCamera() {
     try {
       askMotion();
@@ -490,7 +538,7 @@
       if (!ws) ws = await openSocket();
     } catch (e) { return fail(`Could not start the camera (${e.message}).`); }
     const video = $("video");
-    video.srcObject = stream; video.hidden = false; await video.play();
+    video.hidden = false; await showStream(video, stream);
     const canvas = document.createElement("canvas");
     mode = "camera";
     $("mode-text").textContent = modeText();
@@ -524,8 +572,8 @@
     const track = stream && stream.getVideoTracks()[0];
     if (!track || track.readyState !== "ended") return;
     try {
-      stream = await (facing === "front" ? openFront() : openCamera());
-      const video = $("video"); video.srcObject = stream; await video.play();
+      stream = await openFacing(facing);
+      await showStream($("video"), stream);
     } catch (e) { stop(); fail(`Could not reopen the camera (${e.message}).`); }
   }
 
@@ -539,7 +587,7 @@
     timer: null, switching: false, seq: 0, enrolling: false, enrolFrames: false };
   const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
   const frontQuiet = () => !window.BasirGuide && !["hearing", "thinking", "speaking"].includes(window.BasirAskState?.() || "idle");
-  const openFront = () => navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: "user" }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+  const openFront = () => openFacing("front");
   const setFrontStatus = (key) => { $("front-status").textContent = key ? t(key) : ""; };
 
   async function frontVideo(s) {
@@ -618,7 +666,7 @@
     finally {
       if (s) s.getTracks().forEach((tr) => tr.stop());
       if (mode === "camera") {
-        try { stream = await openCamera(); const back = $("video"); back.srcObject = stream; await back.play(); }
+        try { stream = await openCamera(); await showStream($("video"), stream); }
         catch (e) { stop(); fail(`Could not reopen the camera (${e.message}).`); }
         window.BasirStream.send({ type: "camera", facing: "back" });
       }
@@ -664,38 +712,50 @@
   // the back camera's tracking and keeps the phone's pose turning with the gyroscope, so a face seen meanwhile gets a
   // place, directions stay right, and the back camera resumes in the same space when you flip back.
   let facing = "back", frontSentAt = 0;
+
+  // The flip button, the top-bar badge and the mirrored selfie view follow `facing`.
+  function applyFacing() {
+    const front = facing === "front";
+    $("video").classList.toggle("front", front);
+    const b = $("overlay-flip");
+    b.setAttribute("aria-pressed", String(front));
+    b.querySelector(".label").textContent = t(front ? "flip-back" : "flip-front");
+    $("front-badge").hidden = !front;
+    window.dispatchEvent(new CustomEvent("basir-facing", { detail: { facing } }));
+  }
+
   async function flip() {
     if (mode !== "camera" || front.switching || !stream) return;
     const toFront = facing === "back";
+    const button = $("overlay-flip");
     front.switching = true;  // the tick and the automatic look wait
-    for (let i = 0; busy && i < 50; i++) await pause(20);  // a back frame being encoded goes out before "front"
-    const video = $("video");
+    button.disabled = true; button.classList.add("busy");
     try {
-      if (toFront) window.BasirStream.send({ type: "camera", facing: "front" });
+      for (let i = 0; busy && i < 50; i++) await pause(20);  // a back frame being encoded goes out before "front"
+      if (toFront) window.BasirStream.send({ type: "camera", facing: "front" });  // the tracker pauses, not lost
       stream.getTracks().forEach((tr) => tr.stop());  // most phones open one camera at a time
+      let next = toFront ? "front" : "back", s = null;
       try {
-        stream = await (toFront ? openFront() : openCamera());
+        s = await openFacing(next);
       } catch (e) {
-        stream = await (toFront ? openCamera() : openFront());  // stay where we were
-        throw e;
+        next = facing;  // stay where we were
+        try { s = await openFacing(next); } catch (e2) { stop(); fail(`Could not reopen the camera (${e2.message}).`); return; }
+        setStreamText(t("flip-failed"));
       }
-      facing = toFront ? "front" : "back";
-      if (!toFront) window.BasirStream.send({ type: "camera", facing: "back" });
-      video.srcObject = stream; await video.play();
-    } catch (e) {
-      setStreamText(t("flip-failed"));
-      if (toFront) window.BasirStream.send({ type: "camera", facing: "back" });
-    } finally {
-      video.srcObject = stream;
-      video.classList.toggle("front", facing === "front");
-      const b = $("overlay-flip");
-      b.setAttribute("aria-pressed", String(facing === "front"));
-      b.textContent = t(facing === "front" ? "flip-back" : "flip-front");
-      front.switching = false;
+      stream = s; facing = next;
+      if (!(await showStream($("video"), stream))) setStreamText(t("flip-failed"));
+      window.BasirStream.send({ type: "camera", facing });
+      applyFacing();
       if (facing === "front") window.BasirStream.send({ type: "owner" });  // learn the owner's face if not yet
+    } finally {
+      front.switching = false;
+      button.disabled = false; button.classList.remove("busy");
     }
   }
   $("overlay-flip").addEventListener("click", flip);
+  window.addEventListener("basir-lang", applyFacing);
+  // people.js (the People sheet): which camera streams, and "Learn my face again"
+  window.BasirFront = { facing: () => facing, canEnrol: () => !!front.mode || facing === "front", enrol: () => enrolOwner() };
 
   // ---- WebXR AR: colour (camera-access), depth (depth-sensing), pose -------------
   let session = null;
@@ -895,8 +955,8 @@
     wake.release("stream");
     stopFront();
     facing = "back";
-    $("video").classList.remove("front");
-    $("overlay-flip").hidden = true; $("overlay-flip").setAttribute("aria-pressed", "false"); $("overlay-flip").textContent = t("flip-front");
+    $("overlay-flip").hidden = true;
+    applyFacing();
     if (stream) stream.getTracks().forEach((t) => t.stop());
     stream = null;
     if (session) session.end();

@@ -25,6 +25,7 @@ import logging
 import time
 from typing import Any
 
+import cv2
 import numpy as np
 
 from basir.core.priority import LIVE, WORKER_CALLER
@@ -55,6 +56,11 @@ ENROL_START_LINE = {
     "ar": "امسك الهاتف أمام وجهك لبضع ثوانٍ حتى أتعرف عليك.",
 }
 ENROL_DONE_LINE = {"en": "Done. I will know it is you.", "ar": "تم. سأعرف أنك أنت."}
+OWNER_LINE = {"en": "I can see you.", "ar": "أراك."}  # after a flip to the front camera, once (2026-12-14)
+STATS_EVERY_S = 10.0  # a summary of the face checks of each phone goes to the log this often
+DARK_MEAN = 8.0  # a front frame darker than this on average is a camera that gives nothing (logged)
+LIVE_S = 3.0  # the People tab and the phone's People sheet show faces from checks this recent
+
 ENROL_FAILED_LINE = {
     "en": "I could not see your face clearly. Try again from Settings.",
     "ar": "لم أرَ وجهك بوضوح. حاول مرة أخرى من الإعدادات.",
@@ -120,6 +126,11 @@ class PhonePeople:
     front_jpeg: bytes = b""
     front_last_check: float = 0.0
     front_checking: bool = False
+    # 2026-12-14: the owner is shown ("You"), never matched, asked about or announced
+    owner_back: list[Face] = field(default_factory=list)
+    owner_front: list[Face] = field(default_factory=list)
+    stats: dict[str, int] = field(default_factory=dict)  # face checks since the last log summary
+    stats_since: float = 0.0
 
 
 @dataclass
@@ -178,6 +189,8 @@ class PeopleService:
         self.others_pending: Callable[[str], bool] = lambda device: False  # docs/42: Basir asked about an object
         self.owner_faces: dict[str, list[np.ndarray]] = {}  # device -> the owner's faces (loaded once)
         self.enrolling: dict[str, Enrolment] = {}
+        self.greet: set[str] = set()  # phones just flipped to the front camera: say "I can see you" once
+        self.facing: dict[str, str] = {}  # device -> the camera it streams ("back" | "front")
         self.enabled = True
         self.errors = 0
         self._tasks: set[asyncio.Task[None]] = set()
@@ -231,10 +244,12 @@ class PeopleService:
                 faces = await self.perception.faces(frame.jpeg)
             finally:
                 WORKER_CALLER.reset(token)
+            dark = camera == "front" and not faces and await asyncio.to_thread(_dark, frame.jpeg)
             if camera == "front" and device in self.enrolling and getattr(frame.header, "enrol", False):
                 await asyncio.to_thread(self._enrol_faces, self.enrolling[device], faces, frame.jpeg)
             else:
                 await self.see(device, phone, faces, frame, world, wall, camera)
+            self._count(device, phone, camera, wall, dark)
         except Exception as e:
             self.errors += 1
             if self.errors in (1, 10, 100, 1000):
@@ -259,15 +274,19 @@ class PeopleService:
         gallery = await self._gallery(phone)
         owner = await self._owner(device)
         seen: list[InFrame] = []
+        owners: list[Face] = []
         for face in faces:
             if owner and max(float(np.dot(o, face.embedding)) for o in owner) >= self.options.match:
-                continue  # the person holding the phone (docs/42)
+                owners.append(face)  # the person holding the phone (docs/42): shown as "You", nothing else
+                continue
             pid, sim = best_match(face.embedding, gallery)
             seen.append(InFrame(face, pid if sim >= self.options.match else None, sim))
         if camera == "front":
-            phone.front_latest, phone.front_wall, phone.front_jpeg = seen, wall, frame.jpeg
+            phone.front_latest, phone.front_wall, phone.front_jpeg, phone.owner_front = seen, wall, frame.jpeg, owners
         else:
-            phone.latest, phone.latest_wall, phone.latest_jpeg = seen, wall, frame.jpeg
+            phone.latest, phone.latest_wall, phone.latest_jpeg, phone.owner_back = seen, wall, frame.jpeg, owners
+        if camera == "front" and owners and device in self.greet:
+            await self._greet_owner(device)
         for item in seen:
             if item.person_id is not None:
                 await self._known(device, phone, item, frame, world, wall, camera)
@@ -352,10 +371,12 @@ class PeopleService:
         session = self._ask_session(device)
         if session is None:
             return
-        tags = []
+        tags: list[dict[str, Any]] = []
         for item in phone.front_latest if camera == "front" else phone.latest:
             person = phone.people.get(item.person_id or "")
             tags.append({"box": [round(v, 1) for v in item.face.box], "name": person.name if person else None})
+        for face in phone.owner_front if camera == "front" else phone.owner_back:
+            tags.append({"box": [round(v, 1) for v in face.box], "name": None, "owner": True})
         size = _size(frame)
         await _send(session, {"type": "people", "camera": camera, "faces": tags, "width": size[0], "height": size[1]})
 
@@ -369,6 +390,142 @@ class PeopleService:
             or self.others_pending(device)
             or device in self.enrolling
         )
+
+    def _count(self, device: str, phone: PhonePeople, camera: str, wall: float, dark: bool) -> None:
+        """Face checks of one phone, summed and logged every STATS_EVERY_S (nothing logged when idle)."""
+        stats = phone.stats
+        if not stats:
+            phone.stats_since = wall
+        latest = phone.front_latest if camera == "front" else phone.latest
+        owners = phone.owner_front if camera == "front" else phone.owner_back
+        stats[f"checks_{camera}"] = stats.get(f"checks_{camera}", 0) + 1
+        stats["known"] = stats.get("known", 0) + sum(1 for i in latest if i.person_id is not None)
+        stats["unknown"] = stats.get("unknown", 0) + sum(1 for i in latest if i.person_id is None)
+        stats["owner"] = stats.get("owner", 0) + len(owners)
+        stats["dark"] = stats.get("dark", 0) + int(dark)
+        if wall - phone.stats_since < STATS_EVERY_S:
+            return
+        logger.info(
+            "Faces on %s, last %.0f s: %d back + %d front checks; faces seen: %d known, %d unknown, %d owner",
+            device,
+            wall - phone.stats_since,
+            stats.get("checks_back", 0),
+            stats.get("checks_front", 0),
+            stats["known"],
+            stats["unknown"],
+            stats["owner"],
+        )
+        if stats["dark"]:
+            logger.warning(
+                "%s: %d of %d front-camera frames were black: the front camera gives no picture",
+                device,
+                stats["dark"],
+                stats.get("checks_front", 0),
+            )
+        phone.stats = {}
+
+    # --- the camera in use (docs/43, 2026-12-14) --------------------------------------------------
+
+    def flipped(self, device: str, facing: str) -> None:
+        """The phone now streams its `facing` camera; on the front one Basir says once that it sees the owner."""
+        self.facing[device] = facing
+        if facing == "front":
+            self.greet.add(device)
+        else:
+            self.greet.discard(device)
+
+    async def _greet_owner(self, device: str) -> None:
+        session = self._ask_session(device)
+        if session is None or self._busy(device, session):
+            return  # said at a later front frame
+        self.greet.discard(device)
+        lang = getattr(session, "turn_lang", "en")
+        logger.info("%s flipped to the front camera and sees its owner: saying so once", device)
+        session.say(OWNER_LINE.get(lang, OWNER_LINE["en"]), lang)
+        await _send(session, {"type": "owner_seen"})
+
+    # --- what is in view now: the phone's People sheet and the Console's People tab -------------------
+
+    def live(self, device: str, now: float | None = None) -> dict[str, Any]:
+        """Faces in view now, per camera: {camera, facing, checked, faces: [{camera, index, box, kind, name, id}]}."""
+        now = time.time() if now is None else now
+        phone = self.phones.get(device)
+        out: dict[str, Any] = {
+            "device": device,
+            "facing": self.facing.get(device, "back"),
+            "faces": [],
+            "checked": None,
+        }
+        if phone is None:
+            return out
+        checked = max(phone.latest_wall, phone.front_wall)
+        out["checked"] = checked or None
+        for camera, wall, latest, owners in (
+            ("back", phone.latest_wall, phone.latest, phone.owner_back),
+            ("front", phone.front_wall, phone.front_latest, phone.owner_front),
+        ):
+            if now - wall > LIVE_S:
+                continue
+            for index, item in enumerate(latest):
+                person = phone.people.get(item.person_id or "")
+                out["faces"].append(
+                    {
+                        "camera": camera,
+                        "index": index,
+                        "box": [round(v, 1) for v in item.face.box],
+                        "kind": "known" if person else "unknown",
+                        "name": person.name if person else None,
+                        "id": person.id if person else None,
+                    }
+                )
+            for index, face in enumerate(owners):
+                out["faces"].append(
+                    {
+                        "camera": camera,
+                        "index": len(latest) + index,
+                        "box": [round(v, 1) for v in face.box],
+                        "kind": "owner",
+                        "name": None,
+                        "id": None,
+                    }
+                )
+        return out
+
+    def live_crop(self, device: str, camera: str, index: int) -> bytes | None:
+        """A thumbnail of one face of `live()` (index as given there), from the frame it was found in."""
+        phone = self.phones.get(device)
+        if phone is None:
+            return None
+        latest, owners, jpeg = (
+            (phone.front_latest, phone.owner_front, phone.front_jpeg)
+            if camera == "front"
+            else (phone.latest, phone.owner_back, phone.latest_jpeg)
+        )
+        boxes = [i.face.box for i in latest] + [f.box for f in owners]
+        if not jpeg or not 0 <= index < len(boxes):
+            return None
+        return face_thumbnail(jpeg, boxes[index])
+
+    async def session_people(self, device: str, root: str | None) -> list[dict[str, Any]]:
+        """This phone session's people for the phone's People sheet: id, name, relation, last seen, in view now."""
+        phone = self.phones.get(device)
+        root = phone.root if phone is not None else root
+        if root is None:
+            return []
+        now = time.time()
+        in_view = {f["id"] for f in self.live(device, now)["faces"] if f["id"]}
+        out = []
+        for person in await self.store.people(root):
+            out.append(
+                {
+                    "id": person.id,
+                    "name": person.name,
+                    "relation": person.relation,
+                    "seen_s": None if person.last_seen is None else round(now - person.last_seen),
+                    "in_view": person.id in in_view,
+                }
+            )
+        return out
 
     # --- the phone owner (docs/42) ---------------------------------------------------------------
 
@@ -407,6 +564,7 @@ class PeopleService:
         if enrolment is None:
             return False, 0
         n = len(enrolment.faces)
+        logger.info("Learning the owner's face of %s: %d distinct views (needs %d)", device, n, ENROL_MIN)
         if n < ENROL_MIN:
             await self._say(device, ENROL_FAILED_LINE)
             return False, n
@@ -442,17 +600,26 @@ class PeopleService:
         phone = self.phones.get(device)
         return phone is not None and phone.pending is not None
 
-    def _face_to_introduce(self, phone: PhonePeople) -> tuple[Face, bytes] | None:
+    def _face_to_introduce(self, phone: PhonePeople, box: list[float] | None = None) -> tuple[Face, bytes] | None:
         now = time.time()
+        unknown = [(i, jpeg) for i, jpeg in _fresh(phone, now) if i.person_id is None]
+        if box is not None:  # the Console named one face: the unknown face nearest that box
+            if not unknown:
+                return None
+            chosen, jpeg = min(
+                unknown, key=lambda pair: sum(abs(a - b) for a, b in zip(pair[0].face.box, box, strict=False))
+            )
+            return chosen.face, jpeg
         if phone.pending is not None and now - phone.pending.last <= PENDING_S:
             return phone.pending.face, phone.pending.jpeg
-        unknown = [(i, jpeg) for i, jpeg in _fresh(phone, now) if i.person_id is None]
         if not unknown:
             return None
         biggest, jpeg = max(unknown, key=lambda pair: pair[0].face.area)
         return biggest.face, jpeg
 
-    async def introduce(self, device: str, name: str, relation: str = "", notes: str = "") -> PeopleAnswer:
+    async def introduce(
+        self, device: str, name: str, relation: str = "", notes: str = "", box: list[float] | None = None
+    ) -> PeopleAnswer:
         phone = self.phones.get(device)
         if phone is None:
             return PeopleAnswer("no_face", "The camera is not streaming. Ask the user to start the camera first.")
@@ -464,7 +631,7 @@ class PeopleService:
             return PeopleAnswer(
                 "updated", f"{name} was already introduced; the details were updated.", [_card(person or existing)]
             )
-        found = self._face_to_introduce(phone)
+        found = self._face_to_introduce(phone, box)
         if found is None:
             return PeopleAnswer(
                 "no_face", "No face is in view. Ask the user to point the camera at the person's face and try again."
@@ -685,6 +852,12 @@ def _size(frame: Any) -> tuple[int, int]:
 
     image = cv2.imdecode(np.frombuffer(frame.jpeg, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_2)
     return (image.shape[1] * 2, image.shape[0] * 2) if image is not None else (0, 0)
+
+
+def _dark(jpeg: bytes) -> bool:
+    """A frame that is (almost) black: a front camera the phone did not really open."""
+    grey = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+    return grey is not None and float(grey.mean()) < DARK_MEAN
 
 
 def _norm(name: str) -> str:

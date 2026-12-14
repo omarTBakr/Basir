@@ -41,9 +41,36 @@
     .bar.bottom { padding-bottom: calc(10px + env(safe-area-inset-bottom)); justify-content: space-between; }
     .bar.bottom button { width: auto; flex: 0 1 40%; margin: 0; min-height: 56px; background: rgba(27,30,34,.92); }
     .bar.bottom button.stop { background: var(--stop); border-color: var(--stop); color: #fff; }
-    .bar.bottom:has(#overlay-flip:not([hidden])) button { flex-basis: 31%; }
     #overlay-flip[aria-pressed="true"] { background: #2a5bd7; border-color: #2a5bd7; color: #fff; }
     #video.front { transform: scaleX(-1); } /* the selfie view mirrored, as people expect; the frames sent are not */
+    /* Face boxes over the camera (people.js): green = introduced, amber = someone new, blue = you. */
+    #face-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 0; }
+    .front-badge { padding: 2px 10px; border-radius: 6px; background: #2a5bd7; color: #fff; font-size: 14px; font-weight: 700; white-space: nowrap; }
+    #overlay-flip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+    #overlay-flip[hidden] { display: none; }
+    #overlay-flip .flip-icon { width: 24px; height: 24px; flex: none; }
+    #overlay-flip.busy .flip-icon { animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .bar.bottom:has(#overlay-flip:not([hidden])) button { flex-basis: 24%; font-size: 16px; }
+    .bar.bottom button { flex-basis: 31%; }
+    /* The People sheet: who is in view, introduce by typing, this session's people, your face. */
+    #people-sheet { position: fixed; inset: auto 0 0 0; max-height: 86vh; overflow-y: auto; z-index: 40; background: var(--surface); color: var(--text);
+                    border-top: 2px solid var(--border); border-radius: 18px 18px 0 0; padding: 16px 18px calc(18px + env(safe-area-inset-bottom)); font-size: 18px;
+                    box-shadow: 0 -10px 40px rgba(0,0,0,.6); }
+    #people-sheet .head { display: flex; align-items: center; gap: 12px; }
+    #people-sheet h2 { font-size: 22px; margin: 0; flex: 1; }
+    #people-sheet h3 { font-size: 15px; color: var(--muted); margin: 18px 0 6px; font-weight: 600; }
+    #people-sheet input { width: 100%; min-height: 52px; margin-top: 8px; padding: 10px 12px; border-radius: 12px; border: 2px solid var(--border); background: var(--bg); color: var(--text); font: 18px system-ui, "Noto Sans Arabic", sans-serif; box-sizing: border-box; }
+    .plist { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    .plist li { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--bg); border-inline-start: 5px solid var(--border); }
+    .plist li.known { border-inline-start-color: #22c55e; }
+    .plist li.unknown { border-inline-start-color: #f59e0b; }
+    .plist li.owner { border-inline-start-color: #3b82f6; }
+    .plist li .who { flex: 1; }
+    .plist li .who small { display: block; color: var(--muted); font-size: 15px; }
+    .plist li button { width: auto; min-height: 44px; margin: 0; padding: 6px 12px; font-size: 16px; }
+    .plist li.empty { color: var(--muted); border-inline-start-color: transparent; }
+    .people-here span.owner { background: rgba(37,99,235,.9); }
     .rec-dot { color: #fff; background: var(--stop); border-radius: 6px; padding: 2px 10px; font-weight: 700; }
     .banner { margin: 8px 14px 0; padding: 8px 12px; border-radius: 10px; background: rgba(18,20,23,.88); font-size: 17px; }
     .stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 10px; padding: 0 16px 16px; text-align: center; pointer-events: none; }
@@ -190,8 +217,9 @@
   </main>
 
   <div id="overlay" hidden>
-    <video id="video" playsinline muted hidden></video>
-    <div class="bar top"><span id="overlay-text" aria-live="polite">Streaming…</span><span class="rec-dot" id="rec-dot" hidden>● REC</span></div>
+    <video id="video" autoplay playsinline muted hidden></video>
+    <canvas id="face-canvas" aria-hidden="true"></canvas>
+    <div class="bar top"><span id="overlay-text" aria-live="polite">Streaming…</span><span class="front-badge" id="front-badge" hidden data-i18n="front-badge">Front camera · faces only</span><span class="rec-dot" id="rec-dot" hidden>● REC</span></div>
     <div class="bad banner" id="overlay-warn" hidden></div>
     <canvas id="guide-canvas"></canvas>
     <div class="stage">
@@ -204,9 +232,32 @@
     </div>
     <div class="bar bottom">
       <button id="overlay-settings" aria-haspopup="dialog" aria-controls="settings" data-i18n="settings">Settings</button>
-      <button id="overlay-flip" hidden aria-pressed="false" data-i18n="flip-front">Front camera</button>
+      <button id="overlay-people" aria-haspopup="dialog" aria-controls="people-sheet" data-i18n="people">People</button>
+      <button id="overlay-flip" hidden aria-pressed="false"><svg class="flip-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.5 2H20a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.5 12.5a3.5 3.5 0 0 1 6-2.4M15.5 12.5a3.5 3.5 0 0 1-6 2.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M14.8 8.2v2.2h-2.2M9.2 16.8v-2.2h2.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Front camera</span></button>
       <button class="stop" id="overlay-stop" data-i18n="stop">Stop</button>
     </div>
+
+    <section id="people-sheet" role="dialog" aria-modal="true" aria-labelledby="people-title" hidden>
+      <div class="head">
+        <h2 id="people-title" data-i18n="people">People</h2>
+        <button class="icon" id="close-people" data-i18n="close">Close</button>
+      </div>
+      <p class="muted" id="people-off" hidden data-i18n="people-off">People are off on the laptop.</p>
+      <h3 data-i18n="people-inview">In view now</h3>
+      <ul class="plist" id="people-inview"></ul>
+      <form id="people-introduce" autocomplete="off">
+        <h3 data-i18n="people-introduce">Introduce the new face</h3>
+        <input id="people-name" maxlength="60" required data-i18n-placeholder="people-name" placeholder="Name" aria-label="Name">
+        <input id="people-relation" maxlength="60" data-i18n-placeholder="people-relation" placeholder="Relation (optional)" aria-label="Relation">
+        <button class="primary" data-i18n="people-save">Save</button>
+      </form>
+      <p class="muted" id="people-reply" aria-live="polite"></p>
+      <h3 data-i18n="people-session">Introduced this session</h3>
+      <ul class="plist" id="people-list"></ul>
+      <h3 data-i18n="people-you">You</h3>
+      <p class="muted" id="people-owner"></p>
+      <button id="people-relearn" data-i18n="front-enrol">Learn my face again</button>
+    </section>
 
     <section id="guide-arrows" hidden aria-label="Directions">
       <svg width="0" height="0" aria-hidden="true"><defs><path id="chevron" d="M50 14 C54 14 57 16 60 20 L88 58 C93 65 88 74 80 74 C77 74 74 73 72 70 L50 41 L28 70 C26 73 23 74 20 74 C12 74 7 65 12 58 L40 20 C43 16 46 14 50 14 Z"/></defs></svg>

@@ -665,3 +665,68 @@ def test_the_phone_page_has_end_session_and_people_chips(client: TestClient) -> 
     script = (Path(__file__).parents[1] / "basir" / "api" / "phone" / "people.js").read_text()
     assert 'id="session-end"' in page and 'id="people-here"' in page and "/phone/people.js" in page
     assert '"end_session"' in script and "session_ended" in script and "person_seen" in script
+
+
+# --- the phone's People sheet and the Console's In view now (2026-12-14) ------------------------------------
+
+
+def _streaming_people(with_people: tuple[TestClient, RouteStore]) -> tuple[TestClient, PeopleService]:
+    client, _ = with_people
+    app = client.app  # type: ignore[attr-defined]
+    svc = app.state.people
+    app.state.ingest.people = svc
+    return client, svc
+
+
+def test_the_people_sheet_lists_introduces_and_forgets(with_people: tuple[TestClient, RouteStore]) -> None:
+    client, svc = _streaming_people(with_people)
+    with client.websocket_connect("/ws/stream/p1") as ws:
+        ws.send_text(json.dumps({"type": "people_list"}))
+        empty = json.loads(ws.receive_text())
+        assert empty == {"type": "people_list", "on": True, "people": [], "live": [], "owner": False}
+        asyncio.run(look(svc, [face(SARA)], time.time()))  # a new face in view
+        ws.send_text(json.dumps({"type": "introduce", "name": " Sara ", "relation": "sister"}))
+        reply, listing = json.loads(ws.receive_text()), json.loads(ws.receive_text())
+        assert reply["type"] == "people_reply" and reply["action"] == "introduce" and reply["status"] == "introduced"
+        assert "Now ask" not in reply["message"]  # the LLM's hint is not for the phone
+        assert [(p["name"], p["relation"]) for p in listing["people"]] == [("Sara", "sister")]
+        ws.send_text(json.dumps({"type": "introduce", "name": ""}))
+        assert json.loads(ws.receive_text())["status"] == "bad"
+        ws.receive_text()
+        ws.send_text(json.dumps({"type": "forget_person", "name": "sara"}))
+        assert json.loads(ws.receive_text())["status"] == "forgotten"
+        assert json.loads(ws.receive_text())["people"] == []
+
+
+def test_the_flip_tells_the_people_service(with_people: tuple[TestClient, RouteStore]) -> None:
+    client, svc = _streaming_people(with_people)
+    with client.websocket_connect("/ws/stream/p1") as ws:
+        ws.send_text(json.dumps({"type": "camera", "facing": "front"}))
+        ws.receive_text()
+        assert svc.facing["p1"] == "front" and "p1" in svc.greet
+        ws.send_text(json.dumps({"type": "camera", "facing": "back"}))
+        ws.receive_text()
+        assert svc.facing["p1"] == "back" and "p1" not in svc.greet
+
+
+def test_the_console_shows_faces_in_view_and_names_one(with_people: tuple[TestClient, RouteStore]) -> None:
+    client, svc = _streaming_people(with_people)
+    assert "No phone is streaming" in client.get("/partials/people/live").text
+    with client.websocket_connect("/ws/stream/p1"):
+        asyncio.run(look(svc, [face(AHMED, (40, 60, 160, 200)), face(SARA)], time.time()))
+        page = client.get("/partials/people/live").text
+        assert page.count("Someone new") == 2 and "Name this face" in page and "back camera" in page
+        assert client.get("/people/live/p1/back/0.jpg").content.startswith(b"\xff\xd8")
+        assert client.get("/people/live/p1/back/9.jpg").status_code == 404
+        assert client.get("/people/live/p1/side/0.jpg").status_code == 404
+        named = client.post(
+            "/api/people/live/p1/introduce",
+            data={"name": "Ahmed", "relation": "brother", "box": "40,60,160,200"},
+            headers={"HX-Request": "true"},
+        )
+        assert "Remembered Ahmed" in named.text
+        assert client.post("/api/people/live/p1/introduce", data={"name": "X", "box": "1,2"}).status_code == 400
+        asyncio.run(look(svc, [face(AHMED, (40, 60, 160, 200)), face(SARA)], time.time()))
+        page = client.get("/partials/people/live").text
+        assert "<strong>Ahmed</strong>" in page and page.count("Someone new") == 1
+    assert "In view now" in client.get("/people").text

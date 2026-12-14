@@ -179,6 +179,11 @@ iframe.langfuse { width: 100%; height: 75vh; border: 1px solid var(--border); bo
 .object-body .card-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .person-card details form { display: grid; gap: 4px; margin-top: 4px; }
 .person-card details summary { cursor: pointer; color: var(--muted); }
+.live-face { border-left: 4px solid var(--border); }
+.live-face.known { border-left-color: var(--ok); }
+.live-face.unknown { border-left-color: var(--pending); }
+.live-face.owner { border-left-color: var(--running); }
+.live-face form { display: grid; gap: 4px; margin-top: 6px; }
 .object-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .object-body .btn { align-self: flex-start; margin-top: 4px; }
 .guide-grid { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(280px, 1fr); gap: 16px; }
