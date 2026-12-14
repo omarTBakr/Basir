@@ -193,6 +193,14 @@ class Conversation:
         self._released = time.perf_counter()
         self._note("released", "talk button released")
 
+    def forget(self) -> None:
+        """Empty this conversation: its turns, their audio, its log (docs/48)."""
+        self.turns.clear()
+        self.log.clear()
+        self._audio = bytearray()
+        self.audio_bytes_in = 0
+        self._changed()
+
     def close(self) -> None:
         self.closed_at = time.time()
         self._note("closed", "connection closed")
@@ -221,6 +229,8 @@ class Conversation:
             self._note(kind, f"ignored the answer's own echo: {data.get('text', '')}", level="warning")
         elif kind in ("discarded", "transcript_error"):
             self._note(kind, str(data.get("detail") or data.get("reason") or kind), level="warning")
+        elif kind == "langfuse_trace":  # docs/48: deleted with the phone's session
+            self.monitor.trace_ids.setdefault(self.client, []).append(str(data["id"]))
         elif kind == "config":
             self.lang = data.get("lang") or "auto"
             self.muted = bool(data.get("muted"))
@@ -333,6 +343,23 @@ class AskMonitor:
         self.log: deque[dict[str, Any]] = deque(maxlen=MAX_LOG)
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._ids = itertools.count(1)
+        self.trace_ids: dict[str, list[str]] = {}  # client -> its turns' Langfuse trace ids (docs/48)
+
+    def forget(self, client: str) -> list[str]:
+        """A phone's session ended (docs/48): drop its conversations, questions, answers and audio from the monitor.
+
+        An open conversation (End session while connected) stays open, emptied. Returns the Langfuse trace ids of
+        the forgotten turns, for the caller to delete."""
+        kept: deque[Conversation] = deque(maxlen=MAX_CONVERSATIONS)
+        for conversation in self.conversations:
+            if conversation.client != client:
+                kept.append(conversation)
+            elif conversation.closed_at is None:
+                conversation.forget()
+                kept.append(conversation)
+        self.conversations = kept
+        self.publish(self.snapshot())
+        return self.trace_ids.pop(client, [])
 
     def open(self, client: str, mode: str, peer: str | None = None) -> Conversation:
         conversation = Conversation(self, next(self._ids), client, mode, peer)

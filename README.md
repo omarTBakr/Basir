@@ -39,6 +39,7 @@ Both pass the numbers; the final visual check is pending. On top of it are now b
 
 ```bash
 uv sync                                                # everything, incl. torch with CUDA (several GB)
+scripts/local_env.sh                                   # optional: a copy on the laptop's disk, starts in seconds (docs/49)
 cp env/.env.example env/.env                           # then adjust (see docs/01-setup.md)
 uv run python scripts/check_env.py                     # versions, CUDA check, resolved paths
 

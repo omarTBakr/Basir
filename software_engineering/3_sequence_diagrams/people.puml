@@ -42,5 +42,23 @@ else gone longer than SESSION_END_GRACE_S
   ingest -> life : disconnected(device) … grace timer
 end
 life -> store : erase_session_memory(root)\npeople, faces, objects, sightings, thumbnails
+life -> store : drop_live_session(root)
 life -> people : forget_phone(device)
+participant "AskMonitor\n+ Langfuse" as monitor
+life -> monitor : forget(device): conversations, questions,\nanswers, audio; delete_traces(their trace ids)\n(docs/48)
+== A Console restart (docs/48) ==
+loop every 30 s while phones are connected
+  life -> store : touch_live_sessions(root, device, part)
+end
+life -> store : at start, sweep(): open_phone_sessions() + live_sessions()
+alt phone here ≤ SESSION_RESTART_GRACE_S (600 s) ago
+  life -> life : restore(device, root, part): the grace timer starts
+  phone -> ingest : reconnects (it keeps retrying)
+  ingest -> life : begin(device) → root.c<n+1>: the same session
+else older
+  life -> store : erase_session_memory(root)
+end
+== A recording stops (docs/48) ==
+ingest -> gpu : faces(picture) for each picture not done yet
+ingest -> ingest : blur_faces → rewritten in place;\nfaces_blurred.txt
 @enduml

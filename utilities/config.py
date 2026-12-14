@@ -104,6 +104,9 @@ class Settings(BaseModel):
         description="Give up on a Claude call after this long (the local picture check keeps llm_timeout_s)",
     )
     anthropic_max_retries: int = Field(default=1, ge=0, description="Retries of a failed Claude call")
+    llm_fallback_local: bool = Field(
+        default=True, description="When Claude fails, answer with the local LLM (llm_provider=anthropic, docs/47)"
+    )
     llm_url: str = Field(default="http://127.0.0.1:18085", description="llama.cpp server (OpenAI-compatible API)")
     llm_model: str = Field(default="gemma-4-e4b", description="Model name sent to the LLM server (its alias)")
     llm_max_tokens: int = Field(default=400, ge=16, description="Longest answer, in tokens")
@@ -216,7 +219,15 @@ class Settings(BaseModel):
         ge=0,
         description="A phone gone this long has ended its session: its people and objects are erased (docs/41)",
     )
+    session_restart_grace_s: float = Field(
+        default=600.0,
+        ge=0,
+        description="At start, keep an open session whose phone was connected this recently (a restart, docs/48)",
+    )
     blur_faces: bool = Field(default=True, description="Blur faces in stored keyframe pictures (docs/41)")
+    blur_faces_in_recordings: bool = Field(
+        default=True, description="Blur faces in a phone's recording once it stops (docs/48)"
+    )
     unsure_objects: bool = Field(
         default=True, description="Ask about objects Basir cannot name, and learn what the user calls them (docs/42)"
     )

@@ -18,98 +18,7 @@
   const RECONNECT_FOR_MS = 3 * 60 * 1000, STATUS_EVERY_MS = 10000, ADAPT_EVERY_MS = 2000;
 
   // ---- interface language: English, or Arabic right-to-left (phone/ask.js uses it too) ----
-  const STRINGS = {
-    en: {
-      title: "Basir", settings: "Settings", close: "Close", connecting: "Connecting", "connecting-text": "Talking to the laptop…",
-      pairing: "Approve this phone", "pairing-text": "On the laptop, open Devices and press Approve next to this code:",
-      "pairing-wait": "This screen moves on by itself once you approve.",
-      ready: "Ready", "ready-text": "Point the phone around the room. Basir maps it and answers your questions.",
-      start: "Start", "camera-only": "Camera only (no depth)", paused: "Paused", resume: "Resume", stop: "Stop",
-      ask: "Ask Basir", "ask-hint": "Hold the button and ask: “Where is my water bottle?”", problem: "Problem", retry: "Try again",
-      "stop-guide": "Stop guiding", "guide-label": "Directions", language: "Language",
-      "sensors-title": "Turn on motion sensors", "sensors-allow": "Allow motion sensors",
-      "sensors-steps": "Exact directions need the phone's motion sensors. Chrome: ⋮ → Site settings → Motion sensors → Allow, then reload. iPhone: tap the button below.",
-      "deg-left": "° to your left", "deg-right": "° to your right", "deg-ahead": "straight ahead", "deg-behind": "behind you",
-      calibrate: "Calibrate distance", "calibrate-text": "Stand this far from a flat wall, aim the camera at its middle and tap Measure.",
-      measure: "Measure", metres: "metres", "cal-none": "Not calibrated yet", "cal-done": "Calibrated: depth ×",
-      "cal-busy": "Measuring… hold still", "cal-fail": "Could not measure", "cal-was": "was", auto: "Auto", technical: "Technical status",
-      voice: "Spoken answers", free: "Hands-free", on: "on", off: "off", record: "● Record this session", recording: "■ Stop recording",
-      "stream-depth": "Streaming · depth from the phone", "stream-laptop": "Streaming · depth estimated by the laptop",
-      reconnecting: "Reconnecting to the laptop…", "ar-paused": "AR paused while the page was in the background. Tap Resume.",
-      hold: "Hold to ask", release: "Release to send", "stop-answer": "Stop answer", "start-listening": "Start listening", "stop-listening": "Stop listening",
-      "st-tap": "Tap to start listening", "st-ready": "Ready · hold the button and ask", "st-novoice": "Voice is off on the laptop · ask in the Console",
-      "st-muted": "Microphone muted · tap the bubble", "st-listen": "Listening… just talk", "st-listen-hold": "Listening… release to send",
-      "st-hearing": "Hearing you…", "st-thinking": "Thinking…", "st-speaking": "Speaking… talk or tap to interrupt", "st-speaking-hold": "Speaking… tap to stop",
-      "st-offline": "Reconnecting to the laptop…", "st-error": "Something went wrong", found: "found",
-      seen: "seen", missed: "Didn't catch that.", looking: "Looking for", you: "You",
-      "cue-sound": "Guidance sound", "cue-vibe": "Guidance vibration", "cue-try": "Try the cues", "cues": "Directions you hear and feel",
-      "cue-help": "High beep = ahead, low = behind; with headphones it comes from the side to turn to. Quick double tick = on track. Buzz: two short = turn right, one long = turn left, three long = behind.",
-      walk: "Guided test walk", "walk-help": "Basir talks you through a short walk while it records, so the laptop can score it.",
-      "walk-start": "Start", "walk-next": "Next", "walk-stop": "Stop the walk", "walk-done": "Walk finished. Saved on the laptop as",
-      "walk-step": "Step", "walk-of": "of", "walk-ask": "Ask:", "walk-none": "No walks on the laptop (eval/walks).", "walk-stream": "Start the camera first.",
-      session: "This session", "session-help": "People you introduced and the objects seen live only for this session. Ending it forgets them all now; they are also forgotten a couple of minutes after you stop.",
-      "session-end": "End session and forget", "session-ended": "Session ended: people and objects forgotten.", "session-confirm": "Forget everyone you introduced and every object seen in this session?",
-      "people-unknown": "someone new", "people-here": "In view:",
-      people: "People", "people-off": "People are off on the laptop.", "people-inview": "In view now", "people-introduce": "Introduce the new face",
-      "people-name": "Name", "people-relation": "Relation (optional)", "people-save": "Save", "people-session": "Introduced this session",
-      "people-you": "You", "people-forget": "Forget", "people-none-inview": "No face in view.", "people-none": "Nobody introduced yet.",
-      "people-owner-ok": "Basir knows your face: it never asks about you.", "people-owner-named": "Basir knows your face and calls you {name}.", "people-owner-no": "Basir has not learnt your face yet.",
-      "people-in-view": "in view", "people-seen": "seen {ago} ago", "people-not-seen": "not seen since introduced",
-      "people-forget-confirm": "Forget {name}?", "people-relearn-front": "Turn on the front camera first (Settings, or the flip button).",
-      "people-new-face": "Someone new", "people-stream-off": "Start the camera first.", "front-badge": "Front camera · faces only",
-      front: "Front camera for faces", "front-help": "The selfie camera also looks for people next to you. Its pictures are only checked for faces: never saved, mapped or recorded.",
-      "front-use": "Use the front camera", "front-enrol": "Learn my face again", "front-starting": "Opening the front camera…",
-      "front-both": "Both cameras run at once.", "front-flip": "This phone runs one camera at a time: press Flip to use the front camera.",
-      "front-ar": "Not available in AR mode on this phone: use Camera mode.", "front-off": "Off.", "front-refused": "The front camera could not be opened.",
-      "flip-front": "Front camera", "flip-back": "Back camera", "flip-failed": "Could not switch cameras.",
-      "owner-learning": "Learning your face: hold the phone in front of your face.", "owner-ok": "Your face is learnt: Basir never asks about you.", "owner-failed": "Could not learn your face. Try again in good light.",
-    },
-    ar: {
-      title: "بصير", settings: "الإعدادات", close: "إغلاق", connecting: "جارٍ الاتصال", "connecting-text": "جارٍ الاتصال باللابتوب…",
-      pairing: "وافق على هذا الهاتف", "pairing-text": "على اللابتوب افتح «الأجهزة» واضغط «موافقة» بجانب هذا الرمز:",
-      "pairing-wait": "ستنتقل هذه الشاشة وحدها بعد الموافقة.",
-      ready: "جاهز", "ready-text": "حرّك الهاتف حول الغرفة. بصير يرسم خريطتها ويجيب عن أسئلتك.",
-      start: "ابدأ", "camera-only": "الكاميرا فقط (بدون عمق)", paused: "متوقف مؤقتًا", resume: "استئناف", stop: "إيقاف",
-      ask: "اسأل بصير", "ask-hint": "اضغط مطولًا على الزر واسأل: «وين زجاجة المية؟»", problem: "مشكلة", retry: "حاول مرة أخرى",
-      "stop-guide": "أوقف الإرشاد", "guide-label": "الاتجاهات", language: "اللغة",
-      "sensors-title": "شغّل مستشعرات الحركة", "sensors-allow": "اسمح بمستشعرات الحركة",
-      "sensors-steps": "الاتجاهات الدقيقة تحتاج مستشعرات حركة الهاتف. كروم: ⋮ ← إعدادات الموقع ← مستشعرات الحركة ← سماح، ثم أعد التحميل. آيفون: اضغط الزر بالأسفل.",
-      "deg-left": "° إلى يسارك", "deg-right": "° إلى يمينك", "deg-ahead": "أمامك مباشرة", "deg-behind": "خلفك",
-      calibrate: "معايرة المسافة", "calibrate-text": "قف على هذه المسافة من حائط مستوٍ، ووجّه الكاميرا إلى منتصفه ثم اضغط «قياس».",
-      measure: "قياس", metres: "متر", "cal-none": "لم تتم المعايرة بعد", "cal-done": "تمت المعايرة: العمق ×",
-      "cal-busy": "جارٍ القياس… لا تتحرك", "cal-fail": "تعذّر القياس", "cal-was": "كان", auto: "تلقائي", technical: "الحالة التقنية",
-      voice: "الإجابات المنطوقة", free: "بدون يدين", on: "تشغيل", off: "إيقاف", record: "● سجّل هذه الجلسة", recording: "■ أوقف التسجيل",
-      "stream-depth": "بث مباشر · العمق من الهاتف", "stream-laptop": "بث مباشر · العمق يقدّره اللابتوب",
-      reconnecting: "إعادة الاتصال باللابتوب…", "ar-paused": "توقف الواقع المعزز عندما خرجت من الصفحة. اضغط «استئناف».",
-      hold: "اضغط مطولًا للسؤال", release: "اترك للإرسال", "stop-answer": "أوقف الإجابة", "start-listening": "ابدأ الاستماع", "stop-listening": "أوقف الاستماع",
-      "st-tap": "اضغط لبدء الاستماع", "st-ready": "جاهز · اضغط مطولًا واسأل", "st-novoice": "الصوت متوقف على اللابتوب · اسأل من لوحة التحكم",
-      "st-muted": "الميكروفون مكتوم · اضغط الدائرة", "st-listen": "أستمع… تكلّم", "st-listen-hold": "أستمع… اترك للإرسال",
-      "st-hearing": "أسمعك…", "st-thinking": "أفكر…", "st-speaking": "أتكلم… تكلّم أو اضغط للمقاطعة", "st-speaking-hold": "أتكلم… اضغط للإيقاف",
-      "st-offline": "إعادة الاتصال باللابتوب…", "st-error": "حدث خطأ", found: "وجدته",
-      seen: "شوهدت", missed: "لم أفهم، أعد من فضلك.", looking: "أبحث عن", you: "أنت",
-      "cue-sound": "صوت الإرشاد", "cue-vibe": "اهتزاز الإرشاد", "cue-try": "جرّب الإشارات", "cues": "اتجاهات تسمعها وتحسّها",
-      "cue-help": "صفارة حادة = أمامك، غليظة = خلفك؛ مع السماعات تأتي من الجهة التي تستدير إليها. نقرتان سريعتان = على الطريق الصحيح. الاهتزاز: قصيران = يمين، طويل = يسار، ثلاثة طويلة = خلفك.",
-      walk: "جولة اختبار موجّهة", "walk-help": "يرشدك بصير خلال جولة قصيرة وهو يسجّل، ليقيّمها اللابتوب.",
-      "walk-start": "ابدأ", "walk-next": "التالي", "walk-stop": "أوقف الجولة", "walk-done": "انتهت الجولة. حُفظت على اللابتوب باسم",
-      "walk-step": "الخطوة", "walk-of": "من", "walk-ask": "اسأل:", "walk-none": "لا توجد جولات على اللابتوب (eval/walks).", "walk-stream": "شغّل الكاميرا أولاً.",
-      session: "هذه الجلسة", "session-help": "الأشخاص الذين عرّفتني بهم والأشياء التي رأيتها تبقى لهذه الجلسة فقط. إنهاؤها ينساهم جميعاً الآن، وتُنسى أيضاً بعد دقيقتين من التوقف.",
-      "session-end": "أنهِ الجلسة وانسَ", "session-ended": "انتهت الجلسة: نُسي الأشخاص والأشياء.", "session-confirm": "أنسى كل من عرّفتني به وكل شيء رأيته في هذه الجلسة؟",
-      "people-unknown": "شخص جديد", "people-here": "أمامك:",
-      people: "الأشخاص", "people-off": "التعرّف على الأشخاص متوقف على الحاسوب.", "people-inview": "أمامك الآن", "people-introduce": "عرّف بالوجه الجديد",
-      "people-name": "الاسم", "people-relation": "القرابة (اختياري)", "people-save": "حفظ", "people-session": "من عرّفتني بهم في هذه الجلسة",
-      "people-you": "أنت", "people-forget": "انسَ", "people-none-inview": "لا وجه أمام الكاميرا.", "people-none": "لم تعرّفني بأحد بعد.",
-      "people-owner-ok": "بصير يعرف وجهك: لن يسأل عنك.", "people-owner-named": "بصير يعرف وجهك ويناديك {name}.", "people-owner-no": "لم يتعلم بصير وجهك بعد.",
-      "people-in-view": "أمامك", "people-seen": "شوهد قبل {ago}", "people-not-seen": "لم يُرَ منذ التعريف",
-      "people-forget-confirm": "أنسى {name}؟", "people-relearn-front": "شغّل الكاميرا الأمامية أولًا (من الإعدادات أو زر التبديل).",
-      "people-new-face": "شخص جديد", "people-stream-off": "شغّل الكاميرا أولًا.", "front-badge": "الكاميرا الأمامية · للوجوه فقط",
-      front: "الكاميرا الأمامية للوجوه", "front-help": "تبحث كاميرا السيلفي أيضاً عن الأشخاص بجانبك. صورها تُفحص للوجوه فقط: لا تُحفظ ولا تُسجَّل.",
-      "front-use": "استخدم الكاميرا الأمامية", "front-enrol": "تعلّم وجهي من جديد", "front-starting": "جارٍ فتح الكاميرا الأمامية…",
-      "front-both": "الكاميرتان تعملان معاً.", "front-flip": "هذا الهاتف يشغّل كاميرا واحدة في كل مرة: اضغط زر التبديل لاستخدام الكاميرا الأمامية.",
-      "front-ar": "غير متاحة في وضع الواقع المعزز على هذا الهاتف: استخدم وضع الكاميرا.", "front-off": "متوقفة.", "front-refused": "تعذّر فتح الكاميرا الأمامية.",
-      "flip-front": "الكاميرا الأمامية", "flip-back": "الكاميرا الخلفية", "flip-failed": "تعذّر تبديل الكاميرا.",
-      "owner-learning": "أتعلّم وجهك: امسك الهاتف أمام وجهك.", "owner-ok": "تعلّمت وجهك: لن يسأل بصير عنك.", "owner-failed": "تعذّر تعلّم وجهك. حاول مرة أخرى في إضاءة جيدة.",
-    },
-  };
+  const STRINGS = window.BasirStrings;  // phone/strings.js
   const uiLang = () => {
     const chosen = store.get("basir-ask-lang");
     if (chosen === "ar" || chosen === "en") return chosen;
@@ -145,8 +54,36 @@
   };
   window.BasirWake = wake;
 
+  // ---- spoken and felt warnings (docs/47) ---------------------------------------------
+  // Basir's user may not see the screen, so the problems the screen shows are also said by the phone's own voice
+  // (it works with the laptop gone) and felt as a vibration pattern of their own. Each is said once when its state
+  // changes, never over Basir's own voice: it waits until Ask is idle. Muting Basir keeps only the vibration.
+  const BUZZ = { "say-lost": [300, 100, 300], "say-back": [60], "say-battery": [200, 100, 200, 100, 200],
+                 "say-hot": [500], "say-gave-up": [300, 100, 300, 100, 600] };
+  let askState = "idle", pendingSay = null;
+  window.addEventListener("basir-ask-state", (e) => {
+    askState = e.detail.state;
+    if (pendingSay && !["hearing", "thinking", "speaking"].includes(askState)) { const next = pendingSay; pendingSay = null; sayNow(next); }
+  });
+  function sayNow(text) {
+    if (store.get("basir-ask-muted") === "1" || !("speechSynthesis" in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = uiLang() === "ar" ? "ar-EG" : "en-US";
+    const voice = speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith(u.lang.slice(0, 2)));
+    if (voice) u.voice = voice;
+    speechSynthesis.speak(u);
+  }
+  function warnAloud(key, values = {}) {
+    let text = t(key);
+    for (const [k, v] of Object.entries(values)) text = text.replace(`{${k}}`, v);
+    try { navigator.vibrate?.(BUZZ[key] || [200]); } catch (e) { /* not supported */ }
+    if (["hearing", "thinking", "speaking"].includes(askState)) pendingSay = text;  // said when Basir is done
+    else sayNow(text);
+  }
+  window.BasirWarn = { warnAloud, BUZZ };
+
   // ---- battery and CPU load (Chrome on Android) ----------------------------------------
-  let battery = null, pressure = null;
+  let battery = null, pressure = null, saidLow = false, saidHot = false;
   if (navigator.getBattery) navigator.getBattery().then((b) => { battery = b; showHealth(); b.addEventListener("levelchange", showHealth); b.addEventListener("chargingchange", showHealth); }).catch(() => {});
   if ("PressureObserver" in window) {
     try { new PressureObserver((records) => { pressure = records[records.length - 1].state; showHealth(); }).observe("cpu", { sampleInterval: 2000 }); } catch (e) { /* not allowed here */ }
@@ -158,6 +95,9 @@
     const warn = [low ? `Battery low (${Math.round(battery.level * 100)}%): plug the phone in for long sessions.` : "",
                   hot ? "The phone is working hard (hot): the frame rate is lowered." : ""].filter(Boolean).join(" ");
     for (const id of ["warn", "overlay-warn"]) { $(id).textContent = warn; $(id).hidden = !warn; }
+    if (low && !saidLow) warnAloud("say-battery", { n: Math.round(battery.level * 100) });
+    if (hot && !saidHot) warnAloud("say-hot");
+    saidLow = Boolean(low); saidHot = hot;
   }
 
   const model = (navigator.userAgentData && navigator.userAgentData.platform) || (navigator.userAgent.match(/;\s*([^;)]+)\s+Build/) || [])[1] || "phone";
@@ -275,8 +215,11 @@
   }
 
   function reconnect() {
-    if (!reconnectStarted) reconnectStarted = performance.now();
-    if (performance.now() - reconnectStarted > RECONNECT_FOR_MS) { stop(); return fail("Lost the laptop for 3 minutes. Check the Wi-Fi and tap Try again."); }
+    if (!reconnectStarted) { reconnectStarted = performance.now(); warnAloud("say-lost"); }
+    if (performance.now() - reconnectStarted > RECONNECT_FOR_MS) {
+      warnAloud("say-gave-up");
+      stop(); return fail("Lost the laptop for 3 minutes. Check the Wi-Fi and tap Try again.");
+    }
     const delay = Math.min(10000, 1000 * 2 ** Math.floor((performance.now() - reconnectStarted) / 15000));
     setStreamText(t("reconnecting"));
     $("mode-text").textContent = "Reconnecting to the laptop… (the camera keeps running)";
@@ -286,6 +229,7 @@
       try {
         ws = await openSocket();
         reconnectStarted = 0;
+        warnAloud("say-back");
         $("mode-text").textContent = modeText();
         setStreamText(statusLine());
         if (recording) ws.send(JSON.stringify({ type: "record", on: true, session: recSession, walk: recWalk || undefined }));  // resume the same folder

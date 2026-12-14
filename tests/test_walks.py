@@ -263,8 +263,9 @@ def test_the_phone_page_has_the_walk_card_and_cue_settings() -> None:
     assert "micMuted || walkSpeaking" in ask  # a spoken step is never taken for a question
     phone = (PHONE / "phone.js").read_text()
     assert "window.BasirStream" in phone and "basir-stream-message" in phone
+    strings = (PHONE / "strings.js").read_text()
     for key in ("cue-help", "walk-done", "walk-stream"):  # both languages
-        assert phone.count(f'"{key}":') == 2
+        assert strings.count(f'"{key}":') == 2
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")

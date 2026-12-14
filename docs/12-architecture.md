@@ -86,9 +86,16 @@ Basir/
 │   │   └── evaluate.py             # position and direction errors against hand-placed points
 │   ├── estimate/                   # colour-only phones: depth (DAv2), pose (ORB + PnP), gravity, gyro bridge, calibration (docs/32)
 │   ├── memory/                     # keyframe memory in Postgres + pgvector: gate, store, locator, catalogue, sightings (docs/21, docs/33)
+│   │   ├── store.py                # MemoryStore: keyframes, plus the parts below (one class, as before)
+│   │   ├── store_types.py          # its records (Keyframe, CatalogueObject, Person …) and SQL helpers
+│   │   ├── store_objects.py        # the catalogue and taught objects
+│   │   ├── store_people.py         # people and the phone owner
+│   │   └── store_sessions.py       # session ends, live sessions, sightings, worlds
 │   ├── query/                      # the picture check: the local Gemma reranks the closest candidates (docs/30)
 │   ├── guidance/                   # live guidance to a found object, "Found it", scoring of guided walks (docs/29, docs/38)
 │   ├── people/                     # faces (InsightFace), people in a session, session lifetime (docs/41)
+│   │   ├── service.py              # PeopleService: checks, introductions, the owner, the Ask tools
+│   │   └── records.py              # its constants, spoken lines, records and helpers
 │   ├── teach/                      # objects Basir is not sure of, and objects the user teaches it (docs/42)
 │   ├── bench/                      # model comparisons before a model goes into the app (docs/37)
 │   ├── prompts.py                  # every LLM prompt, versioned in Langfuse (docs/45)
@@ -143,7 +150,7 @@ Basir/
 │       ├── services.py             # Grafana / Prometheus reachability
 │       ├── grafana.py              # which dashboards and panels are embedded
 │       ├── ui.py                   # pages and HTMX fragments
-│       ├── phone/                  # the page a phone opens (index.html + phone.js: pairing, WebXR stream)
+│       ├── phone/                  # the page a phone opens: index.html, phone.js (pairing, stream), strings.js (EN/AR text), ask.js, people.js, walk.js, cues.js
 │       ├── templates/              # Jinja2 (Live, 3D map, Devices, Pipelines, Experiments, Dashboards, coming later)
 │       └── static/                 # style.css (light / dark), live.js, map.js, logos
 ├── utilities/

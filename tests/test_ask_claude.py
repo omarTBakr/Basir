@@ -179,13 +179,13 @@ def test_make_llm_follows_the_provider() -> None:
     settings = Settings(llm_provider="local")  # env/.env may pick anthropic
     assert isinstance(make_llm(settings), LLMClient)
     claude = settings.model_copy(update={"llm_provider": "anthropic"})
-    llm = make_llm(claude)
+    llm = make_llm(claude.model_copy(update={"llm_fallback_local": False}))
     assert isinstance(llm, ClaudeClient) and llm.model == claude.anthropic_model
 
 
 def test_claude_defaults_to_haiku_and_gives_up_sooner_than_the_local_model(clean_env: pytest.MonkeyPatch) -> None:
     """docs/46: the cheaper model by default, and a slow cloud does not leave the user waiting a minute."""
-    settings = Settings(_env_file=None, llm_provider="anthropic")
+    settings = Settings(_env_file=None, llm_provider="anthropic", llm_fallback_local=False)
     assert settings.anthropic_model == "claude-haiku-5-5"
     llm = make_llm(settings)
     assert isinstance(llm, ClaudeClient) and llm.model == "claude-haiku-5-5"

@@ -58,6 +58,7 @@ from basir.pipelines.airflow_client import credentials
 from basir.query.rerank import reranker_from
 from basir.teach.service import TeachOptions, TeachService
 from utilities.config import Settings, get_settings
+from utilities.tracing import delete_traces
 
 logger = logging.getLogger("basir.api.app")
 
@@ -120,6 +121,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             PairingRequests(),
             settings.datasets_dir,
             memory=memory,
+            blur_recordings=settings.blur_faces_in_recordings,
         )
         if memory is not None:
             reranker = reranker_from(settings)
@@ -216,17 +218,25 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 teach_service.others_pending = people_service.pending
                 people_service.others_pending = teach_service.pending
 
-        def session_ended(device: str, root: str) -> None:
+        async def session_ended(device: str, root: str) -> None:
             if people_service is not None:
                 people_service.forget_phone(device, root)
             if teach_service is not None:
                 teach_service.forget_phone(device, root)
+            # docs/48: the Console's copy of the conversation (questions, answers, audio) and its Langfuse traces go too
+            trace_ids = app.state.ask.monitor.forget(device)
+            deleted = await asyncio.to_thread(delete_traces, trace_ids)
+            logger.info("Session %s: forgot its conversations, deleted %d Langfuse traces", root, deleted)
 
         lifetime = SessionLifetime(
-            memory.store if memory is not None else None, settings.session_end_grace_s, session_ended
+            memory.store if memory is not None else None,
+            settings.session_end_grace_s,
+            session_ended,
+            restart_grace_s=settings.session_restart_grace_s,
         )
         app.state.ingest.lifetime = app.state.lifetime = lifetime
-        sweep = asyncio.create_task(lifetime.sweep())  # sessions an earlier run left open (docs/41)
+        sweep = asyncio.create_task(lifetime.sweep())  # sessions an earlier run left open (docs/41, docs/48)
+        heartbeat = asyncio.create_task(lifetime.heartbeat())
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
         task = asyncio.create_task(batcher.run())
         try:
@@ -238,7 +248,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             with suppress(asyncio.CancelledError):
                 await task
             sweep.cancel()
-            await asyncio.gather(sweep, return_exceptions=True)
+            heartbeat.cancel()
+            await asyncio.gather(sweep, heartbeat, return_exceptions=True)
             await lifetime.close()
             if people_service is not None:
                 await people_service.close()

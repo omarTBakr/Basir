@@ -16,7 +16,7 @@ from basir.ask.language import answer_language, pick_lang, script_lang, with_ans
 from basir.ask.llm import Finished, TextDelta, ToolCall
 from basir.ask.prompts import system_prompt
 from basir.ask.sentences import SentenceBuffer
-from basir.ask.session import FOLLOW_UP, LOOKING
+from basir.ask.session import FOLLOW_UP, LOOKING, NO_LLM
 from basir.ask.speech import SpokenAudio
 from basir.ask.tools import FindResult, Sighting, asks_location, asks_where, run_tool
 
@@ -476,10 +476,22 @@ async def test_llm_down_is_reported_and_the_session_survives() -> None:
             raise LLMError("not reachable")
             yield  # pragma: no cover
 
-    session, sent = _session(Down())
+    speaker = FakeSpeaker()
+    session, sent = _session(Down(), speaker)
     await session.ask("hello")
     await session.wait()
-    assert sent[-1]["type"] == "error" and "llm" in sent[-1]["detail"]
+    error = next(m for m in sent if m["type"] == "error")
+    assert "llm" in error["detail"]
+    # docs/47: the user hears why there is no answer, in their language, instead of silence.
+    done = next(m for m in sent if m["type"] == "done")
+    assert (
+        done["text"] == NO_LLM["en"]
+        and [t for t, _ in speaker.spoken] == [NO_LLM["en"]]
+        and sent[-1]["type"] == "turn_end"
+    )
+    await session.ask("وين المفاتيح؟")
+    await session.wait()
+    assert speaker.spoken[-1][0] == NO_LLM["ar"]
 
 
 async def test_config_pins_the_language_and_mutes() -> None:

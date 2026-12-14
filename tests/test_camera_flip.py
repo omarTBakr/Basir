@@ -216,7 +216,8 @@ def test_a_one_camera_phone_never_switches_by_itself() -> None:
     script = (Path(__file__).parents[1] / "basir" / "api" / "phone" / "phone.js").read_text()
     assert "FRONT_EVERY_MS" not in script and "alternate" not in script
     assert not [line for line in script.splitlines() if "setInterval" in line and "peek(" in line]
-    assert 'front.mode = "flip"' in script and '"front-flip":' in script
+    strings = (Path(__file__).parents[1] / "basir" / "api" / "phone" / "strings.js").read_text()
+    assert 'front.mode = "flip"' in script and '"front-flip":' in strings
     peek = script[script.index("async function peek(") : script.index("async function enrolOwner(")]
     assert peek.count("look: true") == 2  # the laptop does not greet on a look
     enrol = script[script.index("async function enrolOwner(") : script.index("function onOwner(")]
