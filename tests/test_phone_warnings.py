@@ -7,13 +7,14 @@ import re
 
 PHONE = Path(__file__).resolve().parents[1] / "basir" / "api" / "phone"
 JS = (PHONE / "phone.js").read_text(encoding="utf-8")
+STRINGS = (PHONE / "strings.js").read_text(encoding="utf-8")
 WARNINGS = ("say-lost", "say-back", "say-battery", "say-hot", "say-gave-up")
 
 
 def test_every_warning_is_worded_in_english_and_arabic_and_has_its_own_vibration() -> None:
     for key in WARNINGS:
-        # once in STRINGS.en, once in STRINGS.ar, once in BUZZ
-        assert len(re.findall(rf'"{key}":', JS)) == 3, key
+        # once in each language (strings.js), once in BUZZ (phone.js)
+        assert len(re.findall(rf'"{key}":', STRINGS)) == 2 and len(re.findall(rf'"{key}":', JS)) == 1, key
     buzz = re.search(r"const BUZZ = \{(.*?)\};", JS, re.S)
     assert buzz is not None
     patterns = re.findall(r"\[([\d, ]+)\]", buzz.group(1))
