@@ -42,6 +42,7 @@ reports/bench_*/
 reports/colour_only/
 reports/eval_*/
 reports/load_live/
+reports/replay_map/
 reports/walks/
 
 
