@@ -5,14 +5,17 @@ and the streamed answer back into the same `TextDelta`, `ToolCall` and `Finished
 which LLM answered. Only question text and `find_object` results go out; the picture check (images) stays on the
 local Gemma (docs/24).
 
-- Thinking: `between_tools` (Claude Sonnet 5.5's lowest setting: no thinking before answering), at effort `low`,
-  the same latency choice as Gemma's `enable_thinking: false`.
+- Thinking off, at effort `low` (the same latency choice as Gemma's `enable_thinking: false`): Claude Sonnet 5.5
+  takes `between_tools` (its way of saying off), Claude Haiku 5.5 takes `disabled` and refuses `between_tools`.
 - Forced search: `tool_choice` "required" is refused by Sonnet 5.5, so it becomes `auto` plus a system line that
-  names `find_object` (the locating trigger, `basir.ask.session`).
+  names `find_object` (the locating trigger, `basir.ask.session`). Claude often writes a line before the call
+  ("I'll check where the lamp was last seen."), which ran into the answer with no space and was spoken on top of
+  the session's own "looking" filler; on a forced round the text is held back and dropped if a tool call follows.
 - The assistant turn that called a tool is sent back as the exact content blocks Claude returned (thinking blocks
   must come back unchanged), remembered by tool-call id.
 - Caching: the system prompt and the tool list are one stable prefix with a cache breakpoint.
-- Refusals: the server-side fallback (`fallbacks="default"`) re-runs a declined request on another model.
+- Refusals: the server-side fallback (`fallbacks="default"`) re-runs a declined request on another model; Haiku has
+  no server-side fallback, so it goes without.
 """
 
 from __future__ import annotations
@@ -30,9 +33,22 @@ from basir.ask.llm import Finished, LLMError, StreamEvent, TextDelta, ToolCall
 logger = logging.getLogger("basir.ask.claude")
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-FORCE_TOOL = "Before you answer this question, call the {name} tool. Do not answer from memory."
+FORCE_TOOL = (
+    "Before you answer this question, call the {name} tool straight away, without writing anything first."
+    " Do not answer from memory."
+)
 _REASONS = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length", "tool_use": "tool_calls"}
 _KEEP_TURNS = 64  # assistant turns remembered for replay (one conversation needs a handful)
+
+
+def thinking_off(model: str) -> dict[str, str]:
+    """The `thinking` setting that turns thinking off on *model*."""
+    return {"type": "disabled"} if model.startswith("claude-haiku") else {"type": "between_tools"}
+
+
+def has_fallback(model: str) -> bool:
+    """Whether *model* takes the server-side refusal fallback (Haiku does not)."""
+    return not model.startswith("claude-haiku")
 
 
 def to_claude_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -118,11 +134,11 @@ class ClaudeClient:
             "model": self.model,
             "max_tokens": self.max_tokens,
             "messages": msgs,
-            "thinking": {"type": "between_tools"},
+            "thinking": thinking_off(self.model),
             "output_config": {"effort": self.effort},
-            "betas": [FALLBACK_BETA],
-            "fallbacks": "default",
         }
+        if has_fallback(self.model):
+            body |= {"betas": [FALLBACK_BETA], "fallbacks": "default"}
         if system:
             body["system"] = system
         if claude_tools:
@@ -134,11 +150,16 @@ class ClaudeClient:
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, tool_choice: str = "auto"
     ) -> AsyncIterator[StreamEvent]:
         """The answer, as `TextDelta`s, then any `ToolCall`s, then one `Finished`."""
+        forced = tool_choice == "required" and bool(tools)
+        held: list[str] = []  # a forced round's text: a preamble to drop if the tool call follows
         try:
             async with self._client.beta.messages.stream(**self.request(messages, tools, tool_choice)) as stream:
                 async for event in stream:
                     if isinstance(event, BetaRawContentBlockDeltaEvent) and isinstance(event.delta, BetaTextDelta):
-                        yield TextDelta(event.delta.text)
+                        if forced:
+                            held.append(event.delta.text)
+                        else:
+                            yield TextDelta(event.delta.text)
                 final = await stream.get_final_message()
         except anthropic.APIConnectionError as e:
             raise LLMError(f"Anthropic API not reachable: {e}") from e
@@ -156,6 +177,8 @@ class ClaudeClient:
             yield Finished("stop")
             return
         calls = [b for b in final.content if isinstance(b, BetaToolUseBlock)]
+        if held and not calls:  # it answered without searching after all: the text is the answer
+            yield TextDelta("".join(held))
         if calls:
             self._turns[calls[0].id] = [b.model_dump(exclude_none=True) for b in final.content]
             while len(self._turns) > _KEEP_TURNS:
