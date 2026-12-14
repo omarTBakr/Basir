@@ -730,11 +730,15 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         await websocket.send_text(json.dumps({"type": "session_ended", "session": new}))
     elif kind == "camera":
         facing = "front" if body.get("facing") == "front" else "back"
+        look = body.get("look") is True  # a short look (Learn my face from the back camera), not a flip
         if facing == "front" and (estimator := state.estimators.get(device)) is not None:
             estimator.pause()
         if state.people is not None:
-            state.people.flipped(device, facing)
-        logger.info("Phone %s now streams its %s camera", device, facing)
+            state.people.flipped(device, facing, look=look)
+        if look:  # one look with the front camera to learn the owner's face, not a flip
+            logger.debug("Phone %s looks with its %s camera", device, facing)
+        else:
+            logger.info("Phone %s now streams its %s camera", device, facing)
         await websocket.send_text(json.dumps({"type": "camera", "facing": facing}))
     elif kind == "owner":
         known = state.people is not None and await state.people.owner_known(device)
@@ -780,6 +784,7 @@ async def _people_list(state: IngestState, device: str) -> dict[str, Any]:
         "people": await state.people.session_people(device, root),
         "live": state.people.live(device)["faces"],
         "owner": await state.people.owner_known(device),
+        "owner_name": await state.people.owner_name(device),  # docs/45: what Basir calls the owner
     }
 
 

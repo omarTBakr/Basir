@@ -881,9 +881,15 @@ class MemoryStore:
             (self.keyframe_dir / rel).write_bytes(thumb_jpeg)
         async with self._pool.connection() as conn, conn.transaction():
             old = await (
-                await conn.execute("DELETE FROM owners WHERE device = %s RETURNING thumb_path", (device,))
+                await conn.execute(
+                    "DELETE FROM owners WHERE device = %s RETURNING thumb_path, name, name_asked", (device,)
+                )
             ).fetchone()
-            await conn.execute("INSERT INTO owners (device, thumb_path) VALUES (%s, %s)", (device, rel))
+            name, asked = (old[1], old[2]) if old is not None else (None, None)  # learning the face again keeps them
+            await conn.execute(
+                "INSERT INTO owners (device, thumb_path, name, name_asked) VALUES (%s, %s, %s, %s)",
+                (device, rel, name, asked),
+            )
             for face in faces:
                 await conn.execute(
                     "INSERT INTO owner_faces (device, embedding) VALUES (%s, %s)",
@@ -897,11 +903,36 @@ class MemoryStore:
         async with self._pool.connection() as conn:
             rows = await (
                 await conn.execute(
-                    "SELECT o.device, extract(epoch from o.created), o.thumb_path, count(f.id) FROM owners o"
+                    "SELECT o.device, extract(epoch from o.created), o.thumb_path, count(f.id), o.name FROM owners o"
                     " LEFT JOIN owner_faces f ON f.device = o.device GROUP BY o.device ORDER BY o.created DESC"
                 )
             ).fetchall()
-        return [{"device": r[0], "created": float(r[1]), "thumb_path": r[2], "faces": int(r[3])} for r in rows]
+        return [
+            {"device": r[0], "created": float(r[1]), "thumb_path": r[2], "faces": int(r[3]), "name": r[4]} for r in rows
+        ]
+
+    async def owner(self, device: str) -> dict[str, Any] | None:
+        """The owner of `device`: {name, name_asked (epoch s or None)}, or None when the face is not learnt."""
+        async with self._pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT name, extract(epoch from name_asked) FROM owners WHERE device = %s", (device,)
+                )
+            ).fetchone()
+        if row is None:
+            return None
+        return {"name": row[0], "name_asked": None if row[1] is None else float(row[1])}
+
+    async def set_owner_name(self, device: str, name: str | None) -> bool:
+        """What to call the owner of `device` (docs/45); False when the owner's face is not learnt."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute("UPDATE owners SET name = %s WHERE device = %s", (name, device))
+        return cur.rowcount > 0
+
+    async def owner_name_asked(self, device: str) -> None:
+        """Basir asked the owner's name now (so it does not ask again within a day)."""
+        async with self._pool.connection() as conn:
+            await conn.execute("UPDATE owners SET name_asked = now() WHERE device = %s", (device,))
 
     async def delete_owner(self, device: str) -> bool:
         """Forget the owner's face of `device` (Console); False if none was learnt."""

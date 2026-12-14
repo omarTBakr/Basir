@@ -43,7 +43,7 @@ from typing import Any, Protocol
 from basir.api.metrics import ASK_ANSWER_AUDIO, ASK_FIRST_AUDIO, ASK_FIRST_TOKEN, ASK_QUESTIONS, ASK_TOOL_CALLS
 from basir.ask.language import LANGS, pick_lang, script_lang, with_answer_line
 from basir.ask.llm import ChatLLM, Finished, LLMError, TextDelta, ToolCall
-from basir.ask.prompts import OBJECT_PENDING_HINT, PENDING_HINT, PEOPLE_PROMPT, TEACH_PROMPT, served_prompt
+from basir.ask.prompts import served_prompt
 from basir.ask.sentences import SentenceBuffer
 from basir.ask.speech import SpeechUnavailable, SpokenAudio
 from basir.ask.tools import (
@@ -60,16 +60,44 @@ from basir.ask.tools import (
     asks_location,
     asks_object,
     asks_people,
+    asks_self,
+    names_self,
     run_people_tool,
     run_teach_tool,
     run_tool,
 )
-from utilities.tracing import generation, observe
+from basir.prompts import PROMPTS, fill, served
+from utilities.tracing import Prompt, generation, observe
 
 logger = logging.getLogger("basir.ask")
 
 Send = Callable[[dict[str, Any] | bytes], Awaitable[None]]
 Trace = Callable[..., None]
+
+
+def _prompt_parts(lang: str) -> dict[str, Prompt]:
+    """Every Ask prompt part in `lang`, as served (Langfuse's production version, cached; else the code's)."""
+    parts = {name: served(name, lang) for name in PROMPTS if name != "picture-check"}
+    parts["ask-system"] = served_prompt(lang)
+    return parts
+
+
+async def _owner_profile(people: Any, device: str | None) -> tuple[bool, str | None] | None:
+    """(the owner's face is learnt, their name), or None for a People without owners (tests' fakes)."""
+    profile = getattr(people, "owner_profile", None)
+    if device is None or profile is None:
+        return None
+    try:
+        known, name = await profile(device)
+    except Exception:  # the store is down: answer without it
+        logger.debug("Owner profile of %s unavailable", device, exc_info=True)
+        return None
+    return bool(known), name
+
+
+def _name_pending(people: Any, device: str) -> bool:
+    check = getattr(people, "name_pending", None)
+    return bool(check(device)) if check is not None else False
 
 
 def _no_trace(kind: str, **data: Any) -> None:
@@ -272,19 +300,49 @@ class AskSession:
         people = self.people
         pending = people is not None and self.device is not None and people.pending(self.device)
         about_people = people is not None and (asks_people(text) or pending)
-        if pending:  # Basir just asked who the person in view is: a bare name is the answer
-            question = f"{question}\n{PENDING_HINT.get(lang, PENDING_HINT['en'])}"
+        # docs/45: "call me Omar" answers like the name question; "who am I?" is answered from the prompt, no tool
+        name_pending = (
+            people is not None and self.device is not None and (_name_pending(people, self.device) or names_self(text))
+        )
+        about_people = (about_people and not asks_self(text)) or name_pending
         teach = self.teach
         object_pending = teach is not None and self.device is not None and teach.pending(self.device)
         about_object = teach is not None and (asks_object(text) or object_pending)
+        # Every part of the prompt is a versioned Langfuse prompt (docs/45), served (cached) or the code's text.
+        parts = await asyncio.to_thread(_prompt_parts, lang)
+        if pending:  # Basir just asked who the person in view is: a bare name is the answer
+            question = f"{question}\n{parts['hint-person-pending'].text}"
+        if name_pending:  # Basir just asked the owner what to call them
+            question = f"{question}\n{parts['hint-name-pending'].text}"
         if object_pending:  # Basir just asked what the object in view is
-            question = f"{question}\n{OBJECT_PENDING_HINT.get(lang, OBJECT_PENDING_HINT['en'])}"
-        prompt = await asyncio.to_thread(served_prompt, lang)  # Langfuse's production version, or the code's
+            question = f"{question}\n{parts['hint-object-pending'].text}"
+        prompt = parts["ask-system"]
         system = prompt.text
+        owner = None
         if people is not None:
-            system += "\n" + PEOPLE_PROMPT.get(lang, PEOPLE_PROMPT["en"])
+            system += "\n" + parts["ask-people"].text
+            owner = await _owner_profile(people, self.device)
+            if owner is not None and owner[0]:  # the owner's face is learnt: Basir knows who is using the phone
+                if owner[1]:
+                    system += "\n" + fill(parts["ask-owner-known"], name=owner[1])
+                else:
+                    system += "\n" + parts["ask-owner-unknown"].text
         if teach is not None:
-            system += "\n" + TEACH_PROMPT.get(lang, TEACH_PROMPT["en"])
+            system += "\n" + parts["ask-teach"].text
+        used = ["ask-system"]  # every part this turn used, with its version, in the trace
+        used += ["ask-people"] if people is not None else []
+        if people is not None and owner is not None and owner[0]:
+            used += ["ask-owner-known" if owner[1] else "ask-owner-unknown"]
+        used += ["ask-teach"] if teach is not None else []
+        used += [
+            h
+            for h, on in (
+                ("hint-person-pending", pending),
+                ("hint-name-pending", name_pending),
+                ("hint-object-pending", object_pending),
+            )
+            if on
+        ]
         all_tools = TOOLS + (PEOPLE_TOOLS if people is not None else []) + (TEACH_TOOLS if teach is not None else [])
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system},
@@ -304,6 +362,7 @@ class AskSession:
                 "llm_request",
                 round=round_,
                 prompt=prompt.label,
+                prompts=[parts[n].label for n in used],
                 tools=[str(t["function"]["name"]) for t in tools or []],
                 messages=[dict(m) for m in messages],
             )
@@ -395,7 +454,7 @@ class AskSession:
             event["position"] = best.position
         if best.directions:
             event["directions"], event["direction"] = best.directions, best.direction
-        if self.sighting_url is not None:
+        if self.sighting_url is not None and best.keyframe_id:  # an object sighting may have no keyframe picture
             event["image"] = self.sighting_url(best, result.phrase)
         if self.on_sighting is not None:
             try:

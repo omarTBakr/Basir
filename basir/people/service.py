@@ -57,6 +57,12 @@ ENROL_START_LINE = {
 }
 ENROL_DONE_LINE = {"en": "Done. I will know it is you.", "ar": "تم. سأعرف أنك أنت."}
 OWNER_LINE = {"en": "I can see you.", "ar": "أراك."}  # after a flip to the front camera, once (2026-12-14)
+# docs/45: what to call the owner, asked once after the face is learnt (or when an unnamed owner is next seen)
+OWNER_NAMED_LINE = {"en": "I can see you, {name}.", "ar": "أراك يا {name}."}
+ASK_NAME_LINE = {"en": "What should I call you?", "ar": "بماذا أناديك؟"}
+NAME_PENDING_S = 60.0  # an unanswered "what should I call you?" lapses after this long
+NAME_ASK_EVERY_S = 24 * 3600.0  # an owner who did not answer is asked again at most once a day
+OWNER_NAME_MAX = 60
 STATS_EVERY_S = 10.0  # a summary of the face checks of each phone goes to the log this often
 DARK_MEAN = 8.0  # a front frame darker than this on average is a camera that gives nothing (logged)
 LIVE_S = 3.0  # the People tab and the phone's People sheet show faces from checks this recent
@@ -191,6 +197,8 @@ class PeopleService:
         self.enrolling: dict[str, Enrolment] = {}
         self.greet: set[str] = set()  # phones just flipped to the front camera: say "I can see you" once
         self.facing: dict[str, str] = {}  # device -> the camera it streams ("back" | "front")
+        self.owner_names: dict[str, dict[str, Any] | None] = {}  # device -> store.owner(device), loaded once
+        self.naming: dict[str, float] = {}  # device -> when Basir asked the owner's name (unanswered)
         self.enabled = True
         self.errors = 0
         self._tasks: set[asyncio.Task[None]] = set()
@@ -285,8 +293,8 @@ class PeopleService:
             phone.front_latest, phone.front_wall, phone.front_jpeg, phone.owner_front = seen, wall, frame.jpeg, owners
         else:
             phone.latest, phone.latest_wall, phone.latest_jpeg, phone.owner_back = seen, wall, frame.jpeg, owners
-        if camera == "front" and owners and device in self.greet:
-            await self._greet_owner(device)
+        if camera == "front" and owners and (device in self.greet or await self._should_ask_name(device, wall)):
+            await self._greet_owner(device, wall)
         for item in seen:
             if item.person_id is not None:
                 await self._known(device, phone, item, frame, world, wall, camera)
@@ -426,23 +434,106 @@ class PeopleService:
 
     # --- the camera in use (docs/43, 2026-12-14) --------------------------------------------------
 
-    def flipped(self, device: str, facing: str) -> None:
-        """The phone now streams its `facing` camera; on the front one Basir says once that it sees the owner."""
+    def flipped(self, device: str, facing: str, look: bool = False) -> None:
+        """The phone now streams its `facing` camera; on the front one Basir says once that it sees the owner. A short
+        `look` (learning the owner's face from the back camera) is not a flip: no greeting."""
         self.facing[device] = facing
+        if look:
+            return
         if facing == "front":
             self.greet.add(device)
         else:
             self.greet.discard(device)
 
-    async def _greet_owner(self, device: str) -> None:
+    async def _greet_owner(self, device: str, now: float) -> None:
+        """The owner is on the front camera: after a flip say once that Basir sees them (by name when known), and
+        ask an unnamed owner what to call them (docs/45)."""
         session = self._ask_session(device)
         if session is None or self._busy(device, session):
             return  # said at a later front frame
+        greet = device in self.greet
         self.greet.discard(device)
         lang = getattr(session, "turn_lang", "en")
-        logger.info("%s flipped to the front camera and sees its owner: saying so once", device)
-        session.say(OWNER_LINE.get(lang, OWNER_LINE["en"]), lang)
-        await _send(session, {"type": "owner_seen"})
+        name = await self.owner_name(device)
+        ask = name is None and await self._should_ask_name(device, now)
+        lines = []
+        if greet:
+            logger.info("%s flipped to the front camera and sees its owner: saying so once", device)
+            line = OWNER_NAMED_LINE if name else OWNER_LINE
+            lines.append(line.get(lang, line["en"]).format(name=name))
+        if ask:
+            lines.append(ASK_NAME_LINE.get(lang, ASK_NAME_LINE["en"]))
+            await self._asked_name(device, now)
+        if lines:
+            session.say(" ".join(lines), lang)
+        if greet:
+            await _send(session, {"type": "owner_seen", "name": name})
+
+    # --- the owner's name (docs/45) ----------------------------------------------------------------
+
+    async def _owner_row(self, device: str) -> dict[str, Any] | None:
+        if device not in self.owner_names:
+            fetch = getattr(self.store, "owner", None)
+            self.owner_names[device] = await fetch(device) if fetch is not None else None
+        return self.owner_names[device]
+
+    async def owner_name(self, device: str) -> str | None:
+        """What to call the owner of `device`, or None (not told yet, or no face learnt)."""
+        row = await self._owner_row(device)
+        return (row or {}).get("name") or None
+
+    async def _should_ask_name(self, device: str, now: float) -> bool:
+        """An owner whose face is learnt but not their name, not asked within a day, no question open."""
+        if self.name_pending(device):
+            return False
+        row = await self._owner_row(device)
+        if row is None or row.get("name"):
+            return False
+        asked = row.get("name_asked")
+        return asked is None or now - float(asked) >= NAME_ASK_EVERY_S
+
+    async def _asked_name(self, device: str, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        self.naming[device] = now
+        row = await self._owner_row(device)
+        if row is not None:
+            row["name_asked"] = now
+        mark = getattr(self.store, "owner_name_asked", None)
+        if mark is not None:
+            await mark(device)
+        logger.info("Asked the owner of %s what to call them", device)
+
+    def name_pending(self, device: str) -> bool:
+        """Basir asked the owner's name and they have not answered yet (the question gets a hint)."""
+        asked = self.naming.get(device)
+        if asked is not None and time.time() - asked > NAME_PENDING_S:
+            self.naming.pop(device, None)
+            asked = None
+        return asked is not None
+
+    async def owner_profile(self, device: str) -> tuple[bool, str | None]:
+        """(the owner's face is learnt, their name): what the Ask prompt says about who is using the phone."""
+        return await self.owner_known(device), await self.owner_name(device)
+
+    async def set_owner_name(self, device: str, name: str) -> PeopleAnswer:
+        """remember_my_name: what to call the owner, kept across sessions."""
+        name = " ".join(name.split())[:OWNER_NAME_MAX]
+        if not name:
+            return PeopleAnswer("error", "No name was given. Ask the user what to call them.")
+        if not await self.owner_known(device):
+            return PeopleAnswer(
+                "no_owner",
+                "The owner's face is not learnt yet, so the name cannot be kept with it. Tell the user to tap"
+                " 'Learn my face' in the People sheet first; you can still call them by this name now.",
+            )
+        saved = await self.store.set_owner_name(device, name)
+        if not saved:
+            return PeopleAnswer("no_owner", "The owner's face is not learnt yet. Ask the user to learn it first.")
+        row = await self._owner_row(device)
+        self.owner_names[device] = {**(row or {}), "name": name}
+        self.naming.pop(device, None)
+        logger.info("The owner of %s is called %s now", device, name)
+        return PeopleAnswer("remembered", f"Remembered: the user is called {name}, in every session.")
 
     # --- what is in view now: the phone's People sheet and the Console's People tab -------------------
 
@@ -578,12 +669,26 @@ class PeopleService:
             ]
             if phone.pending is not None and phone.pending not in phone.unknown:
                 phone.pending = None
+        self.owner_names.pop(device, None)  # reloaded: learning the face again keeps the name
+        if await self.owner_name(device) is None:
+            session = self._ask_session(device)
+            if session is not None:
+                lang = getattr(session, "turn_lang", "en")
+                done, ask = (
+                    ENROL_DONE_LINE.get(lang, ENROL_DONE_LINE["en"]),
+                    ASK_NAME_LINE.get(lang, ASK_NAME_LINE["en"]),
+                )
+                session.say(f"{done} {ask}", lang)
+                await self._asked_name(device)
+                return True, n
         await self._say(device, ENROL_DONE_LINE)
         return True, n
 
     async def forget_owner(self, device: str) -> bool:
-        """Console: forget the owner's face of `device`."""
+        """Console: forget the owner's face of `device` (and their name)."""
         self.owner_faces.pop(device, None)
+        self.owner_names.pop(device, None)
+        self.naming.pop(device, None)
         return bool(await self.store.delete_owner(device))
 
     async def _say(self, device: str, line: dict[str, str]) -> None:
@@ -679,9 +784,16 @@ class PeopleService:
         fresh = [i for i, _ in _fresh(phone, now)]
         known = list({i.person_id: phone.people[i.person_id] for i in fresh if i.person_id in phone.people}.values())
         unknown = sum(1 for i in fresh if i.person_id is None)
-        if not known and not unknown:
+        owner_in_view = (now - phone.front_wall <= FRESH_FACE_S and bool(phone.owner_front)) or (
+            now - phone.latest_wall <= FRESH_FACE_S and bool(phone.owner_back)
+        )
+        if not known and not unknown and not owner_in_view:
             return PeopleAnswer("nobody", "No face is in view.")
         message = "In view: " + ", ".join(p.name for p in known) if known else "Nobody you introduced is in view."
+        if owner_in_view:
+            name = await self.owner_name(device)
+            you = f"the user, {name}" if name else "the user (the phone's owner; you do not know their name yet)"
+            message = f"{message} Also in view: {you}." if known else f"In view: {you}."
         if unknown:
             message += f" Also {unknown} face{'s' if unknown > 1 else ''} not introduced yet."
         return PeopleAnswer("people", message, [_card(p) for p in known])

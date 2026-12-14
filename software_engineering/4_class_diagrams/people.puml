@@ -30,6 +30,10 @@ package "basir.people.service" {
     pending(device) : bool
     greet : set[device] · facing : dict[device, str]
     flipped(device, facing)  // "I can see you" once after a flip
+    owner_names · naming  // docs/45: the owner's name, the open question
+    owner_name(device) · owner_profile(device)
+    set_owner_name(device, name)  // remember_my_name
+    name_pending(device) : bool
     live(device) : faces in view (known / unknown / owner)
     live_crop(device, camera, index) : jpeg
     session_people(device, root) : People sheet list
@@ -68,14 +72,20 @@ package "basir.memory.store" {
     delete_object(id, merge_m)
     erase_session_memory(root)
     open_phone_sessions()
+    set_owner / owner_faces / owners / delete_owner
+    owner(device) · set_owner_name · owner_name_asked
   }
   class Person <<dataclass>>
 }
 package "basir.ask" {
-  class "PEOPLE_TOOLS · run_people_tool() · asks_people()" as tools <<module>>
+  class "PEOPLE_TOOLS (+ remember_my_name) · run_people_tool() · asks_people()" as tools <<module>>
   class AskSession {
     people : People | None
+    _prompt_parts(lang) : served prompts
   }
+}
+package "basir.prompts" {
+  class "PROMPTS · served(name, lang) · fill(prompt, **values)" as prompts <<module>>
 }
 class "basir.memory.models.PerceptionModel" as pm {
   faces(jpeg)
@@ -91,5 +101,6 @@ SessionLifetime ..> MemoryStore : erase_session_memory
 SessionLifetime ..> PeopleService : forget_phone
 AskSession ..> tools
 tools ..> PeopleService
+AskSession ..> prompts : every prompt part, versioned
 MemoryStore --> Person
 @enduml

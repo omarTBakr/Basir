@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title The flip fixed, and people you can see (as built, docs/44, 2026-12-14)
+title The flip fixed, people you can see, and the owner's name (as built, docs/44 + docs/45, 2026-12-14)
 autonumber "<b>0"
 
 actor User as user
@@ -31,9 +31,12 @@ loop 2 a second
   people -> gpu : faces
   gpu --> people : boxes + embeddings
   people -> people : the owner -> owner_front ("You")\nothers -> known / unknown
-  alt a flip just happened and the owner is seen, Basir not busy
-    people -> ask : say "I can see you." (once per flip)
-    people -> sheet : owner_seen (buzz)
+  alt the owner is seen (a flip just happened, or no name yet), Basir not busy
+    people -> ask : say "I can see you, Omar." (once per flip)
+    people -> sheet : owner_seen {name} (buzz)
+    opt no name yet, not asked within a day
+      people -> ask : "What should I call you?" (name_pending for 60 s)
+    end
   end
   people -> sheet : people {camera, faces [{box, name, owner?}], width, height}
   sheet -> sheet : boxes over the picture (mirrored):\ngreen name · amber Someone new · blue You
@@ -43,8 +46,8 @@ end
 == The People sheet ==
 user -> sheet : People
 sheet -> ingest : {"type": "people_list"}
-ingest -> people : session_people · live · owner_known
-ingest --> sheet : people_list {people, live, owner}
+ingest -> people : session_people · live · owner_known · owner_name
+ingest --> sheet : people_list {people, live, owner, owner_name}
 user -> sheet : types "Sara", "sister", Save
 sheet -> ingest : {"type": "introduce", "name", "relation"}
 ingest -> people : introduce(device, name, relation)
@@ -53,6 +56,12 @@ user -> sheet : Forget Sara
 sheet -> ingest : {"type": "forget_person", "name"}
 ingest -> people : forget(device, name)
 ingest --> sheet : people_reply + people_list
+
+== The owner's name (docs/45) ==
+user -> ask : "Omar" (after the question) · "call me Omar" · "who am I?"
+ask -> ask : system prompt + ask-owner-known {name} | ask-owner-unknown\n(every part a versioned Langfuse prompt)
+ask -> people : remember_my_name(name) -> set_owner_name\n(owners.name, kept across sessions)
+ask --> user : "Nice to meet you, Omar." · "You are Omar."
 
 == The Console's In view now ==
 loop every 2 s

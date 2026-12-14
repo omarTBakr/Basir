@@ -15,8 +15,8 @@ space the back camera built stays valid, so flipping back carries on in the same
 - **If a camera refuses to open,** the phone goes back to the one it had and says "Could not switch cameras."
 - The phone waits for a back picture still being encoded before it switches, so the laptop never sees a back picture
   after it was told "front".
-- The automatic front look (alternating mode, docs/42) does not run while the front camera is already streaming, and
-  it now tells the laptop too, so its short peeks are pauses as well.
+- A phone that runs one camera at a time never switches by itself (2026-12-14). The only short look left is
+  "Learn my face again" from the back camera. It is marked `look`, so the laptop pauses tracking but does not greet.
 
 ## On the laptop
 

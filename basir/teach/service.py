@@ -41,6 +41,7 @@ SAME_LOOK = 0.85  # the same candidate as a skipped one
 GUESS_SCORE = 0.12  # a best noun at least this sure is offered as a guess
 PENDING_S = 60.0
 FRESH_S = 4.0
+GUIDING_CHECK_HZ = 0.5  # while guiding: still checked (asked after guidance), guidance keeps its GPU budget
 LOOK_EVERY_S = 5.0  # another look of a taught object is offered to the store at most this often
 CROP_PAD = 0.1
 
@@ -148,11 +149,14 @@ class TeachService:
     # --- frames --------------------------------------------------------------------------
 
     def offer(self, device: str, session: str, frame: Any, world: str | None = None) -> bool:
-        if not self.enabled or self.options.check_hz <= 0 or self.guiding(device):
+        if not self.enabled or self.options.check_hz <= 0:
             return False
         phone = self._phone(device, session_root(session))
         wall = float(getattr(frame, "received_wall", time.time()))
-        if phone.checking or wall - phone.last_check < 1.0 / self.options.check_hz:
+        # 2026-12-14: checked while guiding too (more slowly), so an object seen on the way is asked about once
+        # guidance ends; before, a guided search (up to 120 s) meant no check at all.
+        hz = min(self.options.check_hz, GUIDING_CHECK_HZ) if self.guiding(device) else self.options.check_hz
+        if phone.checking or wall - phone.last_check < 1.0 / hz:
             return False
         phone.checking, phone.last_check = True, wall
         task = asyncio.get_running_loop().create_task(self._check(device, phone, session, frame, world, wall))
@@ -225,7 +229,7 @@ class TeachService:
                 continue
             first = wall
             for p in previous:
-                if _iou(p.box, b["box"]) >= SAME_IOU and wall - phone.latest_wall < 3.0 / self.options.check_hz:
+                if _iou(p.box, b["box"]) >= SAME_IOU and wall - phone.latest_wall < self._same_within():
                     first = p.first
                     break
             cx, cy = (x0 + x1) / 2 / max(width, 1), (y0 + y1) / 2 / max(height, 1)
@@ -293,11 +297,17 @@ class TeachService:
             if ask is None or self._busy(device, ask):
                 return
             phone.pending, phone.last_asked = Pending(c, session, world, wall), wall
+            distance = "?" if c.distance_m is None else f"{c.distance_m:.1f} m"
+            logger.info("Asked %s about an object it is not sure of (guess %r, %s)", device, c.guess, distance)
             lang = getattr(ask, "turn_lang", "en")
             line = GUESS_LINE if c.guess else ASK_LINE
             ask.say(line.get(lang, line["en"]).format(guess=c.guess), lang)
             await _send(ask, {"type": "object_unknown", "box": [round(v, 1) for v in c.box], "guess": c.guess})
             return
+
+    def _same_within(self) -> float:
+        """A candidate in the previous check is the same one if that check is at most this old (three checks)."""
+        return 3.0 / min(self.options.check_hz, GUIDING_CHECK_HZ)
 
     def _busy(self, device: str, session: Any) -> bool:
         return bool(getattr(session, "answering", False)) or self.guiding(device) or self.others_pending(device)

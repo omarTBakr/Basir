@@ -683,7 +683,14 @@ def test_the_people_sheet_lists_introduces_and_forgets(with_people: tuple[TestCl
     with client.websocket_connect("/ws/stream/p1") as ws:
         ws.send_text(json.dumps({"type": "people_list"}))
         empty = json.loads(ws.receive_text())
-        assert empty == {"type": "people_list", "on": True, "people": [], "live": [], "owner": False}
+        assert empty == {
+            "type": "people_list",
+            "on": True,
+            "people": [],
+            "live": [],
+            "owner": False,
+            "owner_name": None,
+        }
         asyncio.run(look(svc, [face(SARA)], time.time()))  # a new face in view
         ws.send_text(json.dumps({"type": "introduce", "name": " Sara ", "relation": "sister"}))
         reply, listing = json.loads(ws.receive_text()), json.loads(ws.receive_text())

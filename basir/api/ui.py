@@ -129,7 +129,8 @@ async def status_partial(request: Request) -> HTMLResponse:
         probe("Airflow", settings.airflow_url, "/api/v2/monitor/health"),
         probe("Grafana", settings.grafana_url, "/api/health"),
         probe("Prometheus", settings.prometheus_url, "/-/ready"),
-        probe("LLM", settings.llm_url, "/health"),
+        # The chat runs on Claude when LLM_PROVIDER=anthropic: the local llama.cpp then serves only the picture check
+        probe("Picture check" if settings.llm_provider == "anthropic" else "LLM", settings.llm_url, "/health"),
         probe("Speech", settings.speech_url, "/health"),
         probe("Langfuse", langfuse_url(settings), "/api/public/health"),
     )

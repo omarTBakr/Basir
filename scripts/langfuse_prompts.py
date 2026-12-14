@@ -1,13 +1,15 @@
-"""Version the Ask system prompts in Langfuse: push the code's text, or list what Langfuse serves.
+"""Version every LLM prompt in Langfuse: push the code's texts, or list what Langfuse serves.
 
     uv run python scripts/langfuse_prompts.py            # push changed prompts as new production versions
     uv run python scripts/langfuse_prompts.py --list     # versions and labels in Langfuse, and which one serves
     uv run python scripts/langfuse_prompts.py --dry-run  # say what would be pushed
 
-The code (`basir/ask/prompts.py`) stays the reviewed source: a prompt whose text equals Langfuse's
+Every prompt is in the registry `basir/prompts.py` (`PROMPTS`): the Ask system prompt, the people, teach and
+owner parts, the pending-question hints and the picture check, one Langfuse prompt per language (`<name>-<lang>`).
+The code stays the reviewed source: a prompt whose text equals Langfuse's
 production version is left alone, a changed one becomes a new version labelled `production` with the
 git commit in its message. A version edited in the Langfuse UI and promoted to production serves
-straight away (the Console re-reads it within a minute); copy it back into prompts.py to keep it.
+straight away (the Console re-reads it within a minute); copy it back into basir/prompts.py to keep it.
 Needs the Langfuse keys in env/.env (scripts/stack.sh up --langfuse sets them).
 """
 
@@ -21,7 +23,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from basir.ask.prompts import PROMPT_NAMES, SYSTEM
+from basir.prompts import PROMPTS, langfuse_name
 from utilities.config import get_settings
 from utilities.tracing import PROMPT_LABEL, flush, get_tracer
 
@@ -29,10 +31,17 @@ from utilities.tracing import PROMPT_LABEL, flush, get_tracer
 def _commit() -> str:
     try:
         out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True)
-        dirty = subprocess.run(["git", "diff", "--quiet", "--", "basir/ask/prompts.py"], check=False).returncode
+        dirty = subprocess.run(["git", "diff", "--quiet", "--", "basir/prompts.py"], check=False).returncode
         return out.stdout.strip() + ("+changes" if dirty else "")
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
+
+
+def _all() -> list[tuple[str, str, str, str]]:
+    """(registry name, language, Langfuse name, the code's text) of every prompt."""
+    return [
+        (base, lang, langfuse_name(base, lang), text) for base, texts in PROMPTS.items() for lang, text in texts.items()
+    ]
 
 
 def _production(tracer: Any, name: str) -> Any | None:
@@ -44,8 +53,7 @@ def _production(tracer: Any, name: str) -> Any | None:
 
 def push(tracer: Any, dry_run: bool) -> int:
     commit = _commit()
-    for lang, name in PROMPT_NAMES.items():
-        text = SYSTEM[lang]
+    for base, lang, name, text in _all():
         current = _production(tracer, name)
         if current is not None and getattr(current, "prompt", None) == text:
             print(f"{name}: unchanged (v{current.version} serves)")
@@ -57,9 +65,9 @@ def push(tracer: Any, dry_run: bool) -> int:
             name=name,
             prompt=text,
             labels=[PROMPT_LABEL],
-            tags=["ask", lang],
+            tags=[base.split("-")[0], base, lang],
             type="text",
-            commit_message=f"basir/ask/prompts.py at {commit}",
+            commit_message=f"basir/prompts.py at {commit}",
         )
         print(f"{name}: pushed v{created.version} ({PROMPT_LABEL})")
     return 0
@@ -67,7 +75,7 @@ def push(tracer: Any, dry_run: bool) -> int:
 
 def list_versions(tracer: Any) -> int:
     api = tracer.api
-    for lang, name in PROMPT_NAMES.items():
+    for _, _, name, text in _all():
         try:
             meta = api.prompts.list(name=name)
         except Exception as e:
@@ -76,7 +84,7 @@ def list_versions(tracer: Any) -> int:
         for item in getattr(meta, "data", []):
             print(f"{item.name}: versions {item.versions}, labels {item.labels}, updated {item.last_updated_at}")
         current = _production(tracer, name)
-        same = current is not None and current.prompt == SYSTEM[lang]
+        same = current is not None and current.prompt == text
         version = current.version if current else "-"
         print(f"  production: v{version}" + (" = the code" if same else " (differs from the code)"))
     return 0

@@ -576,3 +576,12 @@ async def test_the_console_and_shared_mode_search_every_session(tmp_path: Path) 
     assert await separate.scope(None) is None  # the Console asks without a phone
     assert await shared.scope("a") is None
     assert "other" in _seen(await shared.find("keys", phrase_en="keys", from_device="a"))
+
+
+def test_a_sighting_without_a_keyframe_has_no_picture(client: Any) -> None:
+    """2026-12-14: a link with an empty keyframe id reached the database as uuid '' (a 500)."""
+    links = client.app.state.sighting_links
+    e = int(time.time()) + 60
+    query = {"k": "", "b": "1.0", "p": "lamp", "e": e, "s": links._sign("", "1.0", "lamp", e)}
+    response = client.get("/memory/sighting.jpg", params=query)
+    assert response.status_code == 404  # never the database's uuid error
