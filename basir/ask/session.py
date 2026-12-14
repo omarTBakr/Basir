@@ -413,6 +413,13 @@ class AskSession:
                     if hasattr(self.llm, "answered_by"):  # docs/47: Claude, or the local fallback
                         output["answered_by"] = self.llm.answered_by
                     recorded.update(output=output)
+            self.trace(  # docs/51: the review log keeps which model answered each round
+                "llm_done",
+                round=round_,
+                tool_choice=choice,
+                tool_calls=[c.name for c in calls],
+                answered_by=getattr(self.llm, "answered_by", None) or getattr(self.llm, "model", None),
+            )
             if not calls:
                 break
             messages.append(

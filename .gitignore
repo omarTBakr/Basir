@@ -21,6 +21,8 @@ wheels/
 # Data, models and runtime output (kept on disk, never committed)
 # datasets/<sequence>/ folders stay out of git; DVC versions them (datasets/*.dvc are committed)
 /datasets/?*/
+# docs/51: every Ask turn kept for review, never committed
+/review/
 _archives/
 weights/
 logs/
