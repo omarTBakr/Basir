@@ -51,8 +51,58 @@ def test_results_are_routed_to_the_sending_phone(client: TestClient) -> None:
         live = client.get("/api/live").json()
         assert {d["device"] for d in live["devices"]} == {"route-a", "route-b"}
         assert live["worker_device"] == "fake"
-    # Both disconnected: the handlers' cleanup runs on the server loop just after the sockets close.
-    wait_until(lambda: client.get("/api/live").json()["devices"] == [])
+    # Both disconnected: the cleanup is synchronous, so it has run by the time the TestClient leaves the block.
+    assert client.get("/api/live").json()["devices"] == []
+
+
+def test_cleanup_survives_a_cancelled_handler(client: TestClient) -> None:
+    """The flaky-test cause (2026-12-14): the TestClient cancels the handler right after the disconnect (anyio
+    keeps cancelling at every await), like a takeover of a dead peer; a cancellation on the cleanup's first await
+    left the phone "already connected" and its recording open."""
+    import asyncio
+    import concurrent.futures
+
+    state = client.app.state.ingest  # type: ignore[attr-defined]
+    # a raw cancel (not anyio's scope) makes the TestClient re-raise it on leaving the block: expected here
+    with pytest.raises(concurrent.futures.CancelledError), client.websocket_connect("/ws/stream/cancel-a") as ws:
+        ws.send_text(json.dumps({"type": "record", "on": True}))
+        ws.send_bytes(message(0))
+        ws.receive_text()
+        handler = state.devices.sessions["cancel-a"].task
+
+        async def keep_cancelling() -> None:
+            while not handler.done():
+                handler.cancel()
+                await asyncio.sleep(0)
+
+        ws.portal.call(keep_cancelling)
+        assert "cancel-a" not in state.devices.sessions
+        assert "cancel-a" not in state.recordings
+    assert client.get("/api/live").json()["devices"] == []
+
+
+def test_cancel_and_wait_keeps_the_callers_own_cancellation() -> None:
+    import asyncio
+
+    from basir.api.ingest import _cancel_and_wait
+
+    async def main() -> tuple[bool, bool]:
+        child = asyncio.create_task(asyncio.sleep(10))
+        await asyncio.sleep(0)
+        await _cancel_and_wait(child)  # the child's cancellation is swallowed
+        swallowed = child.cancelled()
+
+        async def parent() -> None:
+            stuck = asyncio.create_task(asyncio.sleep(10))
+            await asyncio.sleep(0)
+            asyncio.current_task().cancel()  # type: ignore[union-attr]
+            await _cancel_and_wait(stuck)
+
+        outer = asyncio.create_task(parent())
+        await asyncio.gather(outer, return_exceptions=True)
+        return swallowed, outer.cancelled()
+
+    assert asyncio.run(main()) == (True, True)
 
 
 def test_latest_frame_wins_while_the_worker_is_busy(client: TestClient, backend: FakeBackend) -> None:
