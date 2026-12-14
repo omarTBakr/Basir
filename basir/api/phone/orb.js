@@ -21,6 +21,7 @@ export function createOrb(canvas) {
   let fill = 0.45; // smoothed liquid height, 0 (empty) .. 1 (full)
   let phase = 0;
   let last = performance.now();
+  const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)") || { matches: false };
 
   function size() {
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -51,7 +52,7 @@ export function createOrb(canvas) {
     if (state === "offline" || state === "error") { target = 0.08; speed = 0.4; }
     energy += (target - energy) * Math.min(1, dt * (target > energy ? 14 : 4)); // rise fast, fall slowly
     fill += (targetFill + energy * 0.08 - fill) * Math.min(1, dt * 3);
-    phase += dt * speed * (1 + energy * 2.2);
+    phase += dt * speed * (1 + energy * 2.2) * (calm.matches ? 0.25 : 1);  // "remove animations": a slow swell
 
     const colours = state === "muted" ? PALETTE.muted : state === "offline" || state === "error" ? PALETTE.offline : PALETTE.normal;
     ctx.clearRect(0, 0, w, w);

@@ -22,13 +22,13 @@
 
 <style>
   .ask-log { min-height: 240px; max-height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
-  .ask-log .msg { max-width: 80%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; }
-  .ask-log .you { align-self: flex-end; background: var(--accent, #2563eb); color: #fff; }
-  .ask-log .basir { align-self: flex-start; background: var(--surface-2, rgba(127,127,127,.12)); }
+  .ask-log .msg { max-width: 80%; padding: 10px 14px; border-radius: var(--radius-lg); white-space: pre-wrap; }
+  .ask-log .you { align-self: flex-end; background: var(--accent); color: var(--on-accent); border-end-end-radius: var(--radius-sm); }
+  .ask-log .basir { align-self: flex-start; background: var(--surface-2); border-end-start-radius: var(--radius-sm); }
   .ask-log .note { align-self: center; font-size: 12px; }
   .ask-form { display: flex; gap: 8px; align-items: center; }
-  .ask-form input { flex: 1; padding: 10px; font: inherit; border-radius: 8px; border: 1px solid var(--border, #888); background: transparent; color: inherit; }
-  #talk.on { background: #dc2626; color: #fff; }
+  .ask-form input { flex: 1; min-height: 40px; padding: 8px 12px; }
+  #talk.on { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
 </style>
 {% endblock %}
 {% block scripts %}

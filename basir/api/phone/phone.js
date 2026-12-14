@@ -31,6 +31,9 @@
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
     for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
     for (const el of document.querySelectorAll("[data-i18n-placeholder]")) el.placeholder = t(el.dataset.i18nPlaceholder);
+    // what TalkBack reads, in the same language as the screen (docs/50)
+    for (const el of document.querySelectorAll("[data-i18n-label]")) el.setAttribute("aria-label", t(el.dataset.i18nLabel));
+    for (const el of document.querySelectorAll("[data-i18n-alt]")) el.alt = t(el.dataset.i18nAlt);
     if (!recording) $("record").textContent = t("record");
     if (mode) { setStreamText(reconnectStarted ? t("reconnecting") : statusLine()); $("mode-text").textContent = resumeAR ? t("ar-paused") : modeText(); }
     window.dispatchEvent(new Event("basir-lang"));  // the flip button and people.js relabel themselves

@@ -1,174 +1,210 @@
 <!doctype html>
-<html lang="en" dir="ltr">
+<html lang="en" dir="ltr" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <link rel="icon" href="data:,">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#121417">
+  <meta name="theme-color" content="#0f1115">
+  <link rel="stylesheet" href="/static/tokens.css">
   <title>Basir phone</title>
   <style>
-    /* Low-vision first: 18 px body, targets of 48 px or more, one primary action per screen.
-       Colours pass WCAG AA on --surface (text 13.5:1, muted 6.3:1, accent 6.6:1). */
-    :root { --bg: #121417; --surface: #1b1e22; --text: #e6e7e8; --muted: #9aa0a6; --border: #3a3f45; --accent: #60a5fa; --ok: #4ade80; --bad: #fb923c; --stop: #dc2626; }
+    /* Low-vision first (docs/34, docs/50): body text 1.125rem, every target 48 px or more, one primary action per
+       screen, a yellow focus ring that shows over the camera. Colours come from /static/tokens.css (dark theme)
+       and pass WCAG AA. Sizes are rem, so the phone's font-size setting scales them. Nothing here is needed to
+       use Basir: every state is also spoken or felt (cues.js, phone.js). */
+    :root { --stop: var(--danger); --bad: var(--failed); --scrim: rgba(12,14,18,.84); --scrim-strong: rgba(0,0,0,.82); --guide: #facc15; }
     * { box-sizing: border-box; }
-    html, body { margin: 0; background: var(--bg); color: var(--text); font: 18px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans Arabic", sans-serif; }
-    main { max-width: 480px; margin: 0 auto; padding: 16px 18px 40px; }
-    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    h1 { font-size: 26px; margin: 0; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); font: var(--text-lg)/var(--leading) var(--font-sans); -webkit-text-size-adjust: 100%; }
+    main { max-width: 480px; margin: 0 auto; padding: calc(var(--space-4) + env(safe-area-inset-top)) 18px 40px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+    .brand { display: flex; align-items: center; gap: var(--space-3); }
+    .brand img { width: 44px; height: 44px; flex: none; }
+    h1 { font-size: var(--text-2xl); line-height: 1.2; margin: 0; letter-spacing: -.01em; }
     .muted { color: var(--muted); }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-top: 16px; }
-    .step { font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); font-weight: 700; }
-    :lang(ar) .step { text-transform: none; letter-spacing: 0; font-size: 16px; }
-    .code { font: 700 56px ui-monospace, monospace; letter-spacing: .2em; text-align: center; margin: 12px 0; color: var(--accent); direction: ltr; }
-    button { width: 100%; min-height: 56px; padding: 12px 14px; margin-top: 12px; border-radius: 12px; border: 2px solid var(--border); background: var(--surface); color: var(--text); font: 600 18px system-ui, "Noto Sans Arabic", sans-serif; }
-    button.primary { min-height: 64px; background: var(--accent); border-color: var(--accent); color: #0b1220; font-size: 20px; }
-    button.link { min-height: 48px; border: 0; background: none; color: var(--accent); text-decoration: underline; font-weight: 600; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); padding: var(--space-5) 20px; margin-top: var(--space-4); }
+    .card p { margin: var(--space-2) 0 0; }
+    .step { font-size: var(--text-sm); text-transform: uppercase; letter-spacing: .08em; color: var(--accent); font-weight: 750; }
+    :lang(ar) .step { text-transform: none; letter-spacing: 0; font-size: var(--text-md); }
+    .code { font: 700 var(--text-3xl)/1.1 var(--font-mono); letter-spacing: .2em; text-align: center; margin: var(--space-4) 0; padding: var(--space-4) 0 var(--space-4) .2em;
+            color: var(--accent); direction: ltr; background: var(--bg); border: 2px dashed var(--border-strong); border-radius: var(--radius-lg); }
+    button { width: 100%; min-height: var(--tap-lg); padding: var(--space-3) 14px; margin-top: var(--space-3); border-radius: var(--radius-lg); border: 2px solid var(--border-strong);
+             background: var(--surface-2); color: var(--text); font: 650 var(--text-lg)/1.25 var(--font-sans); cursor: pointer; touch-action: manipulation; }
+    button.primary { min-height: 68px; background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-size: 1.25rem; font-weight: 750; }
+    button.link { min-height: var(--tap); border: 0; background: none; color: var(--accent); text-decoration: underline; font-weight: 650; }
     button:disabled { opacity: .45; }
-    button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
-    button.icon { width: auto; min-width: 56px; margin: 0; padding: 8px 14px; font-size: 16px; }
+    :focus-visible { outline: var(--ring) solid var(--focus); outline-offset: 2px; }
+    :focus:not(:focus-visible) { outline: none; }
+    button.icon { width: auto; min-width: var(--tap-lg); min-height: var(--tap); margin: 0; padding: var(--space-2) var(--space-4); font-size: var(--text-md); border-radius: var(--radius-pill); }
     .bad { color: var(--bad); }
     .ok { color: var(--ok); }
 
     /* The stream view: the camera fills the screen (AR draws it behind this overlay). Top: one plain status line.
-       Stage: guide card, sighting, captions, state, voice bubble. Bottom: Settings and Stop only. */
-    #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; color: var(--text); font: 16px system-ui, "Noto Sans Arabic", sans-serif; z-index: 10; }
+       Stage: guide card, sighting, captions, state, voice bubble. Bottom: Settings, People, Flip and Stop. */
+    #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; color: var(--text); font: var(--text-md) var(--font-sans); z-index: 10; }
     #overlay.camera { background: #000; }
     #guide-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 0; }
     #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; }
-    .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: rgba(18,20,23,.82); }
-    .bar.top { padding-top: calc(10px + env(safe-area-inset-top)); font-size: 17px; }
-    .bar.top #overlay-text { flex: 1; }
-    .bar.bottom { padding-bottom: calc(10px + env(safe-area-inset-bottom)); justify-content: space-between; }
-    .bar.bottom button { width: auto; flex: 0 1 40%; margin: 0; min-height: 56px; background: rgba(27,30,34,.92); }
-    .bar.bottom button.stop { background: var(--stop); border-color: var(--stop); color: #fff; }
-    #overlay-flip[aria-pressed="true"] { background: #2a5bd7; border-color: #2a5bd7; color: #fff; }
+    .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--scrim); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+    .bar.top { padding-top: calc(10px + env(safe-area-inset-top)); font-size: var(--text-md); font-weight: 600; flex-wrap: wrap; }
+    .bar.top #overlay-text { flex: 1; min-width: 12em; }
+    /* Equal columns, icon over a short word: nothing is pushed off the screen, even at 360 px in Arabic */
+    .bar.bottom { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-2) 10px calc(10px + env(safe-area-inset-bottom)); }
+    .bar.bottom button { width: auto; margin: 0; min-height: 68px; padding: 6px 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+                         background: rgba(33,37,44,.92); border-color: rgba(255,255,255,.28); font-size: var(--text-sm); line-height: 1.15; overflow-wrap: anywhere; }
+    .bar.bottom button .bar-icon { width: 26px; height: 26px; flex: none; }
+    .bar.bottom button.stop { background: var(--stop); border-color: var(--stop); color: var(--on-danger); }
+    #overlay-flip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
     #video.front { transform: scaleX(-1); } /* the selfie view mirrored, as people expect; the frames sent are not */
     /* Face boxes over the camera (people.js): green = introduced, amber = someone new, blue = you. */
     #face-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 0; }
-    .front-badge { padding: 2px 10px; border-radius: 6px; background: #2a5bd7; color: #fff; font-size: 14px; font-weight: 700; white-space: nowrap; }
-    #overlay-flip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+    .front-badge { padding: 2px 10px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-size: var(--text-sm); font-weight: 750; white-space: nowrap; }
     #overlay-flip[hidden] { display: none; }
-    #overlay-flip .flip-icon { width: 24px; height: 24px; flex: none; }
+    #overlay-flip .flip-icon { width: 26px; height: 26px; flex: none; }
     #overlay-flip.busy .flip-icon { animation: spin 1s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .bar.bottom:has(#overlay-flip:not([hidden])) button { flex-basis: 24%; font-size: 16px; }
-    .bar.bottom button { flex-basis: 31%; }
-    /* The People sheet: who is in view, introduce by typing, this session's people, your face. */
-    #people-sheet { position: fixed; inset: auto 0 0 0; max-height: 86vh; overflow-y: auto; z-index: 40; background: var(--surface); color: var(--text);
-                    border-top: 2px solid var(--border); border-radius: 18px 18px 0 0; padding: 16px 18px calc(18px + env(safe-area-inset-bottom)); font-size: 18px;
-                    box-shadow: 0 -10px 40px rgba(0,0,0,.6); }
-    #people-sheet .head { display: flex; align-items: center; gap: 12px; }
-    #people-sheet h2 { font-size: 22px; margin: 0; flex: 1; }
-    #people-sheet h3 { font-size: 15px; color: var(--muted); margin: 18px 0 6px; font-weight: 600; }
-    #people-sheet input { width: 100%; min-height: 52px; margin-top: 8px; padding: 10px 12px; border-radius: 12px; border: 2px solid var(--border); background: var(--bg); color: var(--text); font: 18px system-ui, "Noto Sans Arabic", sans-serif; box-sizing: border-box; }
-    .plist { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-    .plist li { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--bg); border-inline-start: 5px solid var(--border); }
+    /* Bottom sheets (Settings, People): a handle, a title row with Close, then large rows */
+    #people-sheet, #settings { position: fixed; inset: auto 0 0 0; max-height: 88vh; overflow-y: auto; z-index: 40; background: var(--surface); color: var(--text);
+                    border-top: 2px solid var(--border-strong); border-radius: var(--radius-xl) var(--radius-xl) 0 0; padding: 10px 18px calc(24px + env(safe-area-inset-bottom));
+                    font-size: var(--text-lg); box-shadow: var(--shadow-2); overscroll-behavior: contain; }
+    #people-sheet { max-height: 86vh; }
+    #people-sheet::before, #settings::before { content: ""; display: block; width: 44px; height: 5px; margin: 0 auto 10px; border-radius: 3px; background: var(--border-strong); }
+    #people-sheet .head, #settings .head { display: flex; align-items: center; gap: var(--space-3); position: sticky; top: -10px; z-index: 2; background: var(--surface); padding: 10px 0 12px; margin-top: -10px; box-shadow: 0 6px 6px -6px rgba(0,0,0,.6); }
+    #people-sheet h2, #settings h2 { font-size: var(--text-xl); margin: 0; flex: 1; }
+    #people-sheet h3, #settings h3 { font-size: var(--text-sm); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: var(--space-5) 0 0; font-weight: 750;
+                                     padding-top: var(--space-4); border-top: 1px solid var(--border); }
+    :lang(ar) #people-sheet h3, :lang(ar) #settings h3 { text-transform: none; letter-spacing: 0; font-size: var(--text-md); }
+    #people-sheet h3 { margin-bottom: var(--space-2); }
+    #people-sheet input { width: 100%; min-height: var(--tap-lg); margin-top: var(--space-2); padding: 10px 14px; border-radius: var(--radius-lg); border: 2px solid var(--border-strong);
+                          background: var(--bg); color: var(--text); font: var(--text-lg) var(--font-sans); }
+    input::placeholder { color: var(--muted); opacity: 1; }
+    .plist { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+    .plist li { display: flex; align-items: center; gap: 10px; min-height: var(--tap-lg); padding: 10px 14px; border-radius: var(--radius-lg); background: var(--bg); border-inline-start: 6px solid var(--border-strong); }
     .plist li.known { border-inline-start-color: #22c55e; }
     .plist li.unknown { border-inline-start-color: #f59e0b; }
     .plist li.owner { border-inline-start-color: #3b82f6; }
     .plist li .who { flex: 1; }
-    .plist li .who small { display: block; color: var(--muted); font-size: 15px; }
-    .plist li button { width: auto; min-height: 44px; margin: 0; padding: 6px 12px; font-size: 16px; }
+    .plist li .who small { display: block; color: var(--muted); font-size: var(--text-sm); }
+    .plist li button { width: auto; min-height: var(--tap); margin: 0; padding: 6px 14px; font-size: var(--text-md); }
     .plist li.empty { color: var(--muted); border-inline-start-color: transparent; }
-    .people-here span.owner { background: rgba(37,99,235,.9); }
-    .rec-dot { color: #fff; background: var(--stop); border-radius: 6px; padding: 2px 10px; font-weight: 700; }
-    .banner { margin: 8px 14px 0; padding: 8px 12px; border-radius: 10px; background: rgba(18,20,23,.88); font-size: 17px; }
+    .people-here span.owner { background: rgba(37,99,235,.92); }
+    .rec-dot { color: #fff; background: var(--stop); border-radius: var(--radius-pill); padding: 2px 10px; font-weight: 750; }
+    .banner { margin: var(--space-2) 14px 0; padding: 10px 14px; border-radius: var(--radius-lg); background: var(--scrim); font-size: var(--text-lg); font-weight: 600; }
     .stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 10px; padding: 0 16px 16px; text-align: center; pointer-events: none; }
     /* The voice orb (phone/orb.js draws the liquid); the halo grows with the sound. */
     #bubble { pointer-events: auto; position: relative; width: 120px; height: 120px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 50%;
               background: transparent; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
               transform: scale(calc(1 + var(--energy, 0) * 0.08)); transition: transform .06s linear;
               box-shadow: 0 0 calc(18px + var(--energy, 0) * 40px) calc(var(--energy, 0) * 10px) var(--halo, rgba(56,152,255,.55)), 0 6px 22px rgba(0,0,0,.35); }
+    #bubble:focus-visible { outline-offset: 6px; }
     #bubble canvas { width: 100%; height: 100%; display: block; border-radius: 50%; }
     #bubble.muted { --halo: rgba(156,163,175,.4); }
     #bubble.offline, #bubble.error { --halo: rgba(249,115,22,.55); }
     #orb-icon { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 38px; pointer-events: none; }
     #orb-icon:empty { display: none; }
-    .caption { max-width: 94%; padding: 8px 14px; border-radius: 12px; background: rgba(0,0,0,.78); color: #fff; }
+    .caption { max-width: min(94%, 34rem); padding: 10px 16px; border-radius: var(--radius-lg); background: var(--scrim-strong); color: #fff; line-height: 1.4; }
     .caption:empty { display: none; }
     .people-here { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; max-width: 94%; }
-    .people-here span { padding: 4px 12px; border-radius: 999px; background: rgba(0,0,0,.78); color: #fff; font-size: 16px; font-weight: 600; }
-    .people-here span.unknown { color: #fde68a; font-weight: 400; }
-    #overlay-heard { color: #e5e7eb; font-size: 17px; }
-    #overlay-answer { font-size: 20px; max-height: 30vh; overflow-y: auto; pointer-events: auto; }
+    .people-here span { padding: 4px 12px; border-radius: var(--radius-pill); background: var(--scrim-strong); color: #fff; font-size: var(--text-md); font-weight: 650; }
+    .people-here span.unknown { color: #fde68a; font-weight: 500; }
+    #overlay-heard { color: #e5e7eb; font-size: var(--text-md); font-style: italic; }
+    #overlay-answer { font-size: 1.25rem; font-weight: 550; max-height: 30vh; overflow-y: auto; pointer-events: auto; }
     /* Where the object was seen: the keyframe with its mask and box; tap to enlarge. */
-    .sighting { pointer-events: auto; max-width: 94%; padding: 6px; border-radius: 12px; background: rgba(0,0,0,.78); text-align: center; }
-    .sighting img { display: block; width: 100%; max-height: 24vh; object-fit: contain; border-radius: 8px; background: #000; }
+    .sighting { pointer-events: auto; max-width: 94%; padding: 6px; border-radius: var(--radius-lg); background: var(--scrim-strong); text-align: center; }
+    .sighting img { display: block; width: 100%; max-height: 24vh; object-fit: contain; border-radius: var(--radius); background: #000; }
     .sighting.big { position: fixed; inset: 8vh 3vw auto; max-width: none; z-index: 20; }
     .sighting.big img { max-height: 70vh; }
-    .sighting div { margin-top: 4px; font-size: 16px; color: #e5e7eb; }
-    #overlay .ask-state { margin: 0; padding: 6px 16px; border-radius: 999px; font-size: 19px; font-weight: 700; color: #fff; background: rgba(0,0,0,.78); }
-    button.talk { min-height: 72px; font-size: 20px; background: #1e3a5f; border-color: var(--accent); touch-action: none; user-select: none; -webkit-user-select: none; }
+    .sighting div { margin-top: 4px; font-size: var(--text-md); color: #e5e7eb; }
+    #overlay .ask-state { margin: 0; padding: 6px 16px; border-radius: var(--radius-pill); font-size: var(--text-lg); font-weight: 700; color: #fff; background: var(--scrim-strong); }
+    button.talk { min-height: 76px; font-size: 1.25rem; background: var(--accent-soft); border-color: var(--accent); touch-action: none; user-select: none; -webkit-user-select: none; }
     button.talk.on { background: var(--stop); border-color: var(--stop); color: #fff; }
     button.talk.free { background: #14532d; border-color: var(--ok); }
-    #ask-answer { font-size: 20px; }
-    .ask-state { margin-top: 8px; font-weight: 700; font-size: 19px; color: var(--accent); }
+    #ask-answer { font-size: 1.25rem; }
+    .ask-state { margin-top: var(--space-2); font-weight: 750; font-size: 1.1875rem; color: var(--accent); }
     .ask-state.listening, .ask-state.hearing { color: var(--ok); }
     .ask-state.offline, .ask-state.error { color: var(--bad); }
 
     /* Settings: language, spoken answers, hands-free, record, technical status. It lives in the page and moves
        into #overlay while streaming (WebXR's DOM overlay only shows that subtree). */
-    #settings { position: fixed; inset: auto 0 0 0; max-height: 88vh; overflow-y: auto; z-index: 40; background: var(--surface); color: var(--text);
-                border-top: 2px solid var(--border); border-radius: 18px 18px 0 0; padding: 16px 18px calc(18px + env(safe-area-inset-bottom)); font-size: 18px;
-                box-shadow: 0 -10px 40px rgba(0,0,0,.6); }
-    #settings h2 { font-size: 22px; margin: 0; flex: 1; }
-    #settings .head { display: flex; align-items: center; gap: 12px; }
-    #settings h3 { font-size: 15px; color: var(--muted); margin: 18px 0 0; font-weight: 600; }
-    .seg { display: flex; margin-top: 8px; }
-    .seg button { flex: 1; margin-top: 0; border-radius: 0; min-height: 52px; }
-    .seg button:first-child { border-start-start-radius: 12px; border-end-start-radius: 12px; }
-    .seg button:last-child { border-start-end-radius: 12px; border-end-end-radius: 12px; }
-    .seg button.on, button.toggle.on, button.rec.on { background: #1e3a5f; border-color: var(--accent); }
-    button.toggle { display: flex; justify-content: space-between; align-items: center; text-align: start; }
+    .seg { display: flex; margin-top: var(--space-2); }
+    .seg button { flex: 1; margin-top: 0; border-radius: 0; min-height: var(--tap-lg); }
+    .seg button + button { border-inline-start-width: 0; }
+    .seg button:first-child { border-start-start-radius: var(--radius-lg); border-end-start-radius: var(--radius-lg); }
+    .seg button:last-child { border-start-end-radius: var(--radius-lg); border-end-end-radius: var(--radius-lg); }
+    .seg button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+    .seg button:focus-visible { position: relative; z-index: 1; }
     button.rec.on { background: var(--stop); border-color: var(--stop); color: #fff; }
-    details { margin-top: 18px; }
-    summary { min-height: 48px; display: flex; align-items: center; font-weight: 600; color: var(--muted); cursor: pointer; }
-    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; font-variant-numeric: tabular-nums; font-size: 15px; }
-    .stats div { background: var(--bg); border-radius: 8px; padding: 8px 10px; }
-    .stats b { display: block; font-size: 20px; }
+    /* On/off rows: the words say the state; a switch drawn after them shows it too (never colour alone) */
+    button.toggle { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); text-align: start; }
+    button.toggle::after { content: ""; flex: none; width: 50px; height: 30px; border-radius: var(--radius-pill);
+                           background: radial-gradient(circle at 15px 50%, var(--text) 10px, transparent 11px), var(--bg); border: 2px solid var(--border-strong); }
+    button.toggle.on { background: var(--accent-soft); border-color: var(--accent); }
+    button.toggle.on::after { background: radial-gradient(circle at 31px 50%, var(--on-accent) 10px, transparent 11px), var(--accent); border-color: var(--accent); }
+    [dir="rtl"] button.toggle::after { transform: scaleX(-1); }
+    details { margin-top: var(--space-5); border-top: 1px solid var(--border); }
+    summary { min-height: var(--tap); display: flex; align-items: center; font-weight: 650; color: var(--muted); cursor: pointer; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); margin-top: var(--space-2); font-variant-numeric: tabular-nums; font-size: var(--text-sm); }
+    .stats div { background: var(--bg); border-radius: var(--radius); padding: 8px 10px; }
+    .stats b { display: block; font-size: 1.25rem; }
+    /* A checkbox row as big as a button */
+    label.row { display: flex; align-items: center; gap: var(--space-3); min-height: var(--tap-lg); margin-top: var(--space-2); padding: 6px 14px; border-radius: var(--radius-lg);
+                border: 2px solid var(--border-strong); background: var(--surface-2); font-weight: 650; cursor: pointer; }
+    label.row input[type=checkbox] { width: 28px; height: 28px; margin: 0; flex: none; accent-color: var(--accent); }
 
     /* Directions (docs/34): four soft arrows over the camera, only while Basir is guiding. Only the arrow to move
        towards is lit; the others stay faint so the layout never jumps. Left/right are physical, also in Arabic. */
     #guide-arrows { position: fixed; inset: 0; z-index: 25; pointer-events: none; direction: ltr; border-radius: 0; transition: box-shadow .3s; }
-    #guide-arrows .garrow { position: absolute; width: min(30vw, 150px); height: min(30vw, 150px); color: #fff; opacity: .12; transition: opacity .25s, color .25s; filter: drop-shadow(0 0 10px rgba(0,0,0,.55)); }
+    #guide-arrows .garrow { position: absolute; width: min(30vw, 150px); height: min(30vw, 150px); color: #fff; opacity: .14; transition: opacity .25s, color .25s; filter: drop-shadow(0 0 10px rgba(0,0,0,.6)); }
     #guide-arrows .garrow svg { width: 100%; height: 100%; display: block; }
-    #guide-arrows .garrow.on { opacity: 1; color: #facc15; animation: garrow-glow 1.6s ease-in-out infinite; }
+    #guide-arrows .garrow.on { opacity: 1; color: var(--guide); animation: garrow-glow 1.6s ease-in-out infinite; filter: drop-shadow(0 0 3px #000) drop-shadow(0 0 14px rgba(0,0,0,.7)); }
     @keyframes garrow-glow { 50% { opacity: .7; } }
-    #arrow-forward { top: calc(64px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); }
-    #arrow-back { bottom: calc(236px + env(safe-area-inset-bottom));  /* above the mic bubble and the bottom bar */ left: 50%; transform: translateX(-50%) rotate(180deg); }
+    #arrow-forward { top: calc(72px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); }
+    #arrow-back { bottom: calc(300px + env(safe-area-inset-bottom));  /* above the state line, the mic bubble and the bottom bar */ left: 50%; transform: translateX(-50%) rotate(180deg); }
     #arrow-left { left: 6px; top: 50%; transform: translateY(-50%) rotate(-90deg); }
     #arrow-right { right: 6px; top: 50%; transform: translateY(-50%) rotate(90deg); }
     /* docs/39: the exact arrow, turned to the angle to move; the cone behind it is how far off it may be */
-    #heading { position: absolute; left: 50%; top: 46%; width: min(60vw, 300px); height: min(60vw, 300px); transform: translate(-50%, -50%); color: #facc15; filter: drop-shadow(0 0 12px rgba(0,0,0,.6)); }
+    #heading { position: absolute; left: 50%; top: 46%; width: min(60vw, 300px); height: min(60vw, 300px); transform: translate(-50%, -50%); color: var(--guide); filter: drop-shadow(0 0 12px rgba(0,0,0,.6)); }
     #heading svg { width: 100%; height: 100%; display: block; overflow: visible; }
     #heading-cone { fill: rgba(250,204,21,.22); stroke: rgba(250,204,21,.55); stroke-width: 1.5; }
-    #heading-text { position: absolute; left: 50%; bottom: -2.2em; transform: translateX(-50%); white-space: nowrap; font-size: 22px; font-weight: 700; color: #fff; text-shadow: 0 0 8px #000; }
+    #heading-text { position: absolute; left: 50%; bottom: -2.2em; transform: translateX(-50%); white-space: nowrap; font-size: var(--text-xl); font-weight: 750; color: #fff; text-shadow: 0 0 8px #000; }
     #guide-arrows.found #heading { opacity: 0; }
-    #sensors-needed { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.92); color: #fff; padding: 24px; display: flex; flex-direction: column; justify-content: center; gap: 16px; font-size: 20px; }
+    #sensors-needed { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.94); color: #fff; padding: 24px; display: flex; flex-direction: column; justify-content: center; gap: 16px; font-size: 1.25rem; }
     #guide-arrows.found { box-shadow: inset 0 0 0 12px rgba(34,197,94,.9); }
     #guide-arrows.found .garrow { opacity: 0; }
-    #guide-stop { position: absolute; right: 12px; top: calc(64px + env(safe-area-inset-top)); pointer-events: auto; margin: 0; width: auto; min-height: 48px; min-width: 48px;
-                  padding: 0 16px; border-radius: 999px; background: rgba(0,0,0,.7); color: #fff; border: 2px solid rgba(255,255,255,.5); font-size: 16px; }
-    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-    #calibration { margin-top: 18px; }
+    #guide-stop { position: absolute; right: 12px; top: calc(64px + env(safe-area-inset-top)); pointer-events: auto; margin: 0; width: auto; min-height: var(--tap); min-width: var(--tap);
+                  padding: 0 18px; border-radius: var(--radius-pill); background: var(--scrim-strong); color: #fff; border: 2px solid rgba(255,255,255,.6); font-size: var(--text-md); }
+    .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
     #calibration .row { display: flex; gap: 10px; align-items: center; }
-    #cal-distance { width: 6em; min-height: 48px; font-size: 20px; padding: 0 10px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg); color: inherit; direction: ltr; }
+    #calibration .row { margin-top: var(--space-3); }
+    #calibration .row > * { margin-top: 0; }
+    #calibration .row button { flex: 1; }
+    #cal-distance { width: 6em; min-height: var(--tap-lg); font-size: 1.25rem; padding: 0 10px; border-radius: var(--radius-lg); border: 2px solid var(--border-strong); background: var(--bg); color: inherit; direction: ltr; }
     /* docs/40: the guided test walk's step card, over the camera under the top bar; tap it for the next step */
-    #walk-card { position: fixed; left: 10px; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 30; background: rgba(15,23,42,.88); color: #fff;
-                 border-radius: 16px; padding: 14px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
-    #walk-card .count { font-size: 14px; opacity: .75; }
-    #walk-card .say { font-size: 22px; line-height: 1.35; margin: 6px 0; }
-    #walk-card .question { font-size: 20px; color: #facc15; margin: 4px 0 10px; }
+    #walk-card { position: fixed; left: 10px; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 30; background: rgba(15,23,42,.92); color: #fff;
+                 border-radius: var(--radius-xl); padding: 14px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+    #walk-card .count { font-size: var(--text-sm); color: #cbd5e1; }
+    #walk-card .say { font-size: var(--text-xl); line-height: 1.35; margin: 6px 0; }
+    #walk-card .question { font-size: 1.25rem; color: var(--guide); margin: 4px 0 10px; }
     #walk-card .row { display: flex; gap: 10px; }
-    #walk-card button { flex: 1; min-height: 56px; margin: 0; font-size: 20px; }
-    #walk-pick { width: 100%; min-height: 48px; font-size: 18px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg); color: inherit; margin: 8px 0; }
+    #walk-card button { flex: 1; min-height: var(--tap-lg); margin: 0; font-size: 1.25rem; }
+    #walk-pick { width: 100%; min-height: var(--tap-lg); font-size: var(--text-lg); padding: 0 12px; border-radius: var(--radius-lg); border: 2px solid var(--border-strong); background: var(--bg); color: inherit; margin: var(--space-2) 0 0; }
     [hidden] { display: none !important; }
+
+    /* Calm mode: the phone's "remove animations" setting stops the glow, the spin and the orb's bounce */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+      #bubble { transform: none; }
+    }
+    /* Android's high-contrast text and forced colours: solid scrims, plain edges */
+    @media (prefers-contrast: more) {
+      :root { --scrim: #000; --scrim-strong: #000; --muted: var(--text); }
+      button { border-color: var(--text); }
+    }
   </style>
 </head>
 <body>
   <main>
     <header>
-      <h1 data-i18n="title">Basir</h1>
+      <div class="brand"><img src="/static/basir-logo-dark.svg" alt="" width="44" height="44"><h1 data-i18n="title">Basir</h1></div>
       <button class="icon" id="open-settings" aria-haspopup="dialog" aria-controls="settings" data-i18n="settings">Settings</button>
     </header>
 
@@ -206,7 +242,7 @@
       <button class="talk" id="talk">Hold to ask</button>
       <p id="ask-heard" class="muted" dir="auto"></p>
       <p id="ask-answer" dir="auto" aria-live="polite"></p>
-      <div class="sighting" id="ask-sighting" hidden><img id="ask-sighting-img" alt="Where it was seen"><div id="ask-sighting-text" dir="auto"></div></div>
+      <div class="sighting" id="ask-sighting" hidden><img id="ask-sighting-img" alt="Where it was seen" data-i18n-alt="seen-where"><div id="ask-sighting-text" dir="auto"></div></div>
     </section>
 
     <section class="card" id="s-error" hidden>
@@ -223,18 +259,18 @@
     <div class="bad banner" id="overlay-warn" hidden></div>
     <canvas id="guide-canvas"></canvas>
     <div class="stage">
-      <div class="sighting" id="overlay-sighting" hidden><img id="overlay-sighting-img" alt="Where it was seen"><div id="overlay-sighting-text" dir="auto"></div></div>
+      <div class="sighting" id="overlay-sighting" hidden><img id="overlay-sighting-img" alt="Where it was seen" data-i18n-alt="seen-where"><div id="overlay-sighting-text" dir="auto"></div></div>
       <div class="people-here" id="people-here" dir="auto" aria-live="polite" hidden></div>
       <div class="caption" id="overlay-heard" dir="auto"></div>
       <div class="caption" id="overlay-answer" dir="auto" aria-live="polite"></div>
       <div class="ask-state" id="overlay-state" aria-live="polite"></div>
-      <button id="bubble" class="idle" aria-label="Basir: always listening. Tap to stop an answer, or to mute the microphone."><canvas id="orb"></canvas><span id="orb-icon"></span></button>
+      <button id="bubble" class="idle" data-i18n-label="bubble-label" aria-label="Basir: always listening. Tap to stop an answer, or to mute the microphone."><canvas id="orb"></canvas><span id="orb-icon"></span></button>
     </div>
     <div class="bar bottom">
-      <button id="overlay-settings" aria-haspopup="dialog" aria-controls="settings" data-i18n="settings">Settings</button>
-      <button id="overlay-people" aria-haspopup="dialog" aria-controls="people-sheet" data-i18n="people">People</button>
+      <button id="overlay-settings" aria-haspopup="dialog" aria-controls="settings"><svg class="bar-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg><span data-i18n="settings">Settings</span></button>
+      <button id="overlay-people" aria-haspopup="dialog" aria-controls="people-sheet"><svg class="bar-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c.6-3.4 3-5.3 6-5.3s5.4 1.9 6 5.3"/><circle cx="17" cy="9" r="2.4"/><path d="M16.6 14.2c2.3.3 3.9 2 4.4 4.8"/></svg><span data-i18n="people">People</span></button>
       <button id="overlay-flip" hidden aria-pressed="false"><svg class="flip-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.5 2H20a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.5 12.5a3.5 3.5 0 0 1 6-2.4M15.5 12.5a3.5 3.5 0 0 1-6 2.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M14.8 8.2v2.2h-2.2M9.2 16.8v-2.2h2.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="label">Front camera</span></button>
-      <button class="stop" id="overlay-stop" data-i18n="stop">Stop</button>
+      <button class="stop" id="overlay-stop"><svg class="bar-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/></svg><span data-i18n="stop">Stop</span></button>
     </div>
 
     <section id="people-sheet" role="dialog" aria-modal="true" aria-labelledby="people-title" hidden>
@@ -247,8 +283,8 @@
       <ul class="plist" id="people-inview"></ul>
       <form id="people-introduce" autocomplete="off">
         <h3 data-i18n="people-introduce">Introduce the new face</h3>
-        <input id="people-name" maxlength="60" required data-i18n-placeholder="people-name" placeholder="Name" aria-label="Name">
-        <input id="people-relation" maxlength="60" data-i18n-placeholder="people-relation" placeholder="Relation (optional)" aria-label="Relation">
+        <input id="people-name" maxlength="60" required data-i18n-placeholder="people-name" placeholder="Name" aria-label="Name" data-i18n-label="people-name">
+        <input id="people-relation" maxlength="60" data-i18n-placeholder="people-relation" placeholder="Relation (optional)" aria-label="Relation" data-i18n-label="people-relation">
         <button class="primary" data-i18n="people-save">Save</button>
       </form>
       <p class="muted" id="people-reply" aria-live="polite"></p>
@@ -259,7 +295,7 @@
       <button id="people-relearn" data-i18n="front-enrol">Learn my face again</button>
     </section>
 
-    <section id="guide-arrows" hidden aria-label="Directions">
+    <section id="guide-arrows" hidden aria-label="Directions" data-i18n-label="guide-label">
       <svg width="0" height="0" aria-hidden="true"><defs><path id="chevron" d="M50 14 C54 14 57 16 60 20 L88 58 C93 65 88 74 80 74 C77 74 74 73 72 70 L50 41 L28 70 C26 73 23 74 20 74 C12 74 7 65 12 58 L40 20 C43 16 46 14 50 14 Z"/></defs></svg>
       <div class="garrow" id="arrow-forward" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#chevron" fill="currentColor"/></svg></div>
       <div class="garrow" id="arrow-left" aria-hidden="true"><svg viewBox="0 0 100 100"><use href="#chevron" fill="currentColor"/></svg></div>
@@ -275,7 +311,7 @@
       <p class="sr-only" id="guide-sr" aria-live="assertive"></p>
       <button id="guide-stop" data-i18n="stop-guide">Stop guiding</button>
     </section>
-    <section id="walk-card" hidden role="region" aria-label="Guided test walk">
+    <section id="walk-card" hidden role="region" aria-label="Guided test walk" data-i18n-label="walk">
       <div class="count" id="walk-count" aria-live="polite"></div>
       <p class="say" id="walk-say" dir="auto" aria-live="assertive"></p>
       <p class="question" id="walk-question" dir="auto" hidden></p>
@@ -297,7 +333,7 @@
       <button class="icon" id="close-settings" data-i18n="close">Close</button>
     </div>
     <h3 data-i18n="language">Language</h3>
-    <div class="seg" id="ask-lang" role="group" aria-label="Language">
+    <div class="seg" id="ask-lang" role="group" aria-label="Language" data-i18n-label="language">
       <button data-lang="auto" data-i18n="auto">Auto</button><button data-lang="en" lang="en">English</button><button data-lang="ar" lang="ar">العربية</button>
     </div>
     <button class="toggle" id="mute" aria-pressed="false">Spoken answers: on</button>
@@ -314,7 +350,7 @@
     <section id="walk-settings">
       <h3 data-i18n="walk">Guided test walk</h3>
       <p class="muted" data-i18n="walk-help">Basir talks you through a short walk while it records, so the laptop can score it.</p>
-      <select id="walk-pick" aria-label="Walk"></select>
+      <select id="walk-pick" aria-label="Walk" data-i18n-label="walk"></select>
       <button class="primary" id="walk-start" data-i18n="walk-start">Start</button>
       <p class="muted" id="walk-status" aria-live="polite"></p>
     </section>
