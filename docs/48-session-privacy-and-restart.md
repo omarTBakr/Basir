@@ -20,6 +20,9 @@ When a session ends (End session, or the phone gone longer than `SESSION_END_GRA
 
 The Ask server log on the Console's Conversations tab is not filtered. It holds code log lines, not conversations.
 
+Since [51](51-review-log.md), every turn is also kept on the laptop in `review/` (`REVIEW_LOG`, the user's choice), and
+the session end does not erase it. It is deleted from the Conversations tab.
+
 ## Faces blurred in recordings
 
 Keyframes already had their faces blurred ([41](41-people-and-session-lifetime.md)); recordings did not. When a

@@ -9,6 +9,7 @@ package "basir.api.ask" {
     locator: Locator
     settings: Settings
     monitor: AskMonitor
+    review: ReviewLog | None  (REVIEW_LOG, docs/51)
     +from_settings(settings, locator=None)
     +session(send, mode, speak=True): AskSession
   }
@@ -25,6 +26,12 @@ package "basir.api.ask" {
     GET .../question.wav, .../answer/{n}.wav
     GET /api/ask/services
     WS /ws/ask/monitor
+  }
+  class review_routes <<router: basir/api/review.py>> {
+    GET /api/review, /api/review/{session}
+    GET /review/{session}/{name}.jpg
+    POST /api/review/{session}/delete
+    POST /api/review/delete-all
   }
 }
 
@@ -105,6 +112,22 @@ package "basir.ask" {
   class Sighting {
     seen_seconds_ago, device, keyframe_id, score, directions
   }
+  class ReviewLog {
+    folder: <data_dir>/review
+    root_of: SessionLifetime.base
+    picture: SightingLinks.image
+    find_faces + blur_faces
+    +recorder(device, client): trace
+    +sessions() / turns(session)
+    +picture_path(session, name)
+    +delete(session) / delete_all()
+  }
+  note right of ReviewLog
+    one JSON line per turn in <session>/turns.jsonl
+    (question, prompts, tool results, answer,
+    answered_by, latency) + the picture shown,
+    faces blurred; kept after the session ends
+  end note
   class AskMonitor {
     conversations: deque (last 50)
     log: deque (Ask server log)
@@ -177,6 +200,8 @@ NoMemoryYet ..|> Locator
 Locator ..> FindResult
 FindResult *-- Sighting
 AskServices --> AskMonitor
+AskServices --> ReviewLog : fan_out(monitor, review)
+review_routes --> ReviewLog : app.state.review
 AskMonitor *-- Conversation
 Conversation *-- Turn
 Turn *-- Spoken

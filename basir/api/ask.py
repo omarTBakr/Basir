@@ -43,6 +43,7 @@ from basir.api.protocol import valid_device_id
 from basir.api.ui import templates
 from basir.ask import AskSession, ChatLLM, Locator, NoMemoryYet, SpeechClient, SpeechUnavailable, make_llm
 from basir.ask.monitor import AskMonitor, Conversation, Turn, attach_log_handler, wav_bytes
+from basir.ask.review import ReviewLog, fan_out
 from basir.ask.speech import Transcript
 from utilities.config import Settings
 
@@ -70,6 +71,7 @@ class AskServices:
     phones: dict[str, AskSession] = field(default_factory=dict)  # open phone Ask sockets, by device (Guide tab)
     people: Any = None  # basir.people.service.PeopleService (docs/41), when people are on
     teach: Any = None  # basir.teach.service.TeachService (docs/42): objects Basir is not sure about
+    review: ReviewLog | None = None  # docs/51: every turn kept on the laptop (REVIEW_LOG)
 
     def __post_init__(self) -> None:
         attach_log_handler(self.monitor)  # the newest Console's monitor gets the Ask log lines
@@ -102,7 +104,10 @@ class AskServices:
             voices={"ar": s.voice_ar, "en": s.voice_en},
             default_lang=s.ask_default_lang,
             mode=mode,
-            trace=conversation.record if conversation else None,
+            trace=fan_out(
+                conversation.record if conversation else None,
+                self.review.recorder(device, conversation.client if conversation else mode) if self.review else None,
+            ),
             sighting_url=self.sighting_url,
             device=device,
             on_sighting=self.on_sighting,

@@ -1,0 +1,117 @@
+{# docs/51: every Ask turn kept on the laptop for review, kept after the session ends until deleted here #}
+<section class="card review" id="review" aria-labelledby="review-title">
+  <h3 id="review-title">Kept for review
+    <span>
+      <button class="btn small" id="review-refresh" type="button">Refresh</button>
+      <button class="btn small" id="review-delete-all" type="button">Delete all</button>
+    </span>
+  </h3>
+  <p class="muted small">Every question, what Basir searched, what it found and said, and the picture it showed (faces blurred). Kept on this laptop after the session ends, until you delete it. <code>REVIEW_LOG=false</code> turns it off.</p>
+  <div class="review-grid">
+    <div id="review-sessions" class="review-sessions"><p class="muted">Loading…</p></div>
+    <div id="review-turns" class="review-turns" aria-live="polite"></div>
+  </div>
+</section>
+
+<style>
+  .review { margin-top: 12px; }
+  .review h3 { margin: 0 0 8px; font-size: 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .review-grid { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 12px; align-items: start; }
+  @media (max-width: 1000px) { .review-grid { grid-template-columns: 1fr; } }
+  .review-sessions { max-height: 70vh; overflow-y: auto; }
+  .rv-session { padding: 8px; border-radius: 8px; border: 1px solid transparent; margin-bottom: 4px; cursor: pointer; }
+  .rv-session:hover, .rv-session:focus-visible { background: rgba(127,127,127,.1); }
+  .rv-session.sel { border-color: var(--accent, #2563eb); }
+  .rv-session .q { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rv-turn { border-top: 1px solid rgba(127,127,127,.25); padding: 10px 0; }
+  .rv-turn .question { font-size: 16px; margin: 4px 0; }
+  .rv-turn .answer { white-space: pre-wrap; padding: 8px; border-radius: 8px; background: rgba(127,127,127,.08); margin: 4px 0; }
+  .rv-turn .warn { color: #b45309; font-weight: 600; }
+  .rv-turn img { max-width: 320px; border-radius: 6px; margin: 4px 8px 4px 0; vertical-align: top; }
+  .rv-tool { font-size: 13px; margin: 4px 0; }
+  .rv-tool pre { font-size: 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+</style>
+
+<script>
+(() => {
+  // Built with DOM nodes and textContent only (tests/test_security_xss.py): questions and answers are user text.
+  const list = document.getElementById("review-sessions");
+  const pane = document.getElementById("review-turns");
+  let current = null;
+  const when = (t) => (t ? new Date(t * 1000).toLocaleString() : "");
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = v;
+      else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v);
+    }
+    for (const c of children) if (c != null && c !== false) node.append(c);
+    return node;
+  }
+  const note = (text) => el("p", {class: "muted", text});
+
+  async function sessions() {
+    const data = await (await fetch("/api/review")).json();
+    if (!data.on) { list.replaceChildren(note("The review log is off (REVIEW_LOG=false).")); return; }
+    if (!data.sessions.length) { list.replaceChildren(note("Nothing kept yet.")); pane.replaceChildren(); return; }
+    list.replaceChildren(...data.sessions.map((s) => {
+      const open = () => show(s.session);
+      return el("div", {
+          class: "rv-session" + (s.session === current ? " sel" : ""), role: "button", tabindex: "0",
+          "data-session": s.session, onclick: open,
+          onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } },
+        },
+        el("div", {}, el("b", {text: s.device || ""}), ` · ${s.turns} turn${s.turns === 1 ? "" : "s"}`,
+          s.problems ? el("span", {class: "warn", text: ` · ${s.problems} without a search or failed`}) : null),
+        el("div", {class: "muted small", text: `${when(s.first)} → ${when(s.last)}`}),
+        el("div", {class: "q", dir: "auto", text: s.last_question || ""}));
+    }));
+  }
+
+  function turnNode(session, t) {
+    const meta = [when(t.t), t.lang, t.source, `${t.latency_s ?? "?"} s`, (t.answered_by || []).join(", "), (t.prompts || []).join(", ")];
+    const tools = (t.tools || []).length
+      ? t.tools.map((tool) => el("details", {class: "rv-tool"},
+          el("summary", {}, `${tool.name} → `, el("b", {text: tool.status ?? ""}), tool.message ? ` · ${tool.message}` : ""),
+          el("pre", {text: JSON.stringify(tool, null, 2)})))
+      : [el("div", {class: "warn", text: "No search: answered without calling a tool."})];
+    const pictures = (t.pictures || []).map((p) => {
+      const img = el("img", {loading: "lazy", alt: "What Basir showed for this answer",
+        src: `/review/${encodeURIComponent(session)}/${encodeURIComponent(p)}`});
+      img.addEventListener("error", () => img.remove());
+      return img;
+    });
+    return el("div", {class: "rv-turn"},
+      el("div", {class: "muted small", text: meta.filter(Boolean).join(" · ")}),
+      el("div", {class: "question", dir: "auto", text: t.question || ""}),
+      ...tools,
+      t.error ? el("div", {class: "warn", text: `Error: ${t.error}`}) : null,
+      t.answer ? el("div", {class: "answer", dir: "auto", text: t.answer}) : null,
+      ...pictures);
+  }
+
+  async function show(session) {
+    current = session;
+    list.querySelectorAll(".rv-session").forEach((n) => n.classList.toggle("sel", n.dataset.session === session));
+    const r = await fetch(`/api/review/${encodeURIComponent(session)}`);
+    if (!r.ok) { pane.replaceChildren(note("This session is gone.")); return; }
+    const data = await r.json();
+    const remove = el("button", {class: "btn small", type: "button", text: "Delete this session", onclick: async () => {
+      if (!window.confirm(`Delete the kept turns of ${session}?`)) return;
+      await fetch(`/api/review/${encodeURIComponent(session)}/delete`, {method: "POST"});
+      current = null; pane.replaceChildren(); sessions();
+    }});
+    pane.replaceChildren(el("div", {}, el("b", {text: session}), " ", remove), ...data.turns.map((t) => turnNode(session, t)));
+  }
+
+  document.getElementById("review-refresh").addEventListener("click", sessions);
+  document.getElementById("review-delete-all").addEventListener("click", async () => {
+    if (!window.confirm("Delete every kept session?")) return;
+    await fetch("/api/review/delete-all", {method: "POST"});
+    current = null; pane.replaceChildren(); sessions();
+  });
+  sessions();
+})();
+</script>
