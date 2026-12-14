@@ -104,6 +104,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             perception_options=perception_options(settings),
         )
         await asyncio.to_thread(engine.start)
+        app.state.engine = engine  # the map rebuild stops and restarts it (basir.rebuild.handover)
         memory, why = await open_memory(settings, engine)
         app.state.memory, app.state.memory_off_reason = memory, why
         bus = InProcessFrameBus(settings.ingest_queue_size)

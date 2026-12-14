@@ -30,6 +30,10 @@
 newest phone recording) runs on this laptop, since it needs the GPU.
 <button class="btn" hx-post="/api/pipelines/colour_only/run" hx-target="#colour-only-run" hx-swap="innerHTML">Run colour-only eval</button>
 <span id="colour-only-run">{{ colour_only or "" }}</span></p>
+<p class="muted">The map rebuild runs the newest phone recording through VGGT, a multi-view model, for a clean 3D map
+(docs/54). It borrows the GPU: Gemma and the worker stop for about 10 minutes and phones cannot connect meanwhile.
+<button class="btn" hx-post="/api/pipelines/map_rebuild/run" hx-target="#map-rebuild-run" hx-swap="innerHTML">Rebuild the newest walk's map</button>
+<span id="map-rebuild-run">{{ map_rebuild or "" }}</span></p>
 {% if not mlflow.reachable %}
 {{ unreachable("MLflow", mlflow.error) }}
 {% elif not mlflow.pipelines %}

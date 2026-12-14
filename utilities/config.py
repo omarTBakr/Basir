@@ -86,6 +86,12 @@ class Settings(BaseModel):
     )
     map_idle_ttl_s: float = Field(default=600.0, gt=0, description="Free a live map after this long without frames")
     map_max_sessions: int = Field(default=8, ge=1, description="Most live maps kept at once")
+    rebuild_pause_container: str = Field(
+        default="basir-llm-1", description="Container stopped while a map rebuild has the GPU ('' = none; docs/54)"
+    )
+    rebuild_vggt_dir: Path | None = Field(
+        default=None, description="Where VGGT's code is fetched (default ~/.cache/basir/rebuild/vggt; docs/54)"
+    )
     ingest_max_image_side: int = Field(default=4096, ge=1, description="Largest image width/height a phone may send")
     worker_startup_timeout_s: float = Field(default=120.0, gt=0, description="Wait this long for the GPU worker")
     token_ttl_days: float = Field(default=30.0, gt=0, description="A paired phone's token stops working after this")
@@ -348,6 +354,11 @@ class Settings(BaseModel):
     def certs_dir(self) -> Path:
         """The phone listener's self-signed certificate (git-ignored)."""
         return self.base_data_dir / "certs"
+
+    @property
+    def rebuild_code_dir(self) -> Path:
+        """VGGT's code, fetched at a pinned commit by basir.rebuild.vggt (docs/54)."""
+        return self.rebuild_vggt_dir or Path.home() / ".cache" / "basir" / "rebuild" / "vggt"
 
     @property
     def live_map_dir(self) -> Path:

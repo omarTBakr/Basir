@@ -68,7 +68,8 @@ MARKER_TTL_S = 300.0
 CAMERA_EVERY_S = 0.5  # the phone's position goes to viewers this often, keyframe or not
 ESTIMATED_MIN_OBS = 1  # estimated depth rarely hits a 2 cm voxel twice: a colour-only phone's map shows every hit
 MAP_EXPERIMENT = "console-live-map"
-CLOUD_EXPERIMENTS = ("phase0-pointcloud", MAP_EXPERIMENT)
+REBUILD_EXPERIMENT = "map-rebuild"  # basir.pipelines.map_rebuild (docs/54)
+CLOUD_EXPERIMENTS = ("phase0-pointcloud", MAP_EXPERIMENT, REBUILD_EXPERIMENT)
 POLICY_VIOLATION, TRY_AGAIN_LATER = 1008, 1013  # WebSocket close codes
 
 router = APIRouter()
@@ -761,10 +762,24 @@ def _list_cloud_runs(tracking_uri: str) -> list[dict[str, Any]]:
             "run_id": r.info.run_id,
             "name": r.info.run_name,
             "started": r.info.start_time,
-            "points": r.data.metrics.get("points_downsampled") or r.data.metrics.get("voxels"),
+            "points": r.data.metrics.get("points_downsampled")
+            or r.data.metrics.get("voxels")
+            or r.data.metrics.get("points"),
+            "up": _up_tag(r.data.tags.get("basir.up")),
         }
         for r in runs
+        # a pipeline's steps carry no cloud (its parent run does), nor does a run that failed or is still going
+        if "basir.step" not in r.data.tags and r.data.tags.get("basir.status", "succeeded") == "succeeded"
     ]
+
+
+def _up_tag(value: str | None) -> list[float] | None:
+    """A run's `basir.up` tag ("0,1,0") as the cloud's up axis, None when absent or malformed."""
+    try:
+        up = [float(v) for v in (value or "").split(",")]
+    except ValueError:
+        return None
+    return up if len(up) == 3 and any(up) else None
 
 
 def _load_run_cloud(tracking_uri: str, run_id: str) -> bytes:
