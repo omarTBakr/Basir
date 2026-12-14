@@ -104,6 +104,9 @@ class Settings(BaseModel):
         description="Give up on a Claude call after this long (the local picture check keeps llm_timeout_s)",
     )
     anthropic_max_retries: int = Field(default=1, ge=0, description="Retries of a failed Claude call")
+    llm_fallback_local: bool = Field(
+        default=True, description="When Claude fails, answer with the local LLM (llm_provider=anthropic, docs/47)"
+    )
     llm_url: str = Field(default="http://127.0.0.1:18085", description="llama.cpp server (OpenAI-compatible API)")
     llm_model: str = Field(default="gemma-4-e4b", description="Model name sent to the LLM server (its alias)")
     llm_max_tokens: int = Field(default=400, ge=16, description="Longest answer, in tokens")

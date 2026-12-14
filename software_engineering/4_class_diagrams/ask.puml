@@ -4,7 +4,7 @@ title Ask (as built): basir/ask and basir/api/ask.py
 
 package "basir.api.ask" {
   class AskServices <<dataclass>> {
-    llm: LLMClient
+    llm: ChatLLM  (make_llm: LLM_PROVIDER)
     speech: SpeechClient
     locator: Locator
     settings: Settings
@@ -45,11 +45,27 @@ package "basir.ask" {
     -_answer()  (≤ 2 tool rounds)
     -_speak()
   }
+  interface ChatLLM {
+    model
+    +health(): bool
+    +stream(messages, tools, tool_choice): events
+  }
   class LLMClient {
     base_url, model, max_tokens, timeout_s
     +health(): bool
     +request_body(messages, tools)
     +stream(messages, tools): events
+  }
+  class ClaudeClient {
+    model (claude-haiku-5-5), timeout 15 s, 1 retry
+    +request(messages, tools, tool_choice)
+    +stream(...): events
+  }
+  class FallbackClient {
+    primary: ClaudeClient
+    fallback: LLMClient (local Gemma)
+    answered_by
+    +stream(...): primary, else fallback\n(only before anything was said; docs/47)
   }
   class TextDelta
   class ToolCall {
@@ -133,13 +149,18 @@ package "basir.ask" {
   }
 }
 
-AskServices --> LLMClient
+AskServices --> ChatLLM
+LLMClient ..|> ChatLLM
+ClaudeClient ..|> ChatLLM
+FallbackClient ..|> ChatLLM
+FallbackClient --> ClaudeClient
+FallbackClient --> LLMClient
 AskServices --> SpeechClient
 AskServices --> Locator
 AskServices ..> AskSession : creates
 routes --> AskServices : app.state.ask
 routes ..> Question
-AskSession --> LLMClient
+AskSession --> ChatLLM : NO_LLM said when it fails
 AskSession --> SpeechClient : speaker
 AskSession --> Locator
 AskSession ..> SentenceBuffer

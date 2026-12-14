@@ -103,7 +103,10 @@ function render() {
   }
 }
 
-function setState(next) { state = next; cues.mute(next); render(); }
+function setState(next) {
+  state = next; cues.mute(next); render();
+  window.dispatchEvent(new CustomEvent("basir-ask-state", { detail: { state: next } }));  // phone.js waits to warn
+}
 
 function showAnswer(text) { $("ask-answer").textContent = text; $("overlay-answer").textContent = text; }
 // Where the object was seen: the keyframe (mask + box drawn by the laptop) and how long ago.
