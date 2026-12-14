@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from basir.spatial.directions import directions
+from basir.spatial.directions import clock_hour, directions, steps
 from basir.spatial.locate3d import box_mask, mask_position
 
 K = np.array([[500.0, 0, 320], [0, 500.0, 240], [0, 0, 1]])
@@ -67,9 +67,13 @@ def test_the_box_fallback_is_its_central_half() -> None:
 @pytest.mark.parametrize(
     ("target", "bearing", "words"),
     [
-        ([3.0, 0.0, 1.4], 0, "straight ahead, about 3 m away, at about the height of your phone"),
-        ([0.0, -2.0, 1.4], 90, "about 90° to your right, about 2.0 m away"),
-        ([0.0, 2.0, 1.4], -90, "about 90° to your left"),
+        (
+            [3.0, 0.0, 1.4],
+            0,
+            "straight ahead, at 12 o'clock, about 4 steps away (3 m), at about the height of your phone",
+        ),
+        ([0.0, -2.0, 1.4], 90, "at 3 o'clock, to your right, about 3 steps away (2.0 m)"),
+        ([0.0, 2.0, 1.4], -90, "at 9 o'clock, to your left"),
         ([-2.0, 0.0, 1.4], 180, "behind you"),
         ([1.0, -1.0, 0.9], 45, "lower than your phone"),
         ([1.0, 0.0, 0.2], 0, "near the floor"),
@@ -80,6 +84,19 @@ def test_directions_in_a_z_up_world(target: list[float], bearing: float, words: 
     d = directions(target, Z_UP_FACING_X, up=(0, 0, 1))
     assert abs((d.bearing_deg - bearing + 180) % 360 - 180) < 1
     assert words in d.text
+
+
+@pytest.mark.parametrize(
+    ("bearing", "hour"), [(0, 12), (14, 12), (16, 1), (-15.1, 11), (45, 2), (150, 5), (180, 6), (-180, 6), (-90, 9)]
+)
+def test_bearings_become_clock_hours(bearing: float, hour: int) -> None:
+    assert clock_hour(bearing) == hour
+
+
+def test_distances_become_steps_and_the_page_gets_both() -> None:
+    assert [steps(m) for m in (0.1, 0.7, 2.0, 3.5)] == [1, 1, 3, 5]
+    d = directions([0.0, -2.0, 1.4], Z_UP_FACING_X, up=(0, 0, 1)).as_dict()
+    assert d["clock"] == 3 and d["steps"] == 3 and d["bearing_deg"] == pytest.approx(90, abs=1)
 
 
 def test_directions_in_a_y_up_world_and_next_to_you() -> None:

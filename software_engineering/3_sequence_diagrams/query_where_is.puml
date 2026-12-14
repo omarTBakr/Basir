@@ -81,7 +81,7 @@ opt attributes or near, and the best two distinct candidates within 0.2
 end
 loc -> loc : choose(): best + others > 0.5 m away in the same world\n(no positions: pick(), ≥ 2 min apart)
 loc -> poses : current_pose(from_device) (≤ 30 s old)
-loc -> loc : directions() only if the pose is in the sighting's world:\nbearing, distance, height → "about 30° to your right, 2.1 m"
+loc -> loc : directions() only if the pose is in the sighting's world:\nbearing, distance, height → "at 1 o'clock, to your right,\nabout 3 steps away (2.1 m)" (docs/46: clock hour, steps)
 alt nothing passes 0.35
   loc --> ask : FindResult(not_found)
   ask -> llm : tool result
@@ -89,13 +89,13 @@ alt nothing passes 0.35
 else found
   loc --> ask : FindResult(found, sightings[, described, checked, why])
   ask -> llm : tool result (how long ago, device, scores, check; no ids or boxes)
-  ask -> links : url(best sighting, phrase)
+  ask -> links : url(best sighting, phrase), only with a keyframe
   links -> links : sign (HMAC, 24 h);\nprefetch(): start render_sighting
   links -> gpu : segment(keyframe, box) (SAM 2.1 tiny)
   ask --> ui : {"type": "sighting", seen, image, position, directions}
   ask -> map : on_sighting → add_marker(device in the same world)
   map --> ui : {"type": "marker"} → sphere + label in the 3D map
-  llm --> ask : "It is about two metres away, a bit to your right,\nlower than your phone. Seen 3 minutes ago."
+  llm --> ask : "It is at 1 o'clock, about three steps away, lower than\nyour phone. Seen 3 minutes ago. The tones will lead the way."\n(never "on the screen": the user may not see it)
   ask --> ui : answer text + speech
   ui -> links : GET /memory/sighting.jpg?…&s=signature
   links --> ui : keyframe with the mask and box\n(already rendered, or awaited)

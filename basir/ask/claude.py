@@ -2,8 +2,9 @@
 
 `AskSession` builds OpenAI-shaped messages for llama.cpp; `ClaudeClient` turns them into a Messages API request
 and the streamed answer back into the same `TextDelta`, `ToolCall` and `Finished`, so the session does not know
-which LLM answered. Only question text and `find_object` results go out; the picture check (images) stays on the
-local Gemma (docs/24).
+which LLM answered. Text goes out (the conversation, the system prompts with the names Basir knows, and tool
+results); pictures, faces, audio and positions never do: the picture check stays on the local Gemma (docs/24,
+"What goes to the cloud").
 
 - Thinking off, at effort `low` (the same latency choice as Gemma's `enable_thinking: false`): Claude Sonnet 5.5
   takes `between_tools` (its way of saying off), Claude Haiku 5.5 takes `disabled` and refuses `between_tools`.
@@ -67,17 +68,18 @@ class ClaudeClient:
     def __init__(
         self,
         api_key: str,
-        model: str = "claude-sonnet-5-5",
+        model: str = "claude-haiku-5-5",
         max_tokens: int = 400,
-        timeout_s: float = 60.0,
+        timeout_s: float = 15.0,
         effort: str = "low",
         client: Any = None,
+        max_retries: int = 1,
     ) -> None:
         self.model = model
         self.max_tokens = max_tokens
         self.effort = effort
         self._has_key = bool(api_key)
-        self._client = client or anthropic.AsyncAnthropic(api_key=api_key, timeout=timeout_s, max_retries=2)
+        self._client = client or anthropic.AsyncAnthropic(api_key=api_key, timeout=timeout_s, max_retries=max_retries)
         self._turns: dict[str, list[Any]] = {}  # first tool-call id → that assistant turn's content blocks
         self.last_usage: dict[str, int] = {}
 

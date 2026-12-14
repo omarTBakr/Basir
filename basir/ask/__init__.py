@@ -44,12 +44,16 @@ __all__ = [
 def make_llm(settings: Any, **overrides: Any) -> ChatLLM:
     """The Ask LLM `settings.llm_provider` names: Claude (anthropic) or the local llama.cpp server.
 
-    `overrides`: max_tokens, timeout_s (both) and temperature (llama.cpp only; Claude Sonnet 5.5 refuses it).
+    `overrides`: max_tokens, timeout_s (both) and temperature (llama.cpp only; the Claude client never sends it).
+    Claude gets its own, shorter timeout and fewer retries: a slow cloud should not leave a blind user waiting.
     """
     max_tokens = overrides.get("max_tokens", settings.llm_max_tokens)
-    timeout_s = overrides.get("timeout_s", settings.llm_timeout_s)
     if settings.llm_provider == "anthropic":
         key = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else ""
-        return ClaudeClient(key, settings.anthropic_model, max_tokens, timeout_s)
+        timeout = overrides.get("timeout_s", settings.anthropic_timeout_s)
+        return ClaudeClient(
+            key, settings.anthropic_model, max_tokens, timeout, max_retries=settings.anthropic_max_retries
+        )
+    timeout_s = overrides.get("timeout_s", settings.llm_timeout_s)
     extra = {"temperature": overrides["temperature"]} if "temperature" in overrides else {}
     return LLMClient(settings.llm_url, settings.llm_model, max_tokens, timeout_s, **extra)

@@ -98,3 +98,14 @@ def test_the_push_script_pushes_only_changed_prompts(capsys: pytest.CaptureFixtu
         and "basir/prompts.py at" in created["ask-teach-ar"]["commit_message"]
     )
     assert len(everything) == sum(len(t) for t in PROMPTS.values())
+
+
+def test_spoken_answers_never_send_a_blind_user_to_the_screen() -> None:
+    """docs/46: the answer is spoken; the only mention of the screen is the rule not to mention it."""
+    for lang, banned, rule in (
+        ("en", ("is on the screen", "screen shows", "arrows on the screen"), "never mention the screen"),
+        ("ar", ("على الشاشة", "شاشة المستخدم", "الأسهم على"), "لا تذكر أبداً الشاشة"),
+    ):
+        text = code_text("ask-system", lang)
+        assert rule in text and not [b for b in banned if b in text], lang
+        assert ("clock" if lang == "en" else "عقارب الساعة") in text
