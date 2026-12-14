@@ -684,3 +684,26 @@ async def test_say_speaks_a_line_after_the_answer_and_it_counts_as_an_echo() -> 
     await asyncio.sleep(0.01)
     assert sent_muted == []  # text-only sessions get the event text, not a voice
     assert "<pcm>" in _types(sent)
+
+
+class NoPictureLocator:
+    async def find(self, phrase: str, since_minutes: Any = None, phrase_en: Any = None, from_device: Any = None) -> Any:
+        sighting = Sighting(5, "phone-a", "", 0.9, seen="5 seconds ago")  # an object sighting, no keyframe
+        return FindResult(phrase, "found", "Seen.", [sighting], phrase_en="lamp")
+
+
+async def test_a_sighting_without_a_keyframe_gets_no_picture_link() -> None:
+    llm = ScriptedLLM(
+        [ToolCall("c1", "find_object", '{"phrase": "lamp", "phrase_en": "lamp"}'), Finished("tool_calls")],
+        [TextDelta("Near the desk."), Finished("stop")],
+    )
+    sent: list[Any] = []
+
+    async def send(event: Any) -> None:
+        sent.append(event)
+
+    session = AskSession(llm, NoPictureLocator(), send, sighting_url=lambda s, phrase: "/memory/sighting.jpg?k=")
+    await session.ask("where is the lamp")
+    await session.wait()
+    sighting = next(e for e in sent if isinstance(e, dict) and e["type"] == "sighting")
+    assert "image" not in sighting  # 2026-12-14: an empty keyframe id gave a link that failed with a 500

@@ -209,3 +209,33 @@ def test_the_screen_s_video_gets_its_stream_once_and_plays_by_itself() -> None:
     flip = script[script.index("async function flip()") : script.index('$("overlay-flip").addEventListener')]
     assert "openFacing(" in flip and "showStream(" in flip and "finally" in flip
     assert "NotReadableError" in script and "CAMERA_TRIES" in script  # the other camera is retried, not given up
+
+
+def test_a_one_camera_phone_never_switches_by_itself() -> None:
+    """2026-12-14: the automatic front look every 8 s made the realme's picture switch back and forth."""
+    script = (Path(__file__).parents[1] / "basir" / "api" / "phone" / "phone.js").read_text()
+    assert "FRONT_EVERY_MS" not in script and "alternate" not in script
+    assert not [line for line in script.splitlines() if "setInterval" in line and "peek(" in line]
+    assert 'front.mode = "flip"' in script and '"front-flip":' in script
+    peek = script[script.index("async function peek(") : script.index("async function enrolOwner(")]
+    assert peek.count("look: true") == 2  # the laptop does not greet on a look
+    enrol = script[script.index("async function enrolOwner(") : script.index("function onOwner(")]
+    assert 'front.mode === "flip") await peek(ENROL_MS, true)' in enrol  # only when the user asks
+
+
+def test_a_look_is_not_logged_or_greeted_as_a_flip(client: Any) -> None:
+    app = client.app
+    flips: list[tuple[str, str, bool]] = []
+    people = app.state.ingest.people
+    app.state.ingest.people = SimpleNamespace(
+        flipped=lambda device, facing, look=False: flips.append((device, facing, look)), offer=lambda *a, **k: False
+    )
+    try:
+        with client.websocket_connect("/ws/stream/p8") as ws:
+            ws.send_text(json.dumps({"type": "camera", "facing": "front", "look": True}))
+            assert json.loads(ws.receive_text()) == {"type": "camera", "facing": "front"}
+            ws.send_text(json.dumps({"type": "camera", "facing": "back"}))
+            ws.receive_text()
+        assert flips == [("p8", "front", True), ("p8", "back", False)]
+    finally:
+        app.state.ingest.people = people

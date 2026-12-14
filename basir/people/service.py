@@ -434,9 +434,12 @@ class PeopleService:
 
     # --- the camera in use (docs/43, 2026-12-14) --------------------------------------------------
 
-    def flipped(self, device: str, facing: str) -> None:
-        """The phone now streams its `facing` camera; on the front one Basir says once that it sees the owner."""
+    def flipped(self, device: str, facing: str, look: bool = False) -> None:
+        """The phone now streams its `facing` camera; on the front one Basir says once that it sees the owner. A short
+        `look` (learning the owner's face from the back camera) is not a flip: no greeting."""
         self.facing[device] = facing
+        if look:
+            return
         if facing == "front":
             self.greet.add(device)
         else:

@@ -17,9 +17,10 @@ as someone sitting beside you or walking with you, while the back camera keeps l
 - **Both cameras, or one at a time:** the phone first tries to open both cameras at once.
   - It keeps both only when the front picture is not black, the back camera is still live and the back picture is
     still moving. Many Android phones refuse a second camera, and the browser then stops or freezes the first.
-  - **Otherwise it alternates.** Every 8 s the back camera stops and the front camera looks for about 1.2 s (two
-    or three pictures). Then the back camera reopens.
-  - It never switches while Basir is hearing you, thinking, speaking or guiding, so directions never stall.
+  - **Otherwise the front camera runs only when you press Flip** ([43](43-camera-flip.md)). Your face is learnt at
+    the first flip. "Learn my face again" from the back camera takes one short look (about 4 s).
+  - Until 2026-12-14 the phone alternated instead: every 8 s it stopped the back camera and looked with the front one.
+    On the realme each look took about 4 s, so the picture kept switching. That is gone ([45](45-owner-name-and-versioned-prompts.md#the-camera-kept-switching)).
   - The settings line says which of the two modes the phone uses.
 - **AR mode:** WebXR owns the back camera. Without a second camera the option is not available in AR mode; use
   Camera mode.
@@ -64,7 +65,7 @@ detector, which is already loaded.
   - and in view for `UNSURE_ASK_AFTER_S` (2 s).
 
   It asks at most once every `UNSURE_ASK_COOLDOWN_S` (2 min), never while answering, guiding or waiting for an
-  answer about a person:
+  answer about a person. While guiding it still checks, once every 2 s, and asks once guidance ends:
   - "I'm not sure what this is in front of you. What is it?"
   - With a weak guess: "Is this a kettle, or something else?"
 - **Your answer** ("it's my blood pressure monitor", «ده جهاز الضغط») calls `name_object`.
@@ -111,15 +112,13 @@ events from it, with the language chosen in between.
 | `UNSURE_ASK_COOLDOWN_S` | `120` | At most one such question this often |
 | `TAUGHT_MATCH` | `0.85` | SigLIP 2 cosine at which a crop is an object you taught |
 
-The front camera's timing is on the phone (`basir/api/phone/phone.js`): `FRONT_HZ` 2 (both cameras), `FRONT_EVERY_MS`
-8000 and `FRONT_LOOK_MS` 1200 (one at a time), and `ENROL_MS` 4000.
+The front camera's timing is on the phone (`basir/api/phone/phone.js`): `FRONT_HZ` 2 (both cameras) and `ENROL_MS`
+4000 (learning your face).
 
 ## Limits and next steps
 
 - **Whether the realme runs both cameras at once is not known yet.** The phone decides by itself and says which
   mode it uses; the live test shows it.
-- **Alternating costs the back camera about 1.5 to 2 s every 8 s.** Colour-only tracking survives a gap that short,
-  since a tracker is lost only after 3 s.
 - **Unsure objects need a noun list.** A thing the catalogue has a noun for but OWLv2 scores low is "unsure" too.
   The guess phrasing covers that.
 - **Naming a whole object by appearance (SigLIP 2) is approximate.** Two similar mugs can match each other. The

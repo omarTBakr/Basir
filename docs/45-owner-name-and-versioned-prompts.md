@@ -65,6 +65,48 @@ takes about 1.5 s at most. The owner chose to keep it local. So the llama contai
 up for that check only. The Console's status dot reads **Picture check** instead of **LLM** when the chat runs on
 Claude. With `LLM_PROVIDER=local`, the same server answers the chat too, as before.
 
+## The camera kept switching
+
+In the realme session at 14:28, the picture kept going from the back camera to the front one and back. The
+option "Use the front camera for faces" was on, and the realme runs one camera at a time, so the page alternated.
+Every 8 s it stopped the back camera and looked with the front one. Opening the cameras is slow on this phone, so
+each look took about 4 s. Each look also told the laptop "front", which took it for a flip, so Basir said "I can see
+you" again and again (14:32:10, 14:32:41, 14:33:20).
+
+**Now** (the user's choice) a one-camera phone never switches by itself:
+- the front camera runs only when you press **Flip**;
+- your face is learnt at the first flip;
+- the settings line says "This phone runs one camera at a time: press Flip to use the front camera".
+
+The one short look left is "Learn my face again" from the back camera. It is marked `{"type": "camera", "look":
+true}`, so the laptop pauses tracking but neither greets nor logs a flip. Phones that run both cameras keep the
+silent front check.
+
+Checked in Chrome against the real server, with a fake phone whose cameras cannot run together. Left alone for 25 s,
+the page sent no camera message, and Flip still worked both ways.
+
+## Why Basir did not ask about unsure objects
+
+The same log has no object check at all. The timeline:
+- Guidance was on from 14:29:47 until the phone disconnected at 14:34:36: three guided searches, each running up to
+  its 120 s timeout.
+- `TeachService.offer` returned at once while guiding.
+- Before that, the phone was on the front camera, and objects are only checked on the back camera.
+
+**Now** (the user's choice) objects are checked while guiding too, at `GUIDING_CHECK_HZ` (0.5 a second instead of
+1), so guidance keeps its GPU time. The question still waits until guidance ends: an object that stayed centred and
+near is asked about straight away then.
+
+Two log lines make the timeline visible next time:
+- "Guidance for … to … ended after … s (timeout | gone | stopped | replaced)";
+- "Asked … about an object it is not sure of (guess …, … m)".
+
+## A picture link without a picture
+
+The same log has a 500 on `/memory/sighting.jpg?k=&…`. An object sighting with no keyframe was given a picture
+link, and the empty id reached Postgres as a uuid. Now the answer leaves out the image for such a sighting, and the
+route returns 404 for an empty id.
+
 ## Tests
 
 - `tests/test_memory_store.py`: the name round-trip, and a name kept when the face is learnt again (Postgres).
@@ -77,3 +119,9 @@ Claude. With `LLM_PROVIDER=local`, the same server answers the chat too, as befo
 - `tests/test_prompts.py`: every registry prompt is served from the code without Langfuse, and a Langfuse version is
   served. A broken placeholder falls back to the code's text. The push script pushes only the changed prompts.
 - `tests/test_ui.py`: the Dashboards table lists every prompt.
+- `tests/test_camera_flip.py`: no automatic look remains in phone.js; a `look` is passed on and not taken for a flip.
+- `tests/test_teach.py`:
+  - while guiding, objects are checked every 2 s;
+  - a steady object is asked about once guidance ends;
+  - a look to learn the face is not greeted.
+- `tests/test_ask.py`, `tests/test_memory.py`: no picture link without a keyframe; an empty id gets a 404.

@@ -157,6 +157,22 @@ async def test_the_owner_is_never_asked_about_but_shown_as_you() -> None:
     assert [(f["kind"], f["camera"]) for f in live["faces"]] == [("owner", "front")]
 
 
+async def test_a_look_to_learn_the_face_is_not_a_flip() -> None:
+    ask, store = FakeAsk(), OwnerStore()
+    store.faces_of["p1"] = [OWNER]
+    store.names["p1"] = {"name": "Omar", "name_asked": None}
+    svc = service(ask, store)
+    t0 = time.time()
+    svc.flipped("p1", "front", look=True)  # Learn my face from the back camera: one short look
+    for i in range(3):
+        await see(svc, [face(OWNER)], t0 + i, "front")
+    assert ask.said == [] and svc.facing["p1"] == "front"
+    svc.flipped("p1", "back", look=True)
+    svc.flipped("p1", "front")  # a real flip still greets once
+    await see(svc, [face(OWNER)], t0 + 5, "front")
+    assert len(ask.said) == 1
+
+
 async def test_after_a_flip_basir_says_once_that_it_sees_you() -> None:
     from basir.people.service import OWNER_LINE
 
@@ -450,6 +466,34 @@ async def test_no_question_about_an_object_off_centre_far_or_while_busy() -> Non
     far.first = t0 - 10
     await svc._maybe_ask("p1", svc.phones["p1"], ROOT, "w1", t0 + 6)
     assert ask.said == []
+
+
+async def test_while_guiding_objects_are_checked_slowly_and_asked_about_once_guidance_ends() -> None:
+    from basir.teach.service import GUIDING_CHECK_HZ
+
+    ask = FakeAsk()
+    svc = teach(ask)
+    guiding = {"p1"}
+    svc.guiding = lambda device: device in guiding
+    started: list[float] = []
+
+    async def no_check(*args: Any) -> None:  # the GPU check itself is tested elsewhere: only count the offers
+        started.append(args[-1])
+        svc.phones["p1"].checking = False
+
+    svc._check = no_check  # type: ignore[method-assign]
+    t0 = time.time()
+    for i in range(10):  # 5 s of frames at 2 a second while guiding
+        svc.offer("p1", ROOT, SimpleNamespace(received_wall=t0 + i * 0.5), "w1")
+        await asyncio.sleep(0)
+    assert len(started) == 3 and started[1] - started[0] >= 1 / GUIDING_CHECK_HZ  # checked, but at 0.5 a second
+    # an unnamed object seen on the way (checks 2 s apart while guiding): not asked about while guiding
+    for i in range(4):
+        await check(svc, t0 + 10 + i * 2, [WIDE], [MONITOR])
+    assert ask.said == []
+    guiding.clear()  # guidance ended: the object, still in view and steady all along, is asked about at once
+    await check(svc, t0 + 18, [WIDE], [MONITOR])
+    assert ask.said == [GUESS_LINE["en"].format(guess="kettle")]
 
 
 async def test_naming_the_object_and_finding_it_again() -> None:

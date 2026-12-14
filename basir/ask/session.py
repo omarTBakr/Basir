@@ -454,7 +454,7 @@ class AskSession:
             event["position"] = best.position
         if best.directions:
             event["directions"], event["direction"] = best.directions, best.direction
-        if self.sighting_url is not None:
+        if self.sighting_url is not None and best.keyframe_id:  # an object sighting may have no keyframe picture
             event["image"] = self.sighting_url(best, result.phrase)
         if self.on_sighting is not None:
             try:

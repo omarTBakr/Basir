@@ -150,6 +150,8 @@ async def sighting_image(request: Request, k: str, b: str, p: str, e: int, s: st
     links: SightingLinks = app.state.sighting_links
     if not links.verify(k, b, p, e, s):
         raise HTTPException(403, "this link is not valid or has expired")
+    if not k:  # a sighting without a keyframe (links made before 2026-12-14): nothing to draw on
+        raise HTTPException(404, "this sighting has no picture")
     if links.renderer is None:
         raise HTTPException(503, "the keyframe memory is off")
     jpeg = await links.image(k, b, p)

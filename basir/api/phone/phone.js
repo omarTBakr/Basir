@@ -59,7 +59,7 @@
       "people-new-face": "Someone new", "people-stream-off": "Start the camera first.", "front-badge": "Front camera · faces only",
       front: "Front camera for faces", "front-help": "The selfie camera also looks for people next to you. Its pictures are only checked for faces: never saved, mapped or recorded.",
       "front-use": "Use the front camera", "front-enrol": "Learn my face again", "front-starting": "Opening the front camera…",
-      "front-both": "Both cameras run at once.", "front-alternate": "This phone runs one camera at a time: the front camera looks for about a second every few seconds (never while Basir speaks or guides).",
+      "front-both": "Both cameras run at once.", "front-flip": "This phone runs one camera at a time: press Flip to use the front camera.",
       "front-ar": "Not available in AR mode on this phone: use Camera mode.", "front-off": "Off.", "front-refused": "The front camera could not be opened.",
       "flip-front": "Front camera", "flip-back": "Back camera", "flip-failed": "Could not switch cameras.",
       "owner-learning": "Learning your face: hold the phone in front of your face.", "owner-ok": "Your face is learnt: Basir never asks about you.", "owner-failed": "Could not learn your face. Try again in good light.",
@@ -104,7 +104,7 @@
       "people-new-face": "شخص جديد", "people-stream-off": "شغّل الكاميرا أولًا.", "front-badge": "الكاميرا الأمامية · للوجوه فقط",
       front: "الكاميرا الأمامية للوجوه", "front-help": "تبحث كاميرا السيلفي أيضاً عن الأشخاص بجانبك. صورها تُفحص للوجوه فقط: لا تُحفظ ولا تُسجَّل.",
       "front-use": "استخدم الكاميرا الأمامية", "front-enrol": "تعلّم وجهي من جديد", "front-starting": "جارٍ فتح الكاميرا الأمامية…",
-      "front-both": "الكاميرتان تعملان معاً.", "front-alternate": "هذا الهاتف يشغّل كاميرا واحدة في كل مرة: تنظر الكاميرا الأمامية نحو ثانية كل بضع ثوانٍ (ولا تفعل أثناء كلام بصير أو إرشاده).",
+      "front-both": "الكاميرتان تعملان معاً.", "front-flip": "هذا الهاتف يشغّل كاميرا واحدة في كل مرة: اضغط زر التبديل لاستخدام الكاميرا الأمامية.",
       "front-ar": "غير متاحة في وضع الواقع المعزز على هذا الهاتف: استخدم وضع الكاميرا.", "front-off": "متوقفة.", "front-refused": "تعذّر فتح الكاميرا الأمامية.",
       "flip-front": "الكاميرا الأمامية", "flip-back": "الكاميرا الخلفية", "flip-failed": "تعذّر تبديل الكاميرا.",
       "owner-learning": "أتعلّم وجهك: امسك الهاتف أمام وجهك.", "owner-ok": "تعلّمت وجهك: لن يسأل بصير عنك.", "owner-failed": "تعذّر تعلّم وجهك. حاول مرة أخرى في إضاءة جيدة.",
@@ -579,14 +579,15 @@
 
   // ---- front camera for faces (docs/42) -----------------------------------------
   // The selfie camera's frames go to the laptop's face check only (header `camera: "front"`): never mapped,
-  // remembered or recorded. Both cameras at once when the phone allows it; otherwise the back camera hands over to
-  // the front one for about a second every FRONT_EVERY_MS, never while Basir hears, thinks, speaks or guides.
+  // remembered or recorded. Both cameras at once when the phone allows it. A phone that runs one camera at a time
+  // ("flip" mode, 2026-12-14) never switches by itself: the front camera runs only when the user presses Flip, or
+  // for one look when they ask to learn their face. (The old automatic look every 8 s made the picture switch back
+  // and forth, about 4 s each time on the realme.)
   // The first time, Basir learns the owner's face (frames marked `enrol`), so it never asks about the holder.
-  const FRONT_HZ = 2, FRONT_EVERY_MS = 8000, FRONT_LOOK_MS = 1200, ENROL_WAIT_MS = 2500, ENROL_MS = 4000;
+  const FRONT_HZ = 2, ENROL_WAIT_MS = 2500, ENROL_MS = 4000;
   const front = { want: localStorage.getItem("basir-front") === "1", mode: null, stream: null, video: null, canvas: null,
     timer: null, switching: false, seq: 0, enrolling: false, enrolFrames: false };
   const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
-  const frontQuiet = () => !window.BasirGuide && !["hearing", "thinking", "speaking"].includes(window.BasirAskState?.() || "idle");
   const openFront = () => openFacing("front");
   const setFrontStatus = (key) => { $("front-status").textContent = key ? t(key) : ""; };
 
@@ -638,22 +639,23 @@
       if (s && front.mode !== "both") s.getTracks().forEach((tr) => tr.stop());
       if (mode === "camera" && !backLive()) await restoreCamera();
       if (mode !== "camera") { setFrontStatus("front-ar"); return; }
-      front.mode = "alternate";
-      front.timer = setInterval(() => { if (frontQuiet() && !front.enrolling && facing === "back") peek(FRONT_LOOK_MS, false); }, FRONT_EVERY_MS);
+      front.mode = "flip";  // no automatic looks: Flip (or Learn my face) opens the front camera
     }
-    setFrontStatus(front.mode === "both" ? "front-both" : "front-alternate");
+    setFrontStatus(front.mode === "both" ? "front-both" : "front-flip");
     $("front-enrol").hidden = false;
-    window.BasirStream.send({ type: "owner" });  // answered with {"type": "owner", "enrolled"}: learn it if not
+    // answered with {"type": "owner", "enrolled"}: learn it if not. In flip mode the face is learnt at the first flip.
+    if (front.mode === "both" || facing === "front") window.BasirStream.send({ type: "owner" });
   }
 
-  // One camera at a time: stop the back camera, look with the front one for `ms`, then reopen the back one.
+  // One camera at a time, only when the user asks to learn their face from the back camera: stop the back camera,
+  // look with the front one for `ms`, then reopen the back one. Marked `look`, so the laptop does not greet.
   async function peek(ms, enrol) {
     if (front.switching || mode !== "camera" || !stream) return;
     front.switching = true;
     let s = null;
     for (let i = 0; busy && i < 50; i++) await pause(20);
     try {
-      window.BasirStream.send({ type: "camera", facing: "front" });  // docs/43: the tracker pauses, not lost
+      window.BasirStream.send({ type: "camera", facing: "front", look: true });  // docs/43: the tracker pauses
       stream.getTracks().forEach((tr) => tr.stop());
       s = await openFront();
       const v = await frontVideo(s);
@@ -668,7 +670,7 @@
       if (mode === "camera") {
         try { stream = await openCamera(); await showStream($("video"), stream); }
         catch (e) { stop(); fail(`Could not reopen the camera (${e.message}).`); }
-        window.BasirStream.send({ type: "camera", facing: "back" });
+        window.BasirStream.send({ type: "camera", facing: "back", look: true });
       }
       front.switching = false;
     }
@@ -681,7 +683,7 @@
     window.BasirStream.send({ type: "enrol_owner", start: true });  // Basir says to hold the phone up
     await pause(ENROL_WAIT_MS);
     if (facing === "front" || front.mode === "both") { front.enrolFrames = true; await pause(ENROL_MS); front.enrolFrames = false; }
-    else if (front.mode === "alternate") await peek(ENROL_MS, true);
+    else if (front.mode === "flip") await peek(ENROL_MS, true);  // the user asked: one look
     front.enrolling = false;
     window.BasirStream.send({ type: "enrol_owner", done: true });
   }
@@ -755,6 +757,7 @@
   $("overlay-flip").addEventListener("click", flip);
   window.addEventListener("basir-lang", applyFacing);
   // people.js (the People sheet): which camera streams, and "Learn my face again"
+  // canEnrol: "both", or "flip" (one look with the front camera), or already on the front camera
   window.BasirFront = { facing: () => facing, canEnrol: () => !!front.mode || facing === "front", enrol: () => enrolOwner() };
 
   // ---- WebXR AR: colour (camera-access), depth (depth-sensing), pose -------------

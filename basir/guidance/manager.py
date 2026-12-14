@@ -262,6 +262,16 @@ class GuidanceManager:
             if self.active.get(device) is active:
                 del self.active[device]
                 self._share()
+            ended = (
+                getattr(session, "why", None) or "replaced"
+            )  # timeout, gone, arrived, stopped, ...; else a new search
+            logger.info(
+                "Guidance for %s to %r ended after %.0f s (%s)",
+                device,
+                session.phrase,
+                time.time() - session.stats.started,
+                ended,
+            )
 
     def _record(self, device: str, event: dict[str, Any], frame: LiveFrame) -> None:
         if self.on_event is None:
