@@ -17,6 +17,7 @@ The voice loop, sentence buffer and answer-language line are ported from noteboo
 from typing import Any
 
 from basir.ask.claude import ClaudeClient
+from basir.ask.fallback import FallbackClient
 from basir.ask.language import LANGS, answer_language, script_lang
 from basir.ask.llm import ChatLLM, LLMClient, LLMError
 from basir.ask.session import AskSession
@@ -28,6 +29,7 @@ __all__ = [
     "AskSession",
     "ChatLLM",
     "ClaudeClient",
+    "FallbackClient",
     "FindResult",
     "LLMClient",
     "LLMError",
@@ -51,9 +53,14 @@ def make_llm(settings: Any, **overrides: Any) -> ChatLLM:
     if settings.llm_provider == "anthropic":
         key = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else ""
         timeout = overrides.get("timeout_s", settings.anthropic_timeout_s)
-        return ClaudeClient(
+        claude = ClaudeClient(
             key, settings.anthropic_model, max_tokens, timeout, max_retries=settings.anthropic_max_retries
         )
+        if not settings.llm_fallback_local:
+            return claude
+        # docs/47: when the cloud fails, the local Gemma (already up for the picture check) answers instead.
+        local = LLMClient(settings.llm_url, settings.llm_model, max_tokens, settings.llm_timeout_s)
+        return FallbackClient(claude, local)
     timeout_s = overrides.get("timeout_s", settings.llm_timeout_s)
     extra = {"temperature": overrides["temperature"]} if "temperature" in overrides else {}
     return LLMClient(settings.llm_url, settings.llm_model, max_tokens, timeout_s, **extra)

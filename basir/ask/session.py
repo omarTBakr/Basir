@@ -107,6 +107,12 @@ def _no_trace(kind: str, **data: Any) -> None:
 MAX_TOOL_ROUNDS = 2  # find_object, then the answer; a model that keeps calling tools is cut off
 # Spoken while the memory search runs (~1.5 s), so the user hears Basir about a second after asking.
 LOOKING = {"en": "Let me look.", "ar": "لحظة، أبحث."}
+# docs/47: said out loud when no LLM answers (the cloud and the local fallback both failed), so a blind user is not
+# left in silence.
+NO_LLM = {
+    "en": "Sorry, I can't answer right now: I can't reach the internet or my local model.",
+    "ar": "آسف، لا أستطيع الإجابة الآن: لا أصل إلى الإنترنت ولا إلى نموذجي المحلي.",
+}
 # Added to a locating question once an object was searched for, so "how do I get there?" or «ودّيني هناك»
 # searches for the object of the earlier answer instead of a movement word ("get-to", 2026-12-10 walk).
 FOLLOW_UP = {
@@ -281,6 +287,12 @@ class AskSession:
             logger.warning("Ask turn failed: %s", e)
             self.trace("turn_error", detail=f"llm: {e}")
             await self.send({"type": "error", "detail": "The language model is not answering. Is the llm service up?"})
+            sorry = NO_LLM.get(lang, NO_LLM["en"])  # say why the answer stopped, not silence
+            sentences.put_nowait(sorry)
+            sentences.put_nowait(None)
+            await self.send({"type": "done", "text": sorry, "lang": lang})
+            await speaker
+            await self.send({"type": "turn_end"})
         except Exception:  # one failed turn must not end the conversation
             logger.exception("Ask turn failed")
             self.trace("turn_error", detail="internal error (see the server log)")
@@ -395,7 +407,10 @@ class AskSession:
                         logger.info("Ask answer hit the token cap")
                 if recorded is not None:
                     tool_calls = [{"name": c.name, "arguments": c.arguments} for c in calls]
-                    recorded.update(output={"text": answer[said:], "tool_calls": tool_calls})
+                    output: dict[str, Any] = {"text": answer[said:], "tool_calls": tool_calls}
+                    if hasattr(self.llm, "answered_by"):  # docs/47: Claude, or the local fallback
+                        output["answered_by"] = self.llm.answered_by
+                    recorded.update(output=output)
             if not calls:
                 break
             messages.append(

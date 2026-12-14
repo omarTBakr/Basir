@@ -62,6 +62,9 @@
       "front-both": "Both cameras run at once.", "front-flip": "This phone runs one camera at a time: press Flip to use the front camera.",
       "front-ar": "Not available in AR mode on this phone: use Camera mode.", "front-off": "Off.", "front-refused": "The front camera could not be opened.",
       "flip-front": "Front camera", "flip-back": "Back camera", "flip-failed": "Could not switch cameras.",
+      "say-lost": "I lost the laptop. I will keep trying.", "say-back": "Connected to the laptop again.",
+      "say-battery": "The battery is low, {n} percent. Please plug the phone in.", "say-hot": "The phone is hot, so I am slowing down.",
+      "say-gave-up": "I lost the laptop for three minutes. Check the Wi-Fi, then tap Try again.",
       "owner-learning": "Learning your face: hold the phone in front of your face.", "owner-ok": "Your face is learnt: Basir never asks about you.", "owner-failed": "Could not learn your face. Try again in good light.",
     },
     ar: {
@@ -107,6 +110,9 @@
       "front-both": "الكاميرتان تعملان معاً.", "front-flip": "هذا الهاتف يشغّل كاميرا واحدة في كل مرة: اضغط زر التبديل لاستخدام الكاميرا الأمامية.",
       "front-ar": "غير متاحة في وضع الواقع المعزز على هذا الهاتف: استخدم وضع الكاميرا.", "front-off": "متوقفة.", "front-refused": "تعذّر فتح الكاميرا الأمامية.",
       "flip-front": "الكاميرا الأمامية", "flip-back": "الكاميرا الخلفية", "flip-failed": "تعذّر تبديل الكاميرا.",
+      "say-lost": "فقدت الاتصال باللابتوب. سأستمر في المحاولة.", "say-back": "عاد الاتصال باللابتوب.",
+      "say-battery": "البطارية منخفضة، {n} بالمئة. من فضلك اشحن الهاتف.", "say-hot": "الهاتف ساخن، لذلك سأبطئ.",
+      "say-gave-up": "فقدت الاتصال باللابتوب ثلاث دقائق. تحقق من الواي فاي ثم اضغط «حاول مرة أخرى».",
       "owner-learning": "أتعلّم وجهك: امسك الهاتف أمام وجهك.", "owner-ok": "تعلّمت وجهك: لن يسأل بصير عنك.", "owner-failed": "تعذّر تعلّم وجهك. حاول مرة أخرى في إضاءة جيدة.",
     },
   };
@@ -145,8 +151,36 @@
   };
   window.BasirWake = wake;
 
+  // ---- spoken and felt warnings (docs/47) ---------------------------------------------
+  // Basir's user may not see the screen, so the problems the screen shows are also said by the phone's own voice
+  // (it works with the laptop gone) and felt as a vibration pattern of their own. Each is said once when its state
+  // changes, never over Basir's own voice: it waits until Ask is idle. Muting Basir keeps only the vibration.
+  const BUZZ = { "say-lost": [300, 100, 300], "say-back": [60], "say-battery": [200, 100, 200, 100, 200],
+                 "say-hot": [500], "say-gave-up": [300, 100, 300, 100, 600] };
+  let askState = "idle", pendingSay = null;
+  window.addEventListener("basir-ask-state", (e) => {
+    askState = e.detail.state;
+    if (pendingSay && !["hearing", "thinking", "speaking"].includes(askState)) { const next = pendingSay; pendingSay = null; sayNow(next); }
+  });
+  function sayNow(text) {
+    if (store.get("basir-ask-muted") === "1" || !("speechSynthesis" in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = uiLang() === "ar" ? "ar-EG" : "en-US";
+    const voice = speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith(u.lang.slice(0, 2)));
+    if (voice) u.voice = voice;
+    speechSynthesis.speak(u);
+  }
+  function warnAloud(key, values = {}) {
+    let text = t(key);
+    for (const [k, v] of Object.entries(values)) text = text.replace(`{${k}}`, v);
+    try { navigator.vibrate?.(BUZZ[key] || [200]); } catch (e) { /* not supported */ }
+    if (["hearing", "thinking", "speaking"].includes(askState)) pendingSay = text;  // said when Basir is done
+    else sayNow(text);
+  }
+  window.BasirWarn = { warnAloud, BUZZ };
+
   // ---- battery and CPU load (Chrome on Android) ----------------------------------------
-  let battery = null, pressure = null;
+  let battery = null, pressure = null, saidLow = false, saidHot = false;
   if (navigator.getBattery) navigator.getBattery().then((b) => { battery = b; showHealth(); b.addEventListener("levelchange", showHealth); b.addEventListener("chargingchange", showHealth); }).catch(() => {});
   if ("PressureObserver" in window) {
     try { new PressureObserver((records) => { pressure = records[records.length - 1].state; showHealth(); }).observe("cpu", { sampleInterval: 2000 }); } catch (e) { /* not allowed here */ }
@@ -158,6 +192,9 @@
     const warn = [low ? `Battery low (${Math.round(battery.level * 100)}%): plug the phone in for long sessions.` : "",
                   hot ? "The phone is working hard (hot): the frame rate is lowered." : ""].filter(Boolean).join(" ");
     for (const id of ["warn", "overlay-warn"]) { $(id).textContent = warn; $(id).hidden = !warn; }
+    if (low && !saidLow) warnAloud("say-battery", { n: Math.round(battery.level * 100) });
+    if (hot && !saidHot) warnAloud("say-hot");
+    saidLow = Boolean(low); saidHot = hot;
   }
 
   const model = (navigator.userAgentData && navigator.userAgentData.platform) || (navigator.userAgent.match(/;\s*([^;)]+)\s+Build/) || [])[1] || "phone";
@@ -275,8 +312,11 @@
   }
 
   function reconnect() {
-    if (!reconnectStarted) reconnectStarted = performance.now();
-    if (performance.now() - reconnectStarted > RECONNECT_FOR_MS) { stop(); return fail("Lost the laptop for 3 minutes. Check the Wi-Fi and tap Try again."); }
+    if (!reconnectStarted) { reconnectStarted = performance.now(); warnAloud("say-lost"); }
+    if (performance.now() - reconnectStarted > RECONNECT_FOR_MS) {
+      warnAloud("say-gave-up");
+      stop(); return fail("Lost the laptop for 3 minutes. Check the Wi-Fi and tap Try again.");
+    }
     const delay = Math.min(10000, 1000 * 2 ** Math.floor((performance.now() - reconnectStarted) / 15000));
     setStreamText(t("reconnecting"));
     $("mode-text").textContent = "Reconnecting to the laptop… (the camera keeps running)";
@@ -286,6 +326,7 @@
       try {
         ws = await openSocket();
         reconnectStarted = 0;
+        warnAloud("say-back");
         $("mode-text").textContent = modeText();
         setStreamText(statusLine());
         if (recording) ws.send(JSON.stringify({ type: "record", on: true, session: recSession, walk: recWalk || undefined }));  // resume the same folder
