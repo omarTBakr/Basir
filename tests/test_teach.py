@@ -670,6 +670,7 @@ async def test_who_am_i_is_answered_from_the_owner_s_name() -> None:
     await session.wait()
     system = llm.calls[0][0][0]["content"]
     assert "not their name yet" in system and "remember_my_name" in system  # ask-owner-unknown
+    assert llm.calls[0][2] == "auto"  # answered from the prompt: no tool forced (Haiku then searched for nothing)
 
     store.names["p1"] = {"name": "Omar", "name_asked": None}
     svc.owner_names.clear()
@@ -708,3 +709,34 @@ async def test_the_answer_to_what_should_i_call_you_is_saved_with_remember_my_na
     assert store.names["p1"]["name"] == "Omar" and not svc.name_pending("p1")
     tool = next(e for e in sent if isinstance(e, dict) and e["type"] == "tool")
     assert tool["name"] == "remember_my_name" and tool["status"] == "remembered"
+
+
+def test_who_am_i_and_call_me_are_told_apart() -> None:
+    from basir.ask.tools import asks_self, names_self
+
+    for text in ["who am I?", "do you know me?", "what's my name?", "أنا مين؟", "مين انا", "اسمي ايه؟"]:
+        assert asks_self(text) and not names_self(text), text
+    for text in ["call me Sam", "my name is Omar", "اسمي عمر", "ناديني سامي"]:
+        assert names_self(text) and not asks_self(text), text
+    assert not asks_self("who is this?") and not names_self("where are my keys?")
+
+
+async def test_call_me_gets_the_name_hint_even_without_a_question() -> None:
+    from basir.ask import AskSession, NoMemoryYet
+    from basir.ask.llm import Finished, TextDelta
+    from tests.test_people import ScriptedLLM
+
+    store = OwnerStore()
+    store.faces_of["p1"] = [OWNER]
+    store.names["p1"] = {"name": "Omar", "name_asked": None}
+    svc = service(FakeAsk(), store)
+
+    async def send(event: Any) -> None:
+        pass
+
+    llm = ScriptedLLM([TextDelta("ok"), Finished("stop")])
+    session = AskSession(llm, NoMemoryYet(), send, device="p1", people=svc)
+    await session.ask("call me Sam")
+    await session.wait()
+    messages, _, choice = llm.calls[0]
+    assert choice == "required" and "remember_my_name" in messages[-1]["content"]  # straight to the right tool

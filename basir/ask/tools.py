@@ -152,6 +152,28 @@ def asks_people(text: str) -> bool:
     return bool(_PEOPLE.search(text or ""))
 
 
+# docs/45: the user asking who they are (answered from the prompt, no tool) or giving their own name.
+_SELF = re.compile(
+    r"\b(who am i|do you know (me|who i am)|what('s| is) my name|what do you call me)\b"
+    r"|(^|\s)(أنا مين|انا مين|مين أنا|مين انا|من أنا|من انا|تعرفني|اسمي ايه|اسمي إيه|ما اسمي)(\s|$|[؟?،,.])",
+    re.IGNORECASE,
+)
+_MY_NAME = re.compile(
+    r"\b(my name is|call me|i am called|i'm called)\b|(^|\s)(اسمي|ناديني|أنا اسمي|انا اسمي)(\s)",
+    re.IGNORECASE,
+)
+
+
+def asks_self(text: str) -> bool:
+    """True for "who am I?" and the like: the prompt knows the answer, no tool is needed."""
+    return bool(_SELF.search(text or ""))
+
+
+def names_self(text: str) -> bool:
+    """True when the user gives their own name ("call me Omar", "اسمي عمر")."""
+    return bool(_MY_NAME.search(text or "")) and not asks_self(text)
+
+
 class People(Protocol):
     """What the people tools call (basir.people.service.PeopleService)."""
 

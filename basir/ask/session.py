@@ -60,6 +60,8 @@ from basir.ask.tools import (
     asks_location,
     asks_object,
     asks_people,
+    asks_self,
+    names_self,
     run_people_tool,
     run_teach_tool,
     run_tool,
@@ -298,8 +300,11 @@ class AskSession:
         people = self.people
         pending = people is not None and self.device is not None and people.pending(self.device)
         about_people = people is not None and (asks_people(text) or pending)
-        name_pending = people is not None and self.device is not None and _name_pending(people, self.device)
-        about_people = about_people or name_pending
+        # docs/45: "call me Omar" answers like the name question; "who am I?" is answered from the prompt, no tool
+        name_pending = (
+            people is not None and self.device is not None and (_name_pending(people, self.device) or names_self(text))
+        )
+        about_people = (about_people and not asks_self(text)) or name_pending
         teach = self.teach
         object_pending = teach is not None and self.device is not None and teach.pending(self.device)
         about_object = teach is not None and (asks_object(text) or object_pending)

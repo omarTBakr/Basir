@@ -23,7 +23,11 @@ answer from.
   asks again at most once a day (`NAME_ASK_EVERY_S`). An unanswered question lapses after a minute.
 - **The answer.** While the question is open, the next question gets the `hint-name-pending` hint, and the people tools
   are required. A bare "Omar" therefore becomes `remember_my_name(name="Omar")`. "My name is …", "call me …",
-  "اسمي …" and "ناديني …" also work at any time, and count as people questions.
+  "اسمي …" and "ناديني …" (`names_self`) work at any time and get the same hint: without it Haiku first ran
+  `find_object`. "Who am I?" / «أنا مين؟» (`asks_self`) forces no tool: the prompt has the answer.
+- **Live check** (Haiku 5.5, the real store, the prompts served from Langfuse, a throwaway device): "who am I?" →
+  "I know your face, but I don't know your name yet. What should I call you?"; "call me Sam" → `remember_my_name`;
+  "who am I?" → "You're Sam, the owner of this phone"; «أنا مين؟» → «أنت Sam، صاحب الهاتف»; «اسمي سامي» → saved.
 - **The chat knows.** A phone session's system prompt gains a part about who is using the phone:
   - `ask-owner-known` ("The person using this phone is Omar, its owner …"), so "who am I?" is answered with the name;
   - `ask-owner-unknown` (Basir knows the face but not the name: it says so and asks).
