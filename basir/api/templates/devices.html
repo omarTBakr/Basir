@@ -32,7 +32,7 @@
       <summary>Advanced: pair by hand</summary>
       <p class="muted">For a client that can't ask to pair (a script, a test rig): create a token and paste it into the client. It is shown once.</p>
       <form class="inline" hx-post="/api/devices/pair" hx-target="#devices">
-        <input name="device" placeholder="device id, e.g. rig-1" required pattern="[A-Za-z0-9._\-]{1,64}">
+        <input name="device" aria-label="Device id" placeholder="device id, e.g. rig-1" required pattern="[A-Za-z0-9._\-]{1,64}">
         <button class="btn" type="submit">Create token</button>
       </form>
       <p class="muted" style="margin-top:10px">Stream endpoint: <code>{{ phone_url | replace("https://", "wss://") | replace("http://", "ws://") }}ws/stream/&lt;device-id&gt;?token=…</code></p>

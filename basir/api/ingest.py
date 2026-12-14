@@ -66,6 +66,7 @@ REPLACED = 4001  # a newer, authenticated connection from the same phone took ov
 TAKEOVER_TIMEOUT_S = 5.0
 AUTH_TIMEOUT_S = 10.0  # a LAN client must send its auth message this soon after connecting
 PHONE_PAGE = Path(__file__).parent / "phone"
+SHARED_ASSETS = frozenset({"tokens.css", "basir-logo-dark.svg"})  # served to phones from static/ (docs/50)
 JPEG_MAGIC = b"\xff\xd8"
 
 router = APIRouter()
@@ -207,6 +208,13 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
     app.include_router(guide_phone_router)
     app.mount("/phone", RevalidatedStaticFiles(directory=PHONE_PAGE), name="phone")
     app.mount("/static/ask", RevalidatedStaticFiles(directory=PHONE_PAGE.parent / "static" / "ask"), name="ask-assets")
+
+    @app.get("/static/{name}", include_in_schema=False)
+    def shared_asset(name: str) -> FileResponse:
+        """The Console's design tokens and logo, shared with the phone page (docs/50); nothing else in static/."""
+        if name not in SHARED_ASSETS:
+            raise HTTPException(404, "not found")
+        return FileResponse(PHONE_PAGE.parent / "static" / name, headers={"Cache-Control": "no-cache"})
 
     @app.get("/", include_in_schema=False)
     def phone_page(request: Request) -> FileResponse:

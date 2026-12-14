@@ -1,0 +1,79 @@
+/* Basir design tokens: one set of colours, spacing, radii and type sizes for the Console (static/style.css)
+   and the phone page (phone/index.html, served to phones at /static/tokens.css). docs/50.
+   Light is the default; [data-theme="dark"] on <html> switches to dark (the phone page is always dark).
+   Every text pair below passes WCAG AA (4.5:1) on --surface and --bg; --border-strong and --focus pass 3:1
+   for control edges and focus rings. Sizes are in rem so they follow the reader's font-size setting. */
+:root {
+  /* type */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Arabic", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-xs: 0.75rem;   /* 12 px */
+  --text-sm: 0.875rem;  /* 14 px */
+  --text-md: 1rem;      /* 16 px */
+  --text-lg: 1.125rem;  /* 18 px */
+  --text-xl: 1.375rem;  /* 22 px */
+  --text-2xl: 1.75rem;  /* 28 px */
+  --text-3xl: 3.5rem;   /* 56 px: the pairing code */
+  --leading: 1.5;
+
+  /* spacing: a 4 px grid */
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px;
+
+  /* shape */
+  --radius-sm: 6px; --radius: 10px; --radius-lg: 14px; --radius-xl: 20px; --radius-pill: 999px;
+  --tap: 48px;          /* the smallest touch target on the phone */
+  --tap-lg: 56px;       /* the phone's everyday buttons */
+  --ring: 3px;          /* focus ring width */
+  --dur: 0.18s;
+
+  /* colour: light */
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #eef0f3;
+  --text: #16181d;
+  --muted: #5a6170;
+  --border: #dcdfe5;
+  --border-strong: #868e9c;
+  --accent: #1d4ed8;
+  --accent-hover: #1e40af;
+  --accent-soft: #e3ebff;
+  --on-accent: #ffffff;
+  --danger: #dc2626;
+  --on-danger: #ffffff;
+  --focus: #1d4ed8;
+  --ok: #15803d;      --ok-bg: #dcfce7;
+  --failed: #b93d0a;  --failed-bg: #ffedd5;
+  --running: #1d4ed8; --running-bg: #e3ebff;
+  --pending: #5a6170; --pending-bg: #eef0f3;
+  --warn: #a14a06;    --warn-bg: #fef3c7;
+  --skipped: #6b7280;
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.08);
+  --shadow-2: 0 8px 28px rgba(16, 24, 40, 0.14);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0f1115;
+  --surface: #171a1f;
+  --surface-2: #21252c;
+  --text: #e8eaed;
+  --muted: #a3aab5;
+  --border: #2c313a;
+  --border-strong: #6b7382;
+  --accent: #7fb0ff;
+  --accent-hover: #a5c8ff;
+  --accent-soft: #1c2d4a;
+  --on-accent: #0b1220;
+  --danger: #dc2626;
+  --on-danger: #ffffff;
+  --focus: #fde047;
+  --ok: #4ade80;      --ok-bg: #12351f;
+  --failed: #fb923c;  --failed-bg: #3d2312;
+  --running: #7fb0ff; --running-bg: #1c2d4a;
+  --pending: #a3aab5; --pending-bg: #262a31;
+  --warn: #fbbf24;    --warn-bg: #3a2a0c;
+  --skipped: #8b93a1;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 -10px 40px rgba(0, 0, 0, 0.6);
+  color-scheme: dark;
+}

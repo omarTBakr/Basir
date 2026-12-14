@@ -47,6 +47,7 @@ window.BasirStrings = {
     "say-lost": "I lost the laptop. I will keep trying.", "say-back": "Connected to the laptop again.",
     "say-battery": "The battery is low, {n} percent. Please plug the phone in.", "say-hot": "The phone is hot, so I am slowing down.",
     "say-gave-up": "I lost the laptop for three minutes. Check the Wi-Fi, then tap Try again.",
+    "bubble-label": "Basir: always listening. Tap to stop an answer, or to mute the microphone.", "seen-where": "Where it was seen",
     "owner-learning": "Learning your face: hold the phone in front of your face.", "owner-ok": "Your face is learnt: Basir never asks about you.", "owner-failed": "Could not learn your face. Try again in good light.",
   },
   ar: {
@@ -95,6 +96,7 @@ window.BasirStrings = {
     "say-lost": "فقدت الاتصال باللابتوب. سأستمر في المحاولة.", "say-back": "عاد الاتصال باللابتوب.",
     "say-battery": "البطارية منخفضة، {n} بالمئة. من فضلك اشحن الهاتف.", "say-hot": "الهاتف ساخن، لذلك سأبطئ.",
     "say-gave-up": "فقدت الاتصال باللابتوب ثلاث دقائق. تحقق من الواي فاي ثم اضغط «حاول مرة أخرى».",
+    "bubble-label": "بصير: يستمع دائمًا. اضغط لإيقاف الإجابة أو لكتم الميكروفون.", "seen-where": "أين شوهد",
     "owner-learning": "أتعلّم وجهك: امسك الهاتف أمام وجهك.", "owner-ok": "تعلّمت وجهك: لن يسأل بصير عنك.", "owner-failed": "تعذّر تعلّم وجهك. حاول مرة أخرى في إضاءة جيدة.",
   },
 };
