@@ -96,8 +96,14 @@ class Settings(BaseModel):
     )
     anthropic_api_key: SecretStr | None = Field(default=None, description="Anthropic API key (llm_provider=anthropic)")
     anthropic_model: str = Field(
-        default="claude-sonnet-5-5", description="Claude model for Ask (llm_provider=anthropic)"
+        default="claude-haiku-5-5", description="Claude model for Ask (llm_provider=anthropic)"
     )
+    anthropic_timeout_s: float = Field(
+        default=15.0,
+        gt=0,
+        description="Give up on a Claude call after this long (the local picture check keeps llm_timeout_s)",
+    )
+    anthropic_max_retries: int = Field(default=1, ge=0, description="Retries of a failed Claude call")
     llm_url: str = Field(default="http://127.0.0.1:18085", description="llama.cpp server (OpenAI-compatible API)")
     llm_model: str = Field(default="gemma-4-e4b", description="Model name sent to the LLM server (its alias)")
     llm_max_tokens: int = Field(default=400, ge=16, description="Longest answer, in tokens")

@@ -40,8 +40,8 @@ Plain questions ("where is the laptop?") take exactly the spatial memory path, w
 5. **The answer.** The tool result carries `described`, `checked` (`match` or `no_match`) and `why`, and the prompt
    asks Gemma to say which one it found.
 
-Nothing leaves the laptop:
-- the picture check uses the Gemma already serving Ask, with its vision projector (`mmproj`) loaded on the **CPU**
+The picture check never leaves the laptop, even when Claude answers Ask (docs/24):
+- it uses the Gemma already serving Ask, with its vision projector (`mmproj`) loaded on the **CPU**
   (`Docker/llm/compose.yml`, `LLM_MMPROJ_OFFLOAD`);
 - the projector is 0.56 GB, and the GPU had about 0.2 GB to spare;
 - the Console sends one tiny check at start-up, so the first real one is not cold.

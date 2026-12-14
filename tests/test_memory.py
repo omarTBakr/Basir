@@ -429,7 +429,10 @@ async def test_directions_come_from_the_asking_phone_in_the_same_world(tmp_path:
     # The box is in the image's top-left: seen from behind, the object is behind and to the right, and higher.
     direction = found.sightings[0].direction
     assert direction is not None and 120 < direction["bearing_deg"] < 170 and direction["height_m"] > 0.25
-    assert found.sightings[0].directions == "about 150° to your right, about 2.3 m away, higher than your phone"
+    assert (
+        found.sightings[0].directions
+        == "at 5 o'clock, to your right, about 3 steps away (2.3 m), higher than your phone"
+    )
 
     elsewhere = CurrentPose("phone", "phone_x", behind, now, (0.0, 1.0, 0.0), "phone_x")
     other = await MemoryLocator(store, FakePerception({0: 0.9}), poses=Poses(elsewhere)).find("keys", phrase_en="keys")

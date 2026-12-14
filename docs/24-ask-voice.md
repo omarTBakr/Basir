@@ -254,8 +254,9 @@ llama.cpp container in its own stack (`ggml-org/gemma-4-E4B-it-GGUF`, Q4_0, imag
 
 - `local` (default): llama.cpp with Gemma 4 E4B on the GPU (`LLMClient`).
 - `anthropic`: Claude through the Anthropic API (`basir/ask/claude.py`, `ClaudeClient`), model `ANTHROPIC_MODEL`
-  (default `claude-sonnet-5-5`), key `ANTHROPIC_API_KEY`. Only the question text and `find_object` results leave
-  the laptop; the picture check (images) stays on the local Gemma.
+  (default `claude-haiku-5-5`, docs/46), key `ANTHROPIC_API_KEY`. A call gives up after `ANTHROPIC_TIMEOUT_S`
+  (15 s) and is retried `ANTHROPIC_MAX_RETRIES` times (1); the local picture check keeps `LLM_TIMEOUT_S`.
+  See "What goes to the cloud" below for what leaves the laptop.
   - No thinking before answering (`between_tools`, effort low), no temperature (the model refuses one).
   - The locating trigger's forced search becomes `tool_choice: auto` plus a system line naming `find_object`
     (Sonnet 5.5 refuses forced tool use).
@@ -263,6 +264,19 @@ llama.cpp container in its own stack (`ggml-org/gemma-4-E4B-it-GGUF`, Q4_0, imag
     unchanged).
   - The system prompt and tool list are cached (reads cost a twentieth of fresh input).
   - A refused question is re-run on another model by the API's server-side fallback.
+
+### What goes to the cloud (with `anthropic`)
+
+Each answer sends Anthropic:
+- the transcribed question and the earlier turns of the conversation;
+- the system prompts, which hold the owner's name once Basir knows it and the names, relations and notes of the
+  people introduced in the session (docs/41, docs/45);
+- the tool results: object names, how long ago each was seen, directions in words, and the people tools' answers
+  (names, who is in view).
+
+It never sends pictures, faces or face embeddings, audio, positions or maps: speech-to-text, text-to-speech, the
+picture check and every vision model run on the laptop. How long Anthropic keeps API requests is set by its data
+retention policy for the API (https://privacy.anthropic.com). With `local`, nothing leaves the laptop.
 
 Why: moving Ask off the GPU frees about 3.3 GB for the vision models of the accuracy plan. A smaller local Gemma
 (4 E2B) was tried first with `scripts/eval_ask_llm.py`, 25 answers against a scripted room. It said the wrong

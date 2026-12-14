@@ -84,7 +84,7 @@ def test_tools_become_messages_api_tools_with_one_cache_breakpoint() -> None:
 
 
 def test_required_becomes_auto_plus_a_system_line() -> None:
-    client = ClaudeClient("k", client=FakeClient())
+    client = ClaudeClient("k", "claude-sonnet-5-5", client=FakeClient())
     body = client.request(
         [{"role": "system", "content": "S"}, {"role": "user", "content": "Where is the lamp?"}], TOOLS, "required"
     )
@@ -181,6 +181,16 @@ def test_make_llm_follows_the_provider() -> None:
     claude = settings.model_copy(update={"llm_provider": "anthropic"})
     llm = make_llm(claude)
     assert isinstance(llm, ClaudeClient) and llm.model == claude.anthropic_model
+
+
+def test_claude_defaults_to_haiku_and_gives_up_sooner_than_the_local_model(clean_env: pytest.MonkeyPatch) -> None:
+    """docs/46: the cheaper model by default, and a slow cloud does not leave the user waiting a minute."""
+    settings = Settings(_env_file=None, llm_provider="anthropic")
+    assert settings.anthropic_model == "claude-haiku-5-5"
+    llm = make_llm(settings)
+    assert isinstance(llm, ClaudeClient) and llm.model == "claude-haiku-5-5"
+    assert llm._client.timeout == 15.0 and llm._client.max_retries == 1
+    assert settings.llm_timeout_s == 60.0  # the local picture check keeps its own
 
 
 async def test_a_forced_rounds_preamble_is_dropped_when_the_tool_call_follows() -> None:

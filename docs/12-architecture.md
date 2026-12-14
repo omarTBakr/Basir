@@ -74,7 +74,24 @@ Basir/
 │   ├── spatial/
 │   │   ├── pointcloud.py           # fused cloud, consistency score, top-down image
 │   │   ├── fusion.py               # the geometry check: fuse, score against the targets, save outputs
-│   │   └── live_map.py             # keyframe gate + incremental voxel map for the live 3D map
+│   │   ├── live_map.py             # keyframe gate + incremental voxel map for the live 3D map
+│   │   ├── locate3d.py             # a found object's mask + depth + pose → one 3D point
+│   │   ├── directions.py           # the way to an object: clock hour, steps, height (docs/46)
+│   │   ├── heading.py              # the exact direction to move (docs/39)
+│   │   ├── navigation.py           # floor map and a walkable path around furniture (docs/32)
+│   │   ├── walked.py               # the shortest way along floor the user really walked (docs/38)
+│   │   ├── relocalise.py           # a new colour-only session back into the saved home map (docs/32)
+│   │   ├── consistency.py          # do a session's tracking segments agree?
+│   │   ├── validate.py             # check a direction against where the object sits in the picture
+│   │   └── evaluate.py             # position and direction errors against hand-placed points
+│   ├── estimate/                   # colour-only phones: depth (DAv2), pose (ORB + PnP), gravity, gyro bridge, calibration (docs/32)
+│   ├── memory/                     # keyframe memory in Postgres + pgvector: gate, store, locator, catalogue, sightings (docs/21, docs/33)
+│   ├── query/                      # the picture check: the local Gemma reranks the closest candidates (docs/30)
+│   ├── guidance/                   # live guidance to a found object, "Found it", scoring of guided walks (docs/29, docs/38)
+│   ├── people/                     # faces (InsightFace), people in a session, session lifetime (docs/41)
+│   ├── teach/                      # objects Basir is not sure of, and objects the user teaches it (docs/42)
+│   ├── bench/                      # model comparisons before a model goes into the app (docs/37)
+│   ├── prompts.py                  # every LLM prompt, versioned in Langfuse (docs/45)
 │   ├── pipelines/
 │   │   ├── dag.py                  # steps + dependencies, as dag.json / Mermaid
 │   │   ├── phase0.py               # the geometry-check DAG's shape and params (no third-party imports)
@@ -83,12 +100,13 @@ Basir/
 │   │   ├── airflow_task.py         # Airflow side: starts the runner, maps non-retryable failures
 │   │   └── airflow_client.py       # Airflow REST API client (JWT), run / task URLs
 │   ├── ask/                        # Ask: voice or text, Arabic or English (docs/24)
-│   │   ├── session.py              # AskSession: transcript → Gemma 4 ⇄ find_object → sentences → TTS, barge-in
+│   │   ├── session.py              # AskSession: transcript → LLM ⇄ tools → sentences → TTS, barge-in
 │   │   ├── llm.py                  # llama.cpp OpenAI-compatible client: streamed text and tool calls
+│   │   ├── claude.py               # the same surface on Claude (LLM_PROVIDER=anthropic, docs/24)
 │   │   ├── speech.py               # speech service client: /stt WebSocket, /tts streaming
-│   │   ├── tools.py                # find_object schema, Locator protocol, NoMemoryYet (until keyframe memory)
+│   │   ├── tools.py                # find_object, people and teach tools, the locating triggers
 │   │   ├── language.py             # Arabic / English detection, the answer-language line
-│   │   ├── prompts.py              # system prompts per language
+│   │   ├── prompts.py              # re-exports basir/prompts.py
 │   │   ├── sentences.py            # SentenceBuffer: speak each sentence as soon as it is written
 │   │   └── monitor.py              # AskMonitor: every conversation's turns, audio, LLM calls, timings (Conversations tab)
 │   └── api/                        # the Console: phone ingest, GPU worker, live view and map, metrics, web UI
@@ -99,6 +117,12 @@ Basir/
 │       ├── framebus.py             # per-phone latest-frame-wins queues (FrameBus interface)
 │       ├── batcher.py              # micro-batching across phones, result routing
 │       ├── worker.py               # spawned GPU process (InferenceBackend, restart once) + stub model
+│       ├── estimate.py             # colour-only phones: depth, pose and intrinsics estimated on the laptop
+│       ├── memory.py               # keyframe memory routes (sighting pictures, signed links)
+│       ├── guide.py                # the Guide me tab and the floor-path planner
+│       ├── objects.py              # the Objects tab (background catalogue)
+│       ├── people.py               # the People tab
+│       ├── langfuse_view.py        # Langfuse status and every prompt's versions (Dashboards)
 │       ├── devices.py              # connected phones and their rolling stats
 │       ├── rgbd.py                 # decode colour / depth, encode depth PNGs and point batches
 │       ├── viewer.py               # /ws/view/{device_id}: live colour + depth
