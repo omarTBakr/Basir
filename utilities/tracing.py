@@ -87,6 +87,31 @@ def observe(name: str | None = None, *, as_type: str | None = None, capture: boo
     return decorator
 
 
+def current_trace_id() -> str | None:
+    """The Langfuse trace the running observation belongs to (None when tracing is off)."""
+    tracer = get_tracer()
+    if tracer is None:
+        return None
+    try:
+        return cast(str | None, tracer.get_current_trace_id())
+    except Exception:
+        return None
+
+
+def delete_traces(trace_ids: list[str]) -> int:
+    """Delete these traces from Langfuse (docs/48); best effort. Returns how many were asked to be deleted."""
+    tracer = get_tracer()
+    if tracer is None or not trace_ids:
+        return 0
+    try:
+        tracer.flush()  # a trace still in the send queue would arrive after its delete
+        tracer.api.trace.delete_multiple(trace_ids=trace_ids)
+    except Exception as e:
+        logger.warning("Deleting %d Langfuse traces failed: %s", len(trace_ids), e)
+        return 0
+    return len(trace_ids)
+
+
 def flush() -> None:
     """Send pending traces; call before a short-lived script exits."""
     tracer = get_tracer()

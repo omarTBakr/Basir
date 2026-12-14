@@ -110,6 +110,14 @@ CREATE TABLE IF NOT EXISTS ended_sessions (
     session     text PRIMARY KEY,              -- the root
     ended       timestamptz NOT NULL DEFAULT now()
 );
+-- docs/48: phone sessions still open, and when their phone was last connected, so a Console restart can keep a
+-- session its phone comes back to instead of erasing it.
+CREATE TABLE IF NOT EXISTS live_sessions (
+    session     text PRIMARY KEY,              -- the root
+    device      text NOT NULL,
+    part        integer NOT NULL DEFAULT 0,    -- connections so far in the root, minus one (.c<n>)
+    last_seen   timestamptz NOT NULL DEFAULT now()
+);
 
 -- docs/42: the phone owner's face, learnt once from the front camera so Basir never asks about or announces them.
 -- Kept across sessions (one row per phone); the Console's People tab can forget it.
