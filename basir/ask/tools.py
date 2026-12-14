@@ -124,14 +124,24 @@ PEOPLE_TOOLS = [
         {},
         [],
     ),
+    _tool(
+        "remember_my_name",
+        "Remember what to call the user (the phone's owner), kept across sessions. Call it when the user tells you"
+        " their name ('my name is Omar', 'call me Omar', 'اسمي عمر') or answers when you asked what to call them.",
+        {"name": {"type": "string", "description": "What the user wants to be called, as they said it."}},
+        ["name"],
+    ),
 ]
 PEOPLE_TOOL_NAMES = frozenset(str(t["function"]["name"]) for t in PEOPLE_TOOLS)
 
 # Questions about people that must call a tool: who is here, introductions.
-_PEOPLE_AR = "مين|مين ده|مين دي|من هذا|من هذه|من هو|من هي|ده اسمه|دي اسمها|اسمه|اسمها|هذا هو|هذه هي|افتكر|انسى|انسي"
+_PEOPLE_AR = (
+    "مين|مين ده|مين دي|من هذا|من هذه|من هو|من هي|ده اسمه|دي اسمها|اسمه|اسمها|هذا هو|هذه هي|افتكر|انسى|انسي"
+    "|اسمي|ناديني|أنا اسمي|انا اسمي"  # docs/45: the user's own name
+)
 _PEOPLE = re.compile(
     r"\b(who('s| is| are)? (this|that|here|there|in front|around|with me)|who do you see|do you (know|recogni[sz]e)"
-    r"|this is \w+|meet \w+|(his|her) name is|remember (him|her|this person)|forget \w+)\b"
+    r"|this is \w+|meet \w+|(his|her|my) name is|call me \w+|remember (him|her|this person)|forget \w+)\b"
     rf"|(^|\s)({_PEOPLE_AR})(\s|$|[؟?،,.])",
     re.IGNORECASE,
 )
@@ -153,6 +163,7 @@ class People(Protocol):
     async def find(self, device: str, name: str) -> Any: ...
     async def forget(self, device: str, name: str) -> Any: ...
     async def skip(self, device: str) -> Any: ...
+    async def set_owner_name(self, device: str, name: str) -> Any: ...
     def pending(self, device: str) -> bool: ...
 
 
@@ -185,8 +196,8 @@ async def run_people_tool(name: str, arguments: str | dict[str, Any], people: Pe
     if not isinstance(args, dict):
         args = {}
     who = _text(args, "name", 60)
-    if name in ("introduce_person", "update_person", "find_person", "forget_person") and not who:
-        return PersonResult("", "error", "No name was given. Ask the user for the person's name.")
+    if name in ("introduce_person", "update_person", "find_person", "forget_person", "remember_my_name") and not who:
+        return PersonResult("", "error", "No name was given. Ask the user for the name.")
     if name == "introduce_person":
         answer = await people.introduce(device, who, _text(args, "relation", 60), _text(args, "notes"))
     elif name == "update_person":
@@ -205,6 +216,8 @@ async def run_people_tool(name: str, arguments: str | dict[str, Any], people: Pe
         answer = await people.forget(device, who)
     elif name == "skip_person":
         answer = await people.skip(device)
+    elif name == "remember_my_name":
+        answer = await people.set_owner_name(device, who)
     else:
         return PersonResult(who, "error", f"Unknown tool {name!r}.")
     logger.info("%s(%r) -> %s", name, who, answer.status)

@@ -1,4 +1,4 @@
-"""The Langfuse section of the Dashboards page: whether it is up, and the versions of the Ask prompts.
+"""The Langfuse section of the Dashboards page: whether it is up, and the versions of every prompt (basir/prompts.py).
 
 Read over Langfuse's public REST API with the project keys (basic auth), never from the browser, so
 the keys stay on the server. Everything is optional: with no keys or Langfuse down the page says so.
@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from basir.ask.prompts import PROMPT_NAMES, SYSTEM
+from basir.prompts import PROMPTS, langfuse_name
 from utilities.config import Settings
 from utilities.tracing import PROMPT_LABEL
 
@@ -42,7 +42,7 @@ def langfuse_url(settings: Settings) -> str:
     return (settings.langfuse_base_url or LOCAL_LANGFUSE).rstrip("/")
 
 
-async def _prompt(client: httpx.AsyncClient, base: str, lang: str, name: str) -> PromptRow:
+async def _prompt(client: httpx.AsyncClient, base: str, code: str, name: str) -> PromptRow:
     listed = await client.get(f"{base}/api/public/v2/prompts", params={"name": name})
     items = listed.json().get("data", []) if listed.is_success else []
     if not items:
@@ -55,7 +55,7 @@ async def _prompt(client: httpx.AsyncClient, base: str, lang: str, name: str) ->
         versions=len(item.get("versions", [])),
         labels=list(item.get("labels", [])),
         serving=body.get("version"),
-        same_as_code=body.get("prompt") == SYSTEM[lang],
+        same_as_code=body.get("prompt") == code,
         updated=str(item.get("lastUpdatedAt", ""))[:16].replace("T", " "),
     )
 
@@ -70,7 +70,13 @@ async def snapshot(settings: Settings, transport: httpx.AsyncBaseTransport | Non
             health = await client.get(f"{base}/api/public/health")
             if not health.is_success:
                 return LangfuseSnapshot(base, True, False, f"HTTP {health.status_code}")
-            rows = await asyncio.gather(*(_prompt(client, base, lang, name) for lang, name in PROMPT_NAMES.items()))
+            rows = await asyncio.gather(
+                *(
+                    _prompt(client, base, text, langfuse_name(name, lang))
+                    for name, texts in PROMPTS.items()
+                    for lang, text in texts.items()
+                )
+            )
     except (httpx.HTTPError, ValueError) as e:
         return LangfuseSnapshot(base, True, False, f"not reachable ({type(e).__name__})")
     return LangfuseSnapshot(base, True, True, "HTTP 200", list(rows))

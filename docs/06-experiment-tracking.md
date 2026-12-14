@@ -106,18 +106,29 @@ scripts/stack.sh up --langfuse     # web + worker, ClickHouse, Redis, MinIO; UI 
 
 ### Versioned prompts
 
-The Ask system prompts live in Langfuse as `ask-system-en` and `ask-system-ar`:
+Every prompt Basir sends to an LLM is in one registry, `basir/prompts.py` (`PROMPTS`), and each one is a Langfuse
+text prompt named `<name>-<lang>` ([45](45-owner-name-and-versioned-prompts.md)):
+
+| Name | What it is |
+| --- | --- |
+| `ask-system` | the Ask system prompt (`ask-system-en`, `ask-system-ar`: the names and history from before) |
+| `ask-people`, `ask-teach` | the people and unsure-objects parts of a phone session's prompt |
+| `ask-owner-known`, `ask-owner-unknown` | who is using the phone: the owner's name, or that Basir does not know it yet |
+| `hint-person-pending`, `hint-object-pending`, `hint-name-pending` | added to the question after Basir asked something |
+| `picture-check` | the local Gemma's question in the picture check on close calls (English only) |
 
 - **Serving.** Each turn asks for the version labelled `production` (`served_prompt` → `get_prompt`), cached for
-  60 s. Langfuse off, down, or without the prompt: the text in `basir/ask/prompts.py` answers, so the Console
-  never depends on Langfuse.
-- **Linking.** Each LLM round is a Langfuse generation linked to the prompt version it used, so Langfuse's
-  prompt page shows the traces, latency and token counts of every version side by side.
+  60 s. Langfuse off, down, or without the prompt: the text in `basir/prompts.py` answers, so the Console
+  never depends on Langfuse. Placeholders (`{name}`, `{n}`, `{description}`) are filled after serving; a version
+  whose placeholders were broken in the UI falls back to the code's text.
+- **Linking.** Each LLM round is a Langfuse generation linked to the system prompt's version, so Langfuse's
+  prompt page shows the traces, latency and token counts of every version side by side; the round's trace lists
+  every part it used with its version (`ask-people-en v2`, …).
 - **Pushing.** `uv run python scripts/langfuse_prompts.py` pushes the code's text as a new `production`
   version when it differs (the commit message names the git commit); `--list` shows the versions, the labels
   and whether production equals the code; `--dry-run` says what it would push.
 - **Editing in Langfuse.** A version written in the Langfuse UI and given the `production` label serves within
-  a minute, which is the quick way to try a prompt on the phone. Copy it back into `prompts.py` to keep it: the
+  a minute, which is the quick way to try a prompt on the phone. Copy it back into `basir/prompts.py` to keep it: the
   code stays the reviewed copy, and the Dashboards page says when production differs from it.
 
 The Console's **Dashboards** page has a "Prompts and traces" section: Langfuse's status, a table of the prompt

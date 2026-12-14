@@ -12,7 +12,7 @@
   <div class="card object-card person-card">
     {% if o.thumb_path %}<img src="/owners/{{ o.device }}/thumb.jpg" alt="owner of {{ o.device }}" loading="lazy">{% else %}<div class="no-thumb">☺</div>{% endif %}
     <div class="object-body">
-      <strong>Owner of {{ o.device }}</strong>
+      <strong>{% if o.name %}{{ o.name }} · {% endif %}Owner of {{ o.device }}</strong>
       <span class="muted">{{ o.faces }} view{{ "s" if o.faces != 1 }} · learnt {{ ((now - o.created) / 3600) | round(1) }} h ago</span>
       <span class="card-actions">
         <button class="btn" hx-delete="/api/owners/{{ o.device }}" hx-target="closest .object-card" hx-swap="outerHTML"

@@ -278,3 +278,14 @@ async def test_the_phone_owner_is_kept_across_sessions(store: MemoryStore) -> No
     await store.erase_session_memory("phone_p_20261213-110000")
     assert len(await store.owner_faces("p")) == 1  # a session's end does not forget the owner
     assert await store.delete_owner("p") and not await store.delete_owner("p") and await store.owners() == []
+
+
+async def test_the_owner_s_name_is_kept_and_survives_learning_the_face_again(store: MemoryStore) -> None:
+    assert await store.owner("p") is None and not await store.set_owner_name("p", "Omar")  # no face: nobody to name
+    await store.set_owner("p", [_face(1)])
+    assert await store.owner("p") == {"name": None, "name_asked": None}
+    await store.owner_name_asked("p")
+    assert (await store.owner("p"))["name_asked"] is not None  # type: ignore[index]
+    assert await store.set_owner_name("p", "Omar")
+    await store.set_owner("p", [_face(2), _face(3)])  # the face learnt again: the name stays
+    assert (await store.owner("p"))["name"] == "Omar" and (await store.owners())[0]["name"] == "Omar"  # type: ignore[index]

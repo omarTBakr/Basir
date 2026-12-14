@@ -20,7 +20,13 @@ from basir.ask.llm import Finished, TextDelta, ToolCall
 from basir.ask.session import AskSession
 from basir.ask.tools import TEACH_TOOL_NAMES, NoMemoryYet, asks_object, run_teach_tool
 from basir.memory.store import CatalogueObject, session_root
-from basir.people.service import ENROL_DONE_LINE, ENROL_FAILED_LINE, SEEN_FRONT_LINE, PeopleService
+from basir.people.service import (
+    ASK_NAME_LINE,
+    ENROL_DONE_LINE,
+    ENROL_FAILED_LINE,
+    SEEN_FRONT_LINE,
+    PeopleService,
+)
 from basir.teach.service import ASK_LINE, GUESS_LINE, TeachOptions, TeachService, crop_jpeg, unsure_boxes
 from tests.test_people import (
     AHMED,
@@ -80,21 +86,44 @@ def test_a_front_frame_says_so_and_enrol_needs_the_front_camera() -> None:
 class OwnerStore(FakeStore):
     def __init__(self) -> None:
         super().__init__()
-        self.owner: dict[str, list[np.ndarray]] = {}
+        self.faces_of: dict[str, list[np.ndarray]] = {}
+        self.names: dict[str, dict[str, Any]] = {}
         self.thumbs: dict[str, bytes | None] = {}
 
     async def owner_faces(self, device: str) -> list[np.ndarray]:
-        return list(self.owner.get(device, []))
+        return list(self.faces_of.get(device, []))
 
     async def set_owner(self, device: str, faces: list[np.ndarray], thumb_jpeg: bytes | None = None) -> None:
-        self.owner[device], self.thumbs[device] = list(faces), thumb_jpeg
+        self.faces_of[device], self.thumbs[device] = list(faces), thumb_jpeg
 
     async def delete_owner(self, device: str) -> bool:
-        return self.owner.pop(device, None) is not None
+        self.names.pop(device, None)
+        return self.faces_of.pop(device, None) is not None
+
+    async def owner(self, device: str) -> dict[str, Any] | None:
+        if device not in self.faces_of:
+            return None
+        return dict(self.names.get(device, {"name": None, "name_asked": None}))
+
+    async def set_owner_name(self, device: str, name: str | None) -> bool:
+        if device not in self.faces_of:
+            return False
+        self.names.setdefault(device, {"name": None, "name_asked": None})["name"] = name
+        return True
+
+    async def owner_name_asked(self, device: str) -> None:
+        self.names.setdefault(device, {"name": None, "name_asked": None})["name_asked"] = time.time()
 
     async def owners(self) -> list[dict[str, Any]]:
         return [
-            {"device": d, "created": time.time(), "thumb_path": None, "faces": len(f)} for d, f in self.owner.items()
+            {
+                "device": d,
+                "created": time.time(),
+                "thumb_path": None,
+                "faces": len(f),
+                "name": self.names.get(d, {}).get("name"),
+            }
+            for d, f in self.faces_of.items()
         ]
 
 
@@ -112,7 +141,8 @@ async def see(svc: PeopleService, faces: list[Any], wall: float, camera: str = "
 
 async def test_the_owner_is_never_asked_about_but_shown_as_you() -> None:
     ask, store = FakeAsk(), OwnerStore()
-    store.owner["p1"] = [OWNER]
+    store.faces_of["p1"] = [OWNER]
+    store.names["p1"] = {"name": None, "name_asked": time.time()}  # the name was asked today: not again
     svc = service(ask, store)
     t0 = time.time()
     for i in range(10):
@@ -131,7 +161,8 @@ async def test_after_a_flip_basir_says_once_that_it_sees_you() -> None:
     from basir.people.service import OWNER_LINE
 
     ask, store = FakeAsk(), OwnerStore()
-    store.owner["p1"] = [OWNER]
+    store.faces_of["p1"] = [OWNER]
+    store.names["p1"] = {"name": None, "name_asked": time.time()}  # the name was asked today: not again
     svc = service(ask, store)
     t0 = time.time()
     svc.flipped("p1", "front")
@@ -150,6 +181,51 @@ async def test_after_a_flip_basir_says_once_that_it_sees_you() -> None:
     svc.flipped("p1", "back")
     await see(svc, [face(OWNER)], t0 + 12, "back")  # not on the back camera
     assert len(ask.said) == 2
+
+
+async def test_basir_asks_an_unnamed_owner_once_and_greets_them_by_name() -> None:
+    from basir.people.service import NAME_ASK_EVERY_S, OWNER_NAMED_LINE
+
+    ask, store = FakeAsk(), OwnerStore()
+    store.faces_of["p1"] = [OWNER]  # the face learnt before names existed: no name, never asked
+    svc = service(ask, store)
+    t0 = time.time()
+    await see(svc, [face(OWNER)], t0, "back")
+    assert ask.said == []  # only on the front camera, where the owner looks at the phone
+    ask.answering = True
+    await see(svc, [face(OWNER)], t0 + 1, "front")
+    assert ask.said == []  # not while Basir is speaking
+    ask.answering = False
+    for i in range(2, 6):
+        await see(svc, [face(OWNER)], t0 + i, "front")
+    assert ask.said == [ASK_NAME_LINE["en"]] and svc.name_pending("p1")
+    assert (await svc.owner_profile("p1")) == (True, None)
+    answer = await svc.set_owner_name("p1", "  Omar  ")
+    assert answer.status == "remembered" and store.names["p1"]["name"] == "Omar" and not svc.name_pending("p1")
+    assert (await svc.owner_profile("p1")) == (True, "Omar")
+    svc.flipped("p1", "front")
+    await see(svc, [face(OWNER)], t0 + 10, "front")
+    assert ask.said[-1] == OWNER_NAMED_LINE["en"].format(name="Omar")
+    # a fresh service (a restart) reads the name from the store; an owner who did not answer is asked a day later
+    store.names["p1"] = {"name": None, "name_asked": t0}
+    later = service(FakeAsk(), store)
+    await see(later, [face(OWNER)], t0 + 60, "front")
+    assert later.asker("p1").said == []  # type: ignore[misc]
+    await see(later, [face(OWNER)], t0 + NAME_ASK_EVERY_S + 1, "front")
+    assert later.asker("p1").said == [ASK_NAME_LINE["en"]]  # type: ignore[misc]
+
+
+async def test_naming_needs_a_learnt_face_and_who_is_here_includes_the_owner() -> None:
+    ask, store = FakeAsk(), OwnerStore()
+    svc = service(ask, store)
+    assert (await svc.set_owner_name("p1", "Omar")).status == "no_owner" and store.names == {}
+    store.faces_of["p1"] = [OWNER]
+    store.names["p1"] = {"name": "Omar", "name_asked": None}
+    svc = service(ask, store)
+    t0 = time.time()
+    await see(svc, [face(OWNER, (40, 60, 160, 200)), face(AHMED, (400, 60, 520, 200))], t0, "front")
+    answer = await svc.who_is_here("p1")
+    assert "the user, Omar" in answer.message and "1 face not introduced" in answer.message
 
 
 async def test_live_faces_and_naming_one_by_its_box() -> None:
@@ -225,9 +301,10 @@ async def test_learning_the_owners_face() -> None:
         svc._enrol_faces(enrolment, [face(unit(80 + i, OWNER, 0.4)), face(SARA, (500, 10, 540, 50))], FRAME_JPEG)
     svc._enrol_faces(enrolment, [face(SARA, (100, 100, 300, 330))], FRAME_JPEG)  # someone else, close: not added
     ok, n = await svc.enrol_done("p1")
-    assert ok and 3 <= n <= 6 and len(store.owner["p1"]) == n and store.thumbs["p1"]
-    assert ask.said[-1] == ENROL_DONE_LINE["en"] and await svc.owner_known("p1")
-    assert all(float(np.dot(OWNER, f)) > 0.8 for f in store.owner["p1"])
+    assert ok and 3 <= n <= 6 and len(store.faces_of["p1"]) == n and store.thumbs["p1"]
+    assert ask.said[-1] == f"{ENROL_DONE_LINE['en']} {ASK_NAME_LINE['en']}" and await svc.owner_known("p1")
+    assert svc.name_pending("p1") and store.names["p1"]["name_asked"] is not None  # the answer gets a hint
+    assert all(float(np.dot(OWNER, f)) > 0.8 for f in store.faces_of["p1"])
     assert await svc.forget_owner("p1") and not await svc.owner_known("p1")
 
 
@@ -237,7 +314,7 @@ async def test_learning_fails_without_a_clear_face() -> None:
     await svc.enrol_start("p1")
     svc._enrol_faces(svc.enrolling["p1"], [face(OWNER, (300, 300, 340, 340))], FRAME_JPEG)  # too far
     assert await svc.enrol_done("p1") == (False, 0)
-    assert ask.said[-1] == ENROL_FAILED_LINE["en"] and store.owner == {}
+    assert ask.said[-1] == ENROL_FAILED_LINE["en"] and store.faces_of == {}
     assert await svc.enrol_done("p1") == (False, 0)  # nothing was being learnt
 
 
@@ -527,7 +604,7 @@ def test_owner_controls_without_people(client: TestClient) -> None:
 class ConsoleStore(RouteStore, OwnerStore):
     def __init__(self, keyframe_dir: Path) -> None:
         RouteStore.__init__(self, keyframe_dir)
-        self.owner, self.thumbs = {}, {}
+        self.faces_of, self.thumbs, self.names = {}, {}, {}
 
 
 def test_the_people_tab_lists_and_forgets_owners(client: TestClient, tmp_path: Path) -> None:
@@ -535,11 +612,11 @@ def test_the_people_tab_lists_and_forgets_owners(client: TestClient, tmp_path: P
     app = client.app  # type: ignore[attr-defined]
     app.state.memory = SimpleNamespace(store=store)
     app.state.people = PeopleService(store, None)
-    store.owner["p1"] = [OWNER, OWNER]
+    store.faces_of["p1"] = [OWNER, OWNER]
     page = client.get("/partials/people").text
     assert "Owner of p1" in page and "2 views" in page
     assert client.delete("/api/owners/p1", headers={"HX-Request": "true"}).text == ""
-    assert store.owner == {} and client.delete("/api/owners/p1").status_code == 404
+    assert store.faces_of == {} and client.delete("/api/owners/p1").status_code == 404
     assert client.delete("/api/owners/bad%20id").status_code == 404
     assert client.get("/owners/p1/thumb.jpg").status_code == 404
 
@@ -570,3 +647,64 @@ def test_the_ask_line_reads_in_both_languages() -> None:
     assert ASK_LINE["en"].endswith("?") and ASK_LINE["ar"].endswith("؟")
     assert GUESS_LINE["ar"].format(guess="كوب").startswith("هل")
     asyncio.get_event_loop_policy()  # (the module imports cleanly without a running loop)
+
+
+# --- the owner's name in the chat (docs/45) ----------------------------------------------------------
+
+
+async def test_who_am_i_is_answered_from_the_owner_s_name() -> None:
+    from basir.ask import AskSession, NoMemoryYet
+    from basir.ask.llm import Finished, TextDelta
+    from tests.test_people import ScriptedLLM
+
+    store = OwnerStore()
+    store.faces_of["p1"] = [OWNER]
+    svc = service(FakeAsk(), store)
+
+    async def send(event: Any) -> None:
+        pass
+
+    llm = ScriptedLLM([TextDelta("I know your face, but not your name."), Finished("stop")])
+    session = AskSession(llm, NoMemoryYet(), send, device="p1", people=svc)
+    await session.ask("who am I?")
+    await session.wait()
+    system = llm.calls[0][0][0]["content"]
+    assert "not their name yet" in system and "remember_my_name" in system  # ask-owner-unknown
+
+    store.names["p1"] = {"name": "Omar", "name_asked": None}
+    svc.owner_names.clear()
+    llm = ScriptedLLM([TextDelta("You are Omar."), Finished("stop")])
+    session = AskSession(llm, NoMemoryYet(), send, device="p1", people=svc)
+    await session.ask("who am I?")
+    await session.wait()
+    assert "The person using this phone is Omar" in llm.calls[0][0][0]["content"]  # ask-owner-known
+
+
+async def test_the_answer_to_what_should_i_call_you_is_saved_with_remember_my_name() -> None:
+    from basir.ask import AskSession, NoMemoryYet
+    from basir.ask.llm import Finished, TextDelta, ToolCall
+    from tests.test_people import ScriptedLLM
+
+    ask, store = FakeAsk(), OwnerStore()
+    store.faces_of["p1"] = [OWNER]
+    svc = service(ask, store)
+    await see(svc, [face(OWNER)], time.time(), "front")
+    assert ask.said == [ASK_NAME_LINE["en"]] and svc.name_pending("p1")
+    llm = ScriptedLLM(
+        [ToolCall("c1", "remember_my_name", json.dumps({"name": "Omar"})), Finished("tool_calls")],
+        [TextDelta("Nice to meet you, Omar."), Finished("stop")],
+    )
+    sent: list[Any] = []
+
+    async def send(event: Any) -> None:
+        sent.append(event)
+
+    session = AskSession(llm, NoMemoryYet(), send, device="p1", people=svc)
+    await session.ask("Omar")  # a bare name: the hint says it answers the question
+    await session.wait()
+    messages, tools, choice = llm.calls[0]
+    assert choice == "required" and "remember_my_name" in messages[-1]["content"]
+    assert "remember_my_name" in {t["function"]["name"] for t in tools}
+    assert store.names["p1"]["name"] == "Omar" and not svc.name_pending("p1")
+    tool = next(e for e in sent if isinstance(e, dict) and e["type"] == "tool")
+    assert tool["name"] == "remember_my_name" and tool["status"] == "remembered"

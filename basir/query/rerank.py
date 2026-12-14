@@ -20,6 +20,9 @@ import cv2
 import httpx
 import numpy as np
 
+from basir.prompts import fill, served
+from utilities.tracing import Prompt
+
 logger = logging.getLogger("basir.query.rerank")
 
 LABEL_H = 28  # the strip above each tile with its number
@@ -65,13 +68,6 @@ def parse_pick(text: str, count: int) -> tuple[int | None, str]:
     return pick, why
 
 
-QUESTION = (
-    "These are {n} numbered pictures of things a camera saw. Which one shows the {description}? "
-    "If none of them does, pick null. "
-    'Answer only with JSON: {{"pick": <number or null>, "why": "<a few words>"}}'
-)
-
-
 @dataclass
 class Verdict:
     outcome: str  # "pick", "none", "timeout" or "error"
@@ -101,7 +97,7 @@ class Reranker:
         self._transport = transport
         self.margin = margin  # check only when the best two distinct candidates score closer than this
 
-    def request_body(self, crops: list[np.ndarray], description: str) -> dict:
+    def request_body(self, crops: list[np.ndarray], description: str, prompt: Prompt | None = None) -> dict:
         ok, image = cv2.imencode(".jpg", montage(crops, self.side), [cv2.IMWRITE_JPEG_QUALITY, 85])
         if not ok:
             raise ValueError("could not encode the montage")
@@ -113,7 +109,10 @@ class Reranker:
                     "role": "user",
                     "content": [
                         {"type": "image_url", "image_url": {"url": url}},
-                        {"type": "text", "text": QUESTION.format(n=len(crops), description=description)},
+                        {
+                            "type": "text",
+                            "text": fill(prompt or served("picture-check"), n=len(crops), description=description),
+                        },
                     ],
                 }
             ],
@@ -136,7 +135,8 @@ class Reranker:
         """Which crop is the described object; never raises (a failure keeps the hybrid ranking)."""
         start = time.perf_counter()
         try:
-            body = self.request_body(crops[: self.top], description)
+            prompt = await asyncio.to_thread(served, "picture-check")  # Langfuse's version (cached), or the code's
+            body = self.request_body(crops[: self.top], description, prompt)
             async with httpx.AsyncClient(
                 base_url=self.base_url, transport=self._transport, timeout=self.timeout_s
             ) as client:

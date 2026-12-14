@@ -61,8 +61,11 @@ async def test_the_langfuse_section_lists_prompt_versions(anyio_backend: str) ->
 
     settings = Settings(langfuse_public_key="pk", langfuse_secret_key="sk", langfuse_base_url="http://lf")
     view = await snapshot(settings, httpx.MockTransport(answer))
-    assert view.up and [p.name for p in view.prompts] == ["ask-system-en", "ask-system-ar"]
-    en, ar = view.prompts
+    rows = {p.name: p for p in view.prompts}
+    assert view.up and list(rows)[:2] == ["ask-system-en", "ask-system-ar"]  # then every other prompt
+    assert {"ask-owner-known-en", "hint-name-pending-ar", "picture-check-en"} <= set(rows)
+    en, ar = rows["ask-system-en"], rows["ask-system-ar"]
+    assert not rows["ask-people-en"].same_as_code  # Langfuse serves another text for it
     assert (en.serving, en.versions, en.same_as_code) == (2, 2, True)
     assert ar.serving is None  # not pushed yet: the code's text serves
 

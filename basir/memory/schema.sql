@@ -124,6 +124,9 @@ CREATE TABLE IF NOT EXISTS owner_faces (
     embedding   vector(512) NOT NULL           -- ArcFace, L2-normalised
 );
 CREATE INDEX IF NOT EXISTS owner_faces_device ON owner_faces (device);
+-- docs/45: what to call the owner (asked once after the face is learnt), kept across sessions like the face
+ALTER TABLE owners ADD COLUMN IF NOT EXISTS name text;
+ALTER TABLE owners ADD COLUMN IF NOT EXISTS name_asked timestamptz;  -- when Basir last asked it (at most once a day)
 
 -- docs/42: objects the user named after Basir asked (or "what is this?"). They are catalogue objects with the user's
 -- name, the phone session root that taught them (erased with it), and how they look (SigLIP 2 crops) so they are

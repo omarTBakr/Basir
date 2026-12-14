@@ -162,7 +162,8 @@ function renderList(m) {
     list.append(item(p.in_view ? "known" : "", p.name, [p.relation, seen].filter(Boolean).join(" · "), forget));
   }
   if (!(m.people || []).length) list.append(item("empty", t("people-none"), ""));
-  $("people-owner").textContent = t(m.owner ? "people-owner-ok" : "people-owner-no");
+  const owner = !m.owner ? t("people-owner-no") : m.owner_name ? t("people-owner-named").replace("{name}", m.owner_name) : t("people-owner-ok");
+  $("people-owner").textContent = owner;
 }
 
 function openSheet(e) {

@@ -768,6 +768,7 @@ async def _people_list(state: IngestState, device: str) -> dict[str, Any]:
         "people": await state.people.session_people(device, root),
         "live": state.people.live(device)["faces"],
         "owner": await state.people.owner_known(device),
+        "owner_name": await state.people.owner_name(device),  # docs/45: what Basir calls the owner
     }
 
 
