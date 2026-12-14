@@ -202,8 +202,12 @@ def score(case: Case, answer: dict[str, Any], asked: list[str]) -> dict[str, Any
     return {"tool_ok": tool_ok, "object_ok": object_ok, "lang_ok": lang_ok, "side_ok": side_ok, "invented": invented}
 
 
-# US$ per million tokens for Claude Sonnet 5.5: input, output, cache read, cache write (5-minute TTL)
-PRICES = {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.50}
+# US$ per million tokens: input, output, cache read, cache write (5-minute TTL, 1.25 x input)
+PRICES = {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.50}  # Claude Sonnet 5.5
+MODEL_PRICES = {
+    "claude-sonnet-5-5": PRICES,
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
+}
 
 
 class Metered(ClaudeClient):
@@ -267,7 +271,8 @@ async def run(url: str, model: str, repeats: int, provider: str = "local") -> di
     }
     if isinstance(llm, Metered):
         summary |= {f"tokens_{k}": float(v) for k, v in llm.total.items()}
-        summary["usd"] = sum(llm.total[k] * PRICES[k] for k in PRICES) / 1e6
+        prices = MODEL_PRICES.get(model, PRICES)
+        summary["usd"] = sum(llm.total[k] * prices[k] for k in prices) / 1e6
         summary["usd_per_answer"] = summary["usd"] / len(rows)
     return {"model": model, "url": url, "summary": summary, "rows": rows}
 

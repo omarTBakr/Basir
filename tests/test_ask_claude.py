@@ -176,8 +176,34 @@ async def test_health_needs_only_a_key() -> None:
 
 
 def test_make_llm_follows_the_provider() -> None:
-    settings = Settings()
+    settings = Settings(llm_provider="local")  # env/.env may pick anthropic
     assert isinstance(make_llm(settings), LLMClient)
     claude = settings.model_copy(update={"llm_provider": "anthropic"})
     llm = make_llm(claude)
     assert isinstance(llm, ClaudeClient) and llm.model == claude.anthropic_model
+
+
+async def test_a_forced_rounds_preamble_is_dropped_when_the_tool_call_follows() -> None:
+    call = BetaToolUseBlock(type="tool_use", id="t1", name="find_object", input={"phrase": "lamp", "phrase_en": "lamp"})
+    preamble = "I'll check where the lamp was last seen."
+    fake = FakeClient(FakeStream([preamble], _final([BetaTextBlock(type="text", text=preamble), call], "tool_use")))
+    client = ClaudeClient("k", client=fake)
+    events = [e async for e in client.stream([{"role": "user", "content": "Where is the lamp?"}], TOOLS, "required")]
+    assert events == [ToolCall("t1", "find_object", '{"phrase": "lamp", "phrase_en": "lamp"}'), Finished("tool_calls")]
+    assert client._turns["t1"][0]["text"] == preamble  # still replayed to Claude unchanged
+
+
+async def test_a_forced_round_without_a_tool_call_still_answers() -> None:
+    final = _final([BetaTextBlock(type="text", text="Hello there.")], "end_turn")
+    client = ClaudeClient("k", client=FakeClient(FakeStream(["Hello ", "there."], final)))
+    events = [e async for e in client.stream([{"role": "user", "content": "Where is it?"}], TOOLS, "required")]
+    assert events == [TextDelta("Hello there."), Finished("stop")]
+
+
+def test_haiku_turns_thinking_off_its_own_way_and_has_no_fallback() -> None:
+    messages = [{"role": "user", "content": "hi"}]
+    haiku = ClaudeClient("k", "claude-haiku-5-5", client=FakeClient()).request(messages, TOOLS)
+    assert haiku["thinking"] == {"type": "disabled"}
+    assert "fallbacks" not in haiku and "betas" not in haiku
+    sonnet = ClaudeClient("k", "claude-sonnet-5-5", client=FakeClient()).request(messages, TOOLS)
+    assert sonnet["thinking"] == {"type": "between_tools"} and sonnet["fallbacks"] == "default"
