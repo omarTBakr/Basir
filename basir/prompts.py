@@ -32,6 +32,12 @@ SYSTEM = {
             "If the tool says checked is match, say which one it found in a few words (for example: the black one,",
             "next to the laptop). If checked is no_match, say you saw one but not the one described, and that",
             "you can guide them to the closest one.",
+            "If checked is unsure, say where it probably is, but that you are not sure it is the right one.",
+            "Never say you have not checked, have not looked or cannot see where something is: call find_object.",
+            "If the user says the one you found is not the right one, call wrong_object, then say sorry and give",
+            "the next place it found, or say it found no other.",
+            "A line starting with Last search tells what the last search found; for a question about that object",
+            "(how far, which side, which one), call find_object again for a fresh answer.",
             "The user may not see the screen: never mention the screen, a picture or arrows.",
             "When it finds the object, the tool says how long ago it was seen. Say when it was seen.",
             "The tool does not know rooms or furniture: never name a room or a place it did not give you.",
@@ -58,6 +64,12 @@ SYSTEM = {
             "المفاتيح جنب اللابتوب ← near: laptop؛ في المطبخ ← place: kitchen).",
             "إذا قالت الأداة checked = match فاذكر أيّها وجدت بكلمات قليلة (مثلاً: الأسود، بجانب اللابتوب).",
             "وإذا قالت no_match فقل إنك رأيت واحداً لكن ليس الموصوف، وإنك تستطيع أن تدلّه على الأقرب.",
+            "وإذا قالت checked = unsure فقل أين يُحتمل أن يكون، لكنك لست متأكداً أنه هو.",
+            "لا تقل أبداً إنك لم تبحث أو لم تنظر أو لا تعرف أين الشيء: استدعِ find_object.",
+            "إذا قال المستخدم إن ما وجدته ليس هو، فاستدعِ wrong_object، ثم اعتذر وقل المكان التالي الذي وجدته،",
+            "أو قل إنك لم تجد غيره.",
+            "السطر الذي يبدأ بـ Last search يخبرك بما وجده آخر بحث؛ لسؤال عن ذلك الشيء (كم يبعد، أي جهة، أيّها)",
+            "استدعِ find_object مرة أخرى لإجابة جديدة.",
             "أجب فقط مما تعيده الأداة؛ لا تخمّن مكاناً أبداً.",
             "قد لا يرى المستخدم الشاشة: لا تذكر أبداً الشاشة ولا الصورة ولا الأسهم.",
             "عندما تجد الأداة الشيء، تخبرك منذ متى رُئي. قل متى رُئي.",
@@ -180,6 +192,14 @@ NAME_PENDING_HINT = {
 }
 
 # Phase 5 (docs/30): the picture check on close calls (the local Gemma looks at the numbered crops).
+# docs/52: the last search, so a follow-up ("how far is it?") is answered from a real result, never "I haven't
+# checked". {summary} is English data (object, places, when) whatever the language.
+LAST_SEARCH_HINT = {
+    "en": "Last search, {age} ago: {summary}",
+    "ar": "Last search (آخر بحث)، منذ {age}: {summary}",
+}
+
+
 PICTURE_CHECK = (
     "These are {n} numbered pictures of things a camera saw. Which one shows the {description}? "
     "If none of them does, pick null. "
@@ -195,6 +215,7 @@ PROMPTS: dict[str, dict[str, str]] = {
     "ask-owner-unknown": OWNER_UNKNOWN_PROMPT,
     "hint-person-pending": PENDING_HINT,
     "hint-object-pending": OBJECT_PENDING_HINT,
+    "hint-last-search": LAST_SEARCH_HINT,
     "hint-name-pending": NAME_PENDING_HINT,
     "picture-check": {"en": PICTURE_CHECK},  # the local model is asked in English whatever the user speaks
 }
