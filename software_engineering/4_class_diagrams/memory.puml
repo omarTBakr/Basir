@@ -52,6 +52,21 @@ package "basir.memory.store" {
     +session_frame(session): SessionFrame
     +depth(keyframe): float32 metres
   }
+  class StoreBase <<store_types.py>> {
+    _pool · keyframe_dir
+    _unlink(rel)
+  }
+  class SessionStore <<store_sessions.py>> {
+    erase_session_memory / open_phone_sessions
+    live_sessions (docs/48)
+    add_sighting / remembered / worlds
+  }
+  class ObjectStore <<store_objects.py>> {
+    catalogue objects / taught objects
+  }
+  class PeopleStore <<store_people.py>> {
+    people / faces / the owner
+  }
   class SessionFrame {
     world: str
     up: (x, y, z)
@@ -130,6 +145,11 @@ MemoryLocator ..> rank
 MemoryLocator ..|> Locator
 NoMemoryYet ..|> Locator
 MemoryLocator ..> FindResult
+MemoryStore --|> ObjectStore
+MemoryStore --|> PeopleStore
+ObjectStore --|> SessionStore
+SessionStore --|> StoreBase
+PeopleStore --|> StoreBase
 MemoryStore ..> Keyframe
 MemoryStore ..> NewKeyframe
 MemoryStore ..> SessionFrame
