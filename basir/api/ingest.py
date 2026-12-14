@@ -298,8 +298,10 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        # Everything here before the last line is synchronous on purpose: this handler can be cancelled during its
+        # own cleanup (a takeover of a dead peer, server shutdown, Starlette's TestClient on leaving the block), and
+        # a cancellation landing on an await would skip the rest and leave the phone "already connected".
         sender.cancel()
-        await asyncio.gather(sender, return_exceptions=True)  # a send to a closed socket is expected here
         state.bus.remove(device_id)
         state.devices.disconnect(device_id)
         state.latest.forget(device_id)
@@ -313,6 +315,7 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
             QUEUE_DEPTH.remove(device_id)
         WS_CONNECTIONS.dec()
         logger.info("Phone %s disconnected after %d frames", device_id, session.received)
+        await _cancel_and_wait(sender)  # a send to a closed socket is expected here
 
 
 async def _take_over(state: IngestState, device_id: str) -> None:
@@ -388,12 +391,10 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 # End session on the phone: what follows is a new phone session (its own world and memory)
                 root = memory_session = base
                 origins = OriginSessions(memory_session)
-                if estimator_task is not None:
-                    estimator_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await estimator_task
                 if estimator is not None and state.estimators.get(device) is estimator:
                     del state.estimators[device]
+                if estimator_task is not None:
+                    await _cancel_and_wait(estimator_task)
                 estimator, estimator_task = None, None
             if header.camera == "front":  # docs/42: the selfie camera is for faces only, never mapped or recorded
                 front = _front_frame(state, device, QueuedFrame(device, header, jpeg, time.perf_counter()))
@@ -436,12 +437,23 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 FRAMES_DROPPED.labels(device).inc()
             QUEUE_DEPTH.labels(device).set(state.bus.depth(device))
     finally:
-        if estimator_task is not None:
-            estimator_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await estimator_task
-        if estimator is not None and state.estimators.get(device) is estimator:
+        if estimator is not None and state.estimators.get(device) is estimator:  # before the await: see stream()
             del state.estimators[device]
+        if estimator_task is not None:
+            await _cancel_and_wait(estimator_task)
+
+
+async def _cancel_and_wait(task: asyncio.Task[Any]) -> None:
+    """Cancel a child task and wait for it, without swallowing a cancellation aimed at the caller itself."""
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+    except Exception:  # the child's own failure (a send to a closed socket): already over, nothing to clean
+        pass
 
 
 class OriginSessions:
