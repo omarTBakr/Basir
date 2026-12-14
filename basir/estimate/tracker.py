@@ -23,6 +23,13 @@ failure. A failed alignment, or a jump no hand-held phone makes between two fram
 has had a pose for `lost_after_s` seconds and re-joining failed, the tracker starts a new *segment* with its own
 origin (positions from two segments cannot be compared until a merge or relocalisation joins them). Poses are
 world-from-camera, OpenCV camera axes (x right, y down, z forward), the world being the segment's first camera.
+
+*Resuming* (docs/43): the user flipped to the front camera and back. That gap is a pause, not a loss. `resume(turn)`
+restarts the loss clock at the next frame and takes the gyroscope's turn over the gap as the expected pose. The jump
+check is made from that expected pose, not from the pose before the gap: a few frames' walk, but only one frame's turn
+(the gyroscope measured it; without one, any turn). Re-joining the stored
+keyframes near the last place keeps the same segment, so coordinates stay valid across the flip; only `lost_after_s`
+of failures after the return start a new one (chained by the gyroscope like any drop).
 """
 
 from __future__ import annotations
@@ -114,7 +121,7 @@ class FeatureTracker:
         # a PnP pose this far from the keyframe it was matched to is degenerate (2026-12-09: 10^14 m on 40 inliers
         # clustered in one corner), and a long gap must not license an unbounded jump
         self.max_align_m, self.max_gap_steps = max_align_m, max_gap_steps
-        self.closures = self.rejoins = self.merges = 0
+        self.closures = self.rejoins = self.merges = self.resumes = 0
         self._map: list[_Keyframe] = []  # the segment's keyframes, oldest first
         # earlier segments not merged yet, newest last: (segment, keyframes, last pose there)
         self._bases: list[tuple[int, list[_Keyframe], np.ndarray]] = []
@@ -135,6 +142,9 @@ class FeatureTracker:
         self._last_ok = 0.0  # time of the last frame with a pose
         self._sharpness: list[float] = []  # recent sharp frames' Laplacian variance
         self._merged: tuple[int, np.ndarray] | None = None  # set on the frame a merge happened
+        self._resume: np.ndarray | None = None  # set by resume(): the gap's turn, applied at the next frame
+        self._prior: np.ndarray | None = None  # after a pause: where the camera should be (last pose, turned)
+        self._resume_deg = 180.0  # after a pause: the turn allowed away from `_prior`
 
     def _features(self, gray: np.ndarray) -> tuple[list[object], np.ndarray | None]:
         keypoints, descriptors = self._orb.detectAndCompute(gray, None)
@@ -336,10 +346,12 @@ class FeatureTracker:
             if pose is not None and descriptors is not None and self._keyframe(keypoints, descriptors, depth_m, pose):
                 self.rejoins += 1
                 self._last_pose, self._last_ok, self._velocity = pose, self._now, np.eye(4)
+                self._prior = None
                 return Track(pose, self.segment, keyframe=True, lost=False)
         self.failures += 1
         if self._now - self._last_ok >= self.lost_after_s:
             lost = self.segment
+            self._prior = None
             self._segments += 1
             self.segment = self._segments
             return self._start(keypoints, descriptors, depth_m, lost)
@@ -355,6 +367,13 @@ class FeatureTracker:
         self.failures = 0
         self.why_lost = "calibrated: new depth scale"
 
+    def resume(self, turn: np.ndarray | None = None) -> None:
+        """The camera was away (docs/43) and comes back with the next frame, turned by `turn` (3x3, the later camera
+        in the earlier one's axes, from the gyroscope) when known."""
+        self._resume = np.asarray(turn, dtype=np.float64) if turn is not None else np.eye(3)
+        self._resume_deg = self.max_step_deg if turn is not None else 180.0
+        self.resumes += 1
+
     def track(self, rgb: np.ndarray, depth_m: np.ndarray, t: float | None = None) -> Track:
         """Align one frame. `t` (seconds) times the loss rule; without it frames are `period_s` apart."""
         k = self.intrinsics
@@ -363,6 +382,12 @@ class FeatureTracker:
         self.frames += 1
         self._now = t if t is not None else self.frames * self.period_s
         self._merged = None
+        if self._resume is not None:  # back from a pause: the loss clock starts now, from the turned pose
+            self._last_ok = self._now
+            self._prior = self._last_pose.copy()
+            self._prior[:3, :3] = self._prior[:3, :3] @ self._resume
+            self._velocity = np.eye(4)
+            self._resume = None
         gray = self._cv2.cvtColor(rgb, self._cv2.COLOR_RGB2GRAY)
         if self._kf is not None and self._blurred(gray):
             self.why_lost = "motion blur"
@@ -374,7 +399,7 @@ class FeatureTracker:
             self.why_lost = f"{len(keypoints)} features (blur, dark or a plain wall)"
             return self._fail(keypoints, descriptors, depth_m)
         kf = self._kf
-        predicted = self._last_pose @ self._velocity
+        predicted = self._prior if self._prior is not None else self._last_pose @ self._velocity
         candidates = [kf] + ([self._prev] if self._prev is not None and self._prev is not kf else [])
         candidates += [c for c in self._near(predicted, 0)[:2] if c is not kf]
         found = self._best(candidates, keypoints, descriptors, self.min_inliers)
@@ -383,13 +408,17 @@ class FeatureTracker:
         pose, inliers = found
         # frames since the last pose (blur skips), capped: a 6 s gap would otherwise allow a 12 m jump
         gap = min(self.max_gap_steps, max(1.0, (self._now - self._last_ok) / self.period_s))
-        step = np.linalg.inv(self._last_pose) @ pose
-        if np.linalg.norm(step[:3, 3]) > self.max_step_m * gap or rotation_deg(step) > self.max_step_deg * gap:
+        max_m, max_deg = self.max_step_m * gap, self.max_step_deg * gap
+        if self._prior is not None:  # after a pause: judged against the gyroscope's turn
+            max_m, max_deg = self.max_step_m * self.max_gap_steps, self._resume_deg
+        step = np.linalg.inv(self._prior if self._prior is not None else self._last_pose) @ pose
+        if np.linalg.norm(step[:3, 3]) > max_m or rotation_deg(step) > max_deg:
             self.why_lost = f"jump of {np.linalg.norm(step[:3, 3]):.2f} m / {rotation_deg(step):.0f} deg"
             return self._fail(keypoints, descriptors, depth_m)
         self.failures = 0
         self.last_inliers = inliers
-        self._velocity = step if gap <= 1.5 else np.eye(4)
+        self._velocity = step if gap <= 1.5 and self._prior is None else np.eye(4)
+        self._prior = None
         self._last_pose, self._last_ok = pose, self._now
         kf_from_cam = np.linalg.inv(kf.pose) @ pose
         moved = np.linalg.norm(kf_from_cam[:3, 3]) > self.kf_move_m or rotation_deg(kf_from_cam) > self.kf_turn_deg

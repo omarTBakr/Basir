@@ -56,6 +56,7 @@ from basir.people.lifetime import SessionLifetime
 from basir.people.service import PeopleOptions, PeopleService
 from basir.pipelines.airflow_client import credentials
 from basir.query.rerank import reranker_from
+from basir.teach.service import TeachOptions, TeachService
 from utilities.config import Settings, get_settings
 
 logger = logging.getLogger("basir.api.app")
@@ -199,10 +200,27 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             app.state.people = app.state.ingest.people = app.state.ask.people = people_service
         elif settings.people:
             logger.warning("People are off: the face model is not in %s (docs/41)", settings.face_model_dir)
+        app.state.teach = teach_service = None
+        if memory is not None and settings.unsure_objects:  # docs/42
+            ingest_state = app.state.ingest
+            teach_service = TeachService(
+                memory.store,
+                memory.perception,
+                load_nouns(),
+                TeachOptions.from_settings(settings),
+                asker=app.state.ask.phones.get,
+                guiding=lambda device: ingest_state.guidance is not None and device in ingest_state.guidance.active,
+            )
+            app.state.teach = app.state.ingest.teach = app.state.ask.teach = teach_service
+            if people_service is not None:  # one question at a time: a person or an object
+                teach_service.others_pending = people_service.pending
+                people_service.others_pending = teach_service.pending
 
         def session_ended(device: str, root: str) -> None:
             if people_service is not None:
                 people_service.forget_phone(device, root)
+            if teach_service is not None:
+                teach_service.forget_phone(device, root)
 
         lifetime = SessionLifetime(
             memory.store if memory is not None else None, settings.session_end_grace_s, session_ended
@@ -224,6 +242,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             await lifetime.close()
             if people_service is not None:
                 await people_service.close()
+            if teach_service is not None:
+                await teach_service.close()
             if app.state.ingest.guidance is not None:
                 await app.state.ingest.guidance.close()
             if catalogue is not None:
@@ -241,6 +261,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
     app.state.sighting_links = SightingLinks(renderer=functools.partial(render_sighting, app))
     app.state.memory, app.state.memory_off_reason = None, "the Console is starting"
     app.state.people = None
+    app.state.teach = None
     app.state.ask = ask.AskServices.from_settings(settings, sighting_url=app.state.sighting_links.url)
     add_standard_middleware(app, trusted_hosts=[*LOOPBACK_HOSTS, *TEST_HOSTS])
     app.include_router(metrics.router)

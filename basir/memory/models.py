@@ -168,6 +168,48 @@ class PerceptionModel:
         OWLv2 reads any number of queries in one pass; each box carries the noun of its best query."""
         return self._owlv2_boxes([decode_rgb(jpeg)], nouns, box_threshold)[0]
 
+    def look(self, jpeg: bytes, nouns: list[str], objectness: float = 0.1, top: int = 12) -> list[dict[str, Any]]:
+        """What OWLv2 sees in one frame, sure or not (docs/42): up to `top` boxes by objectness, each with its
+        best noun and that noun's score: [{"box", "objectness", "label", "score"}, ...].
+
+        A thing with a high objectness and a low best score is an object Basir cannot name."""
+        processor, model = self._load_owlv2()
+        image = decode_rgb(jpeg)
+        h, w = image.shape[:2]
+        side = float(max(h, w))  # OWLv2 pads to a square at the bottom and right
+        torch = self.torch
+        with torch.inference_mode():
+            inputs = processor(text=[[prompt(n) for n in nouns]], images=[image], return_tensors="pt").to(self.device)
+            inputs["pixel_values"] = inputs["pixel_values"].to(self.detector_dtype)
+            out = model(**inputs)
+            obj = torch.sigmoid(out.objectness_logits[0].float().reshape(-1))
+            scores, labels = torch.sigmoid(out.logits[0].float()).max(dim=-1)
+            boxes = out.pred_boxes[0].float()
+            order = torch.argsort(obj, descending=True)[: top * 4]
+            picked = [(int(i), float(obj[i])) for i in order.tolist() if float(obj[i]) >= objectness]
+            found: list[dict[str, Any]] = []
+            for i, o in picked:
+                cx, cy, bw, bh = (float(v) * side for v in boxes[i].tolist())
+                x0, y0 = max(0.0, cx - bw / 2), max(0.0, cy - bh / 2)
+                x1, y1 = min(float(w), cx + bw / 2), min(float(h), cy + bh / 2)
+                if x1 - x0 < 4 or y1 - y0 < 4:
+                    continue
+                found.append(
+                    {
+                        "box": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)],
+                        "objectness": round(o, 4),
+                        "label": nouns[int(labels[i])].strip().lower(),
+                        "score": round(float(scores[i]), 4),
+                    }
+                )
+        kept: list[dict[str, Any]] = []
+        for f in found:  # by objectness: drop a box mostly covered by a better one
+            if all(iou(f["box"], k["box"]) < 0.5 for k in kept):
+                kept.append(f)
+            if len(kept) == top:
+                break
+        return kept
+
     def _owlv2_boxes(self, images: list[np.ndarray], words: list[str], threshold: float) -> list[list[dict[str, Any]]]:
         processor, model = self._load_owlv2()
         with self.torch.inference_mode():

@@ -1,0 +1,52 @@
+@startuml
+!include ../_style.iuml
+title Front camera and unsure objects (as built, docs/42, 2026-12-13)
+autonumber "<b>0"
+
+actor User as user
+participant "Phone\nphone.js" as phone
+participant "Ingest\n_receive_frames · _control" as ingest
+participant "PeopleService" as people
+participant "TeachService" as teach
+participant "GPU worker\nfaces · look · embed_images" as gpu
+participant "AskSession\n+ TEACH_TOOLS" as ask
+database "MemoryStore" as store
+
+== Front camera ==
+phone -> phone : startFront(): both cameras?\nelse alternate every 8 s
+phone -> ingest : {"type": "owner"}
+ingest --> phone : {"type": "owner", "enrolled": false}
+phone -> ingest : {"type": "enrol_owner", "start": true}
+ingest -> people : enrol_start → "Hold the phone in front of your face"
+loop 4 s
+  phone -> ingest : front frame (camera "front", enrol)
+  ingest -> people : offer_front
+  people -> gpu : faces
+end
+phone -> ingest : {"type": "enrol_owner", "done": true}
+ingest -> people : enrol_done
+people -> store : set_owner (3 to 6 views)
+loop every front frame (2 per s, or a peek)
+  phone -> ingest : front frame (camera "front")
+  ingest -> people : offer_front (no map, no memory, no recording)
+  people -> gpu : faces
+  people -> people : drop the owner; match the session's people
+  people -> ask : "Your brother Ahmed is next to you"
+end
+== Unsure objects ==
+loop every back frame (1 per s, not while guiding)
+  ingest -> teach : offer(device, session, frame, world)
+  teach -> gpu : look(jpeg, nouns + person, hand)
+  teach -> gpu : embed_images(crops of unsure boxes)
+  alt like a taught object (cosine ≥ TAUGHT_MATCH)
+    teach -> store : saw_taught (place, sighting)
+  else close, centred, 2 s in view, cooldown over, nobody busy
+    teach -> ask : say("Is this a kettle, or something else?")
+  end
+end
+user -> ask : "It's my blood pressure monitor"
+ask -> teach : name_object(name, name_en)
+teach -> store : add_taught_object (object, look, sighting)
+user -> ask : "Where is my blood pressure monitor?"
+ask -> store : find_object → remembered sighting → directions
+@enduml

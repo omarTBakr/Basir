@@ -81,6 +81,8 @@ that place with where they stand.
   except the keyframes of ended phone sessions.
 - **Lifetime (2026-12-13):** a phone session's objects are erased when the session ends
   ([41](41-people-and-session-lifetime.md)).
+- **Named by you ([42](42-front-camera-and-unsure-objects.md)):** objects you named after Basir asked show your
+  name; Clear keeps them.
 
 ## Guide me tab (`/guide`)
 

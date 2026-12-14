@@ -211,6 +211,21 @@ class Settings(BaseModel):
         description="A phone gone this long has ended its session: its people and objects are erased (docs/41)",
     )
     blur_faces: bool = Field(default=True, description="Blur faces in stored keyframe pictures (docs/41)")
+    unsure_objects: bool = Field(
+        default=True, description="Ask about objects Basir cannot name, and learn what the user calls them (docs/42)"
+    )
+    unsure_check_hz: float = Field(default=1.0, ge=0, description="Object checks a second per streaming phone")
+    unsure_objectness: float = Field(
+        default=0.3, gt=0, le=1, description="OWLv2 objectness from which an unnamed box counts as an object"
+    )
+    unsure_near_m: float = Field(default=1.5, gt=0, description="Only an object this close makes Basir ask")
+    unsure_ask_after_s: float = Field(
+        default=2.0, ge=0, description="An unnamed object in the middle of the view this long: Basir asks (0 = never)"
+    )
+    unsure_ask_cooldown_s: float = Field(default=120.0, ge=0, description="At most one such question this often")
+    taught_match: float = Field(
+        default=0.85, gt=0, le=1, description="SigLIP 2 cosine at which a crop is an object the user taught"
+    )
     remember_max_age_s: float = Field(
         default=6 * 3600.0,
         ge=0,

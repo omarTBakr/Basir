@@ -115,6 +115,9 @@ tab says so, faces aren't blurred, and everything else works as before.
 
 ## Limits and next steps
 
+- **Follow-up ([42](42-front-camera-and-unsure-objects.md)):** the front camera for faces, the phone owner's face
+  (never asked about), and objects Basir is not sure about.
+
 - **`FACE_MATCH`:** 0.40 is ArcFace's usual operating point, not measured on Basir's own frames yet. Phone frames
   are small and often blurred. The next step is a pairs evaluation (true matches at a 1 % false-match rate) on a
   public face set and on a recorded walk.

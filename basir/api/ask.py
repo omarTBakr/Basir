@@ -69,6 +69,7 @@ class AskServices:
     guide: Any = None  # basir.guidance.ask.AskGuide: live guidance after a found answer
     phones: dict[str, AskSession] = field(default_factory=dict)  # open phone Ask sockets, by device (Guide tab)
     people: Any = None  # basir.people.service.PeopleService (docs/41), when people are on
+    teach: Any = None  # basir.teach.service.TeachService (docs/42): objects Basir is not sure about
 
     def __post_init__(self) -> None:
         attach_log_handler(self.monitor)  # the newest Console's monitor gets the Ask log lines
@@ -107,6 +108,7 @@ class AskServices:
             on_sighting=self.on_sighting,
             guide=self.guide,
             people=self.people,
+            teach=self.teach,
         )
 
 

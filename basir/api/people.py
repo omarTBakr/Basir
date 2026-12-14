@@ -6,8 +6,11 @@ GET    /api/people?session=       the same as JSON
 GET    /people/{id}/thumb.jpg     a person's face thumbnail
 POST   /api/people/{id}           edit: form fields name, relation, notes (returns the card)
 DELETE /api/people/{id}           forget them: their row, face embeddings and thumbnail
+GET    /owners/{device}/thumb.jpg  the phone owner's face (docs/42)
+DELETE /api/owners/{device}       forget the phone owner's face (Basir learns it again from the front camera)
 
-People live only as long as their phone session; when it ends they are erased with it.
+People live only as long as their phone session; when it ends they are erased with it. A phone owner's face (docs/42)
+is kept across sessions, so Basir never asks about the person holding the phone.
 """
 
 from __future__ import annotations
@@ -56,8 +59,10 @@ async def _listing(request: Request, session: str | None) -> dict[str, Any]:
         people = await memory.store.people(session=(session or "").strip() or None)
     except Exception as err:
         return {"on": False, "reason": f"its database is unreachable ({type(err).__name__})", "people": []}
+    owners = await memory.store.owners() if hasattr(memory.store, "owners") else []
     return {
         "on": True,
+        "owners": owners,
         "people": [p.as_dict() for p in people],
         "sessions": sorted({p.session for p in people}),
         "grace_s": request.app.state.settings.session_end_grace_s,
@@ -124,3 +129,35 @@ async def person_remove(request: Request, person_id: str) -> Response:
     if request.headers.get("hx-request"):
         return HTMLResponse("")  # the card goes
     return JSONResponse({"removed": person.id, "name": person.name})
+
+
+@router.get("/owners/{device}/thumb.jpg", include_in_schema=False)
+async def owner_thumb(request: Request, device: str) -> Response:
+    store = _store(request)
+    owner = next((o for o in await store.owners() if o["device"] == _device(device)), None)
+    if owner is None or not owner["thumb_path"]:
+        raise HTTPException(404, "no thumbnail")
+    path = store.keyframe_dir / owner["thumb_path"]
+    if not path.is_file():
+        raise HTTPException(404, "no thumbnail")
+    return Response(path.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/api/owners/{device}")
+async def owner_remove(request: Request, device: str) -> Response:
+    device = _device(device)
+    service = getattr(request.app.state, "people", None)
+    removed = await service.forget_owner(device) if service is not None else await _store(request).delete_owner(device)
+    if not removed:
+        raise HTTPException(404, "no owner's face is kept for this phone")
+    if request.headers.get("hx-request"):
+        return HTMLResponse("")
+    return JSONResponse({"removed": device})
+
+
+def _device(value: str) -> str:
+    from basir.api.protocol import valid_device_id
+
+    if not valid_device_id(value):
+        raise HTTPException(404, "no such phone")
+    return value

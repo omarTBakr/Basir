@@ -9,6 +9,11 @@
 
 The Ask tools (`basir.ask.tools.PEOPLE_TOOLS`) call `introduce`, `update`, `who_is_here`, `find`, `forget` and
 `skip`. Everything is kept per phone session root; `forget_phone` drops the in-memory state when it ends.
+
+docs/42: the phone may also send its front (selfie) camera (`offer_front`): faces only, never mapped or remembered,
+with the same matching ("Ahmed is next to you"). The phone owner's face, learnt once from the front camera
+(`enrol_start` → `enrol frames` → `enrol_done`) and kept across sessions, is dropped from both cameras: Basir never
+asks about or announces the person holding the phone.
 """
 
 from __future__ import annotations
@@ -37,8 +42,23 @@ FRESH_FACE_S = 4.0  # introduce_person takes a face seen this recently
 ADD_FACE_EVERY_S = 5.0  # another view of a known face is offered to the store at most this often
 MAX_SKIPPED = 50
 
+ENROL_MIN_FACE_PX = 80  # the owner's face is close to the front camera
+ENROL_FACES = 6  # faces kept of the owner
+ENROL_MIN = 3  # fewer than this: learning failed
+ENROL_SAME_VIEW = 0.95
+
 ASK_LINE = {"en": "I don't know this person. Who is it?", "ar": "لا أعرف هذا الشخص. من هو؟"}
 SEEN_LINE = {"en": "{who} is in front of you.", "ar": "{who} أمامك."}
+SEEN_FRONT_LINE = {"en": "{who} is next to you.", "ar": "{who} بجانبك."}  # the front camera faces the holder
+ENROL_START_LINE = {
+    "en": "Hold the phone in front of your face for a few seconds, so I learn it is you.",
+    "ar": "امسك الهاتف أمام وجهك لبضع ثوانٍ حتى أتعرف عليك.",
+}
+ENROL_DONE_LINE = {"en": "Done. I will know it is you.", "ar": "تم. سأعرف أنك أنت."}
+ENROL_FAILED_LINE = {
+    "en": "I could not see your face clearly. Try again from Settings.",
+    "ar": "لم أرَ وجهك بوضوح. حاول مرة أخرى من الإعدادات.",
+}
 
 
 def who(person: Person, lang: str) -> str:
@@ -94,6 +114,22 @@ class PhonePeople:
     latest_jpeg: bytes = b""
     last_check: float = 0.0
     checking: bool = False
+    # docs/42: the front camera's own latest check
+    front_latest: list[InFrame] = field(default_factory=list)
+    front_wall: float = 0.0
+    front_jpeg: bytes = b""
+    front_last_check: float = 0.0
+    front_checking: bool = False
+
+
+@dataclass
+class Enrolment:
+    """Learning the phone owner's face from the front camera (docs/42)."""
+
+    started: float
+    faces: list[np.ndarray] = field(default_factory=list)
+    thumb: bytes | None = None
+    best_area: float = 0.0
 
 
 @dataclass
@@ -139,6 +175,9 @@ class PeopleService:
         self.poses = poses  # IngestState: current_pose(device), for directions to a person
         self.guiding = guiding or (lambda device: False)
         self.phones: dict[str, PhonePeople] = {}
+        self.others_pending: Callable[[str], bool] = lambda device: False  # docs/42: Basir asked about an object
+        self.owner_faces: dict[str, list[np.ndarray]] = {}  # device -> the owner's faces (loaded once)
+        self.enrolling: dict[str, Enrolment] = {}
         self.enabled = True
         self.errors = 0
         self._tasks: set[asyncio.Task[None]] = set()
@@ -155,7 +194,24 @@ class PeopleService:
         if phone.checking or wall - phone.last_check < 1.0 / self.options.check_hz:
             return False
         phone.checking, phone.last_check = True, wall
-        task = asyncio.get_running_loop().create_task(self._check(device, phone, frame, world, wall))
+        task = asyncio.get_running_loop().create_task(self._check(device, phone, frame, world, wall, "back"))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return True
+
+    def offer_front(self, device: str, session: str, frame: Any) -> bool:
+        """A front-camera frame (docs/42): faces only; with a pose from ingest (docs/43), faces get a place too. While
+        learning the owner, it is for that."""
+        if not self.enabled:
+            return False
+        phone = self._phone(device, session_root(session))
+        wall = float(getattr(frame, "received_wall", time.time()))
+        enrol = bool(getattr(frame.header, "enrol", False)) and device in self.enrolling
+        if phone.front_checking or (not enrol and wall - phone.front_last_check < 1.0 / self.options.check_hz):
+            return False
+        phone.front_checking, phone.front_last_check = True, wall
+        world = getattr(frame.header, "world", None)  # set with a pose by ingest (docs/43)
+        task = asyncio.get_running_loop().create_task(self._check(device, phone, frame, world, wall, "front"))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return True
@@ -166,41 +222,62 @@ class PeopleService:
             phone = self.phones[device] = PhonePeople(root)
         return phone
 
-    async def _check(self, device: str, phone: PhonePeople, frame: Any, world: str | None, wall: float) -> None:
+    async def _check(
+        self, device: str, phone: PhonePeople, frame: Any, world: str | None, wall: float, camera: str
+    ) -> None:
         try:
             token = WORKER_CALLER.set(LIVE)
             try:
                 faces = await self.perception.faces(frame.jpeg)
             finally:
                 WORKER_CALLER.reset(token)
-            await self.see(device, phone, faces, frame, world, wall)
+            if camera == "front" and device in self.enrolling and getattr(frame.header, "enrol", False):
+                await asyncio.to_thread(self._enrol_faces, self.enrolling[device], faces, frame.jpeg)
+            else:
+                await self.see(device, phone, faces, frame, world, wall, camera)
         except Exception as e:
             self.errors += 1
             if self.errors in (1, 10, 100, 1000):
                 logger.warning("Checking faces from %s failed (%d so far): %r", device, self.errors, e)
         finally:
-            phone.checking = False
+            if camera == "front":
+                phone.front_checking = False
+            else:
+                phone.checking = False
 
     async def see(
-        self, device: str, phone: PhonePeople, faces: list[Face], frame: Any, world: str | None, wall: float
+        self,
+        device: str,
+        phone: PhonePeople,
+        faces: list[Face],
+        frame: Any,
+        world: str | None,
+        wall: float,
+        camera: str = "back",
     ) -> list[InFrame]:
         """Match the faces of one frame and act on them (also called by tests, without the worker)."""
         gallery = await self._gallery(phone)
+        owner = await self._owner(device)
         seen: list[InFrame] = []
         for face in faces:
+            if owner and max(float(np.dot(o, face.embedding)) for o in owner) >= self.options.match:
+                continue  # the person holding the phone (docs/42)
             pid, sim = best_match(face.embedding, gallery)
             seen.append(InFrame(face, pid if sim >= self.options.match else None, sim))
-        phone.latest, phone.latest_wall, phone.latest_jpeg = seen, wall, frame.jpeg
+        if camera == "front":
+            phone.front_latest, phone.front_wall, phone.front_jpeg = seen, wall, frame.jpeg
+        else:
+            phone.latest, phone.latest_wall, phone.latest_jpeg = seen, wall, frame.jpeg
         for item in seen:
             if item.person_id is not None:
-                await self._known(device, phone, item, frame, world, wall)
+                await self._known(device, phone, item, frame, world, wall, camera)
             else:
                 self._unknown(phone, item.face, frame.jpeg, wall)
         phone.unknown = [u for u in phone.unknown if u.skipped or wall - u.last < UNKNOWN_FORGET_S]
         if phone.pending is not None and wall - phone.pending_at > PENDING_S:
             phone.pending = None
         await self._maybe_ask(device, phone, wall)
-        await self._tags(device, phone, frame)
+        await self._tags(device, phone, frame, camera)
         return seen
 
     async def _gallery(self, phone: PhonePeople) -> list[tuple[str, np.ndarray]]:
@@ -210,7 +287,14 @@ class PeopleService:
         return phone.gallery
 
     async def _known(
-        self, device: str, phone: PhonePeople, item: InFrame, frame: Any, world: str | None, wall: float
+        self,
+        device: str,
+        phone: PhonePeople,
+        item: InFrame,
+        frame: Any,
+        world: str | None,
+        wall: float,
+        camera: str = "back",
     ) -> None:
         pid = item.person_id
         assert pid is not None
@@ -231,7 +315,8 @@ class PeopleService:
         if person is None or session is None or self._busy(device, session):
             return
         lang = getattr(session, "turn_lang", "en")
-        session.say(SEEN_LINE.get(lang, SEEN_LINE["en"]).format(who=who(person, lang)), lang)
+        line = SEEN_FRONT_LINE if camera == "front" else SEEN_LINE
+        session.say(line.get(lang, line["en"]).format(who=who(person, lang)), lang)
         await _send(session, {"type": "person_seen", "id": pid, "name": person.name, "relation": person.relation})
 
     def _unknown(self, phone: PhonePeople, face: Face, jpeg: bytes, wall: float) -> None:
@@ -263,22 +348,92 @@ class PeopleService:
             await _send(session, {"type": "person_unknown", "box": list(u.face.box)})
             return
 
-    async def _tags(self, device: str, phone: PhonePeople, frame: Any) -> None:
+    async def _tags(self, device: str, phone: PhonePeople, frame: Any, camera: str = "back") -> None:
         session = self._ask_session(device)
         if session is None:
             return
         tags = []
-        for item in phone.latest:
+        for item in phone.front_latest if camera == "front" else phone.latest:
             person = phone.people.get(item.person_id or "")
             tags.append({"box": [round(v, 1) for v in item.face.box], "name": person.name if person else None})
         size = _size(frame)
-        await _send(session, {"type": "people", "faces": tags, "width": size[0], "height": size[1]})
+        await _send(session, {"type": "people", "camera": camera, "faces": tags, "width": size[0], "height": size[1]})
 
     def _ask_session(self, device: str) -> Any:
         return self.asker(device) if self.asker is not None else None
 
     def _busy(self, device: str, session: Any) -> bool:
-        return bool(getattr(session, "answering", False)) or self.guiding(device)
+        return (
+            bool(getattr(session, "answering", False))
+            or self.guiding(device)
+            or self.others_pending(device)
+            or device in self.enrolling
+        )
+
+    # --- the phone owner (docs/42) ---------------------------------------------------------------
+
+    async def _owner(self, device: str) -> list[np.ndarray]:
+        if device not in self.owner_faces:
+            fetch = getattr(self.store, "owner_faces", None)
+            self.owner_faces[device] = list(await fetch(device)) if fetch is not None else []
+        return self.owner_faces[device]
+
+    async def owner_known(self, device: str) -> bool:
+        return bool(await self._owner(device))
+
+    async def enrol_start(self, device: str) -> None:
+        """Start learning the owner's face: the phone sends front frames marked `enrol` for a few seconds."""
+        self.enrolling[device] = Enrolment(time.time())
+        await self._say(device, ENROL_START_LINE)
+
+    def _enrol_faces(self, enrolment: Enrolment, faces: list[Face], jpeg: bytes) -> None:
+        near = [f for f in faces if min(f.box[2] - f.box[0], f.box[3] - f.box[1]) >= ENROL_MIN_FACE_PX]
+        if not near:
+            return
+        face = max(near, key=lambda f: f.area)  # the holder is the biggest face on the front camera
+        if len(enrolment.faces) >= ENROL_FACES:
+            return
+        if any(float(np.dot(k, face.embedding)) >= ENROL_SAME_VIEW for k in enrolment.faces):
+            return
+        if enrolment.faces and max(float(np.dot(k, face.embedding)) for k in enrolment.faces) < self.options.match:
+            return  # someone else's face: the owner's views agree with each other
+        enrolment.faces.append(face.embedding.copy())
+        if face.area > enrolment.best_area:
+            enrolment.best_area, enrolment.thumb = face.area, face_thumbnail(jpeg, face.box)
+
+    async def enrol_done(self, device: str) -> tuple[bool, int]:
+        """Keep the owner's face if enough clear views came in; (learnt, views)."""
+        enrolment = self.enrolling.pop(device, None)
+        if enrolment is None:
+            return False, 0
+        n = len(enrolment.faces)
+        if n < ENROL_MIN:
+            await self._say(device, ENROL_FAILED_LINE)
+            return False, n
+        await self.store.set_owner(device, enrolment.faces, enrolment.thumb)
+        self.owner_faces[device] = list(enrolment.faces)
+        for phone in self.phones.values():  # the owner may have been an unknown face a moment ago
+            phone.unknown = [
+                u
+                for u in phone.unknown
+                if max(float(np.dot(o, u.embedding)) for o in enrolment.faces) < self.options.match
+            ]
+            if phone.pending is not None and phone.pending not in phone.unknown:
+                phone.pending = None
+        await self._say(device, ENROL_DONE_LINE)
+        return True, n
+
+    async def forget_owner(self, device: str) -> bool:
+        """Console: forget the owner's face of `device`."""
+        self.owner_faces.pop(device, None)
+        return bool(await self.store.delete_owner(device))
+
+    async def _say(self, device: str, line: dict[str, str]) -> None:
+        session = self._ask_session(device)
+        if session is None:
+            return
+        lang = getattr(session, "turn_lang", "en")
+        session.say(line.get(lang, line["en"]), lang)
 
     # --- the Ask tools -----------------------------------------------------------------------
 
@@ -291,13 +446,11 @@ class PeopleService:
         now = time.time()
         if phone.pending is not None and now - phone.pending.last <= PENDING_S:
             return phone.pending.face, phone.pending.jpeg
-        if now - phone.latest_wall > FRESH_FACE_S:
-            return None
-        unknown = [i for i in phone.latest if i.person_id is None]
+        unknown = [(i, jpeg) for i, jpeg in _fresh(phone, now) if i.person_id is None]
         if not unknown:
             return None
-        biggest = max(unknown, key=lambda i: i.face.area)
-        return biggest.face, phone.latest_jpeg
+        biggest, jpeg = max(unknown, key=lambda pair: pair[0].face.area)
+        return biggest.face, jpeg
 
     async def introduce(self, device: str, name: str, relation: str = "", notes: str = "") -> PeopleAnswer:
         phone = self.phones.get(device)
@@ -352,11 +505,13 @@ class PeopleService:
 
     async def who_is_here(self, device: str) -> PeopleAnswer:
         phone = self.phones.get(device)
-        if phone is None or time.time() - phone.latest_wall > FRESH_FACE_S:
+        now = time.time()
+        if phone is None or now - max(phone.latest_wall, phone.front_wall) > FRESH_FACE_S:
             return PeopleAnswer("no_camera", "The camera is not streaming right now, so nobody can be seen.")
         await self._gallery(phone)
-        known = [phone.people[i.person_id] for i in phone.latest if i.person_id in phone.people]
-        unknown = sum(1 for i in phone.latest if i.person_id is None)
+        fresh = [i for i, _ in _fresh(phone, now)]
+        known = list({i.person_id: phone.people[i.person_id] for i in fresh if i.person_id in phone.people}.values())
+        unknown = sum(1 for i in fresh if i.person_id is None)
         if not known and not unknown:
             return PeopleAnswer("nobody", "No face is in view.")
         message = "In view: " + ", ".join(p.name for p in known) if known else "Nobody you introduced is in view."
@@ -449,6 +604,16 @@ class PeopleService:
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
 
+def _fresh(phone: PhonePeople, now: float) -> list[tuple[InFrame, bytes]]:
+    """Faces of both cameras' latest checks, when recent, with their frames."""
+    out: list[tuple[InFrame, bytes]] = []
+    if now - phone.latest_wall <= FRESH_FACE_S:
+        out += [(i, phone.latest_jpeg) for i in phone.latest]
+    if now - phone.front_wall <= FRESH_FACE_S:
+        out += [(i, phone.front_jpeg) for i in phone.front_latest]
+    return out
+
+
 def best_match(embedding: np.ndarray, gallery: list[tuple[str, np.ndarray]]) -> tuple[str | None, float]:
     """The person whose kept face is most like `embedding`, and that cosine; (None, -1) for an empty gallery."""
     best, sim = None, -1.0
@@ -459,31 +624,57 @@ def best_match(embedding: np.ndarray, gallery: list[tuple[str, np.ndarray]]) -> 
     return best, sim
 
 
+FACE_WIDTH_M = 0.16  # an adult face's box across (SCRFD), for its distance without depth
+
+
 def position(frame: Any, face: Face) -> list[float] | None:
-    """The face's point in the frame's world (depth at its centre, pose, intrinsics), or None."""
+    """The face's point in the frame's world (depth at its centre, pose, intrinsics), or None. Without depth (the
+    front camera, docs/43), the distance comes from the face's size."""
+    xyz = position_at(frame, face.center)[0]
+    if xyz is not None:
+        return xyz
     header = getattr(frame, "header", None)
-    if header is None or header.pose is None or header.intrinsics is None or frame.depth is None or not header.depth:
+    k = getattr(header, "intrinsics", None)
+    if header is None or header.pose is None or not k or "fx" not in k:
         return None
+    width = face.box[2] - face.box[0]
+    if width < 8:
+        return None
+    z = k["fx"] * FACE_WIDTH_M / width
+    u, v = face.center
+    camera = np.array([(u - k["cx"]) / k["fx"] * z, (v - k["cy"]) / k["fy"] * z, z, 1.0])
+    world = np.asarray(header.pose, dtype=np.float64).reshape(4, 4) @ camera
+    return [float(world[0]), float(world[1]), float(world[2])]
+
+
+def position_at(frame: Any, pixel: tuple[float, float]) -> tuple[list[float] | None, float | None]:
+    """The world point at `pixel` (median depth of a small patch there, the pose and intrinsics) and its distance
+    from the camera in metres; (None, None) without depth, (None, distance) without a pose."""
+    header = getattr(frame, "header", None)
+    if header is None or getattr(frame, "depth", None) is None or not header.depth:
+        return None, None
     from basir.api.rgbd import decode_depth
 
     try:
         depth = decode_depth(frame.depth, header)
     except ValueError:
-        return None
-    k = header.intrinsics
+        return None, None
     width, height = _size(frame)
     if not width or not height:
-        return None
-    u, v = face.center
+        return None, None
+    u, v = pixel
     du, dv = int(u * depth.shape[1] / width), int(v * depth.shape[0] / height)
     patch = depth[max(0, dv - 2) : dv + 3, max(0, du - 2) : du + 3]
     readings = patch[patch > 0]
     if not readings.size:
-        return None
+        return None, None
     z = float(np.median(readings))
+    k = header.intrinsics
+    if header.pose is None or k is None:
+        return None, z
     camera = np.array([(u - k["cx"]) / k["fx"] * z, (v - k["cy"]) / k["fy"] * z, z, 1.0])
     world = np.asarray(header.pose, dtype=np.float64).reshape(4, 4) @ camera
-    return [float(world[0]), float(world[1]), float(world[2])]
+    return [float(world[0]), float(world[1]), float(world[2])], float(np.linalg.norm(camera[:3]))
 
 
 def _size(frame: Any) -> tuple[int, int]:

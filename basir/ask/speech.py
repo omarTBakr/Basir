@@ -5,8 +5,9 @@ Ported from notebookllm-minus's `LocalSpeechProvider`. Nothing said or heard lea
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 import json
 from typing import Any
@@ -30,32 +31,77 @@ class SpokenAudio:
 
 
 class Transcript:
-    """The service's /stt WebSocket: binary PCM up, JSON events down."""
+    """The service's /stt WebSocket: binary PCM up, JSON events down.
 
-    def __init__(self, socket: Any) -> None:
+    The service closes the socket after `end` (hold to talk: the button was released). With `reopen`, the next audio
+    opens a new socket and `events` goes on with it, so one Ask connection serves any number of presses."""
+
+    def __init__(self, socket: Any, reopen: Callable[[str | None], Awaitable[Any]] | None = None) -> None:
         self._socket = socket
+        self._reopen = reopen
+        self._lang: str | None = None
+        self._fresh = asyncio.Event()  # a new socket replaced a closed one
+        self._done = False
+
+    def _closed(self) -> bool:
+        return getattr(self._socket, "close_code", None) is not None
+
+    async def _ensure(self) -> None:
+        if self._closed() and self._reopen is not None and not self._done:
+            self._socket = await self._reopen(self._lang)
+            self._fresh.set()
 
     async def send_audio(self, pcm: bytes) -> None:
-        await self._socket.send(pcm)
+        from websockets.exceptions import ConnectionClosed
+
+        await self._ensure()
+        try:
+            await self._socket.send(pcm)
+        except ConnectionClosed:
+            if self._reopen is None:
+                raise
+            await self._ensure()  # closed between the check and the send: once more on a new socket
+            await self._socket.send(pcm)
 
     async def set_lang(self, lang: str | None) -> None:
-        await self._socket.send(json.dumps({"type": "lang", "lang": lang if lang in LANGS else "auto"}))
+        from websockets.exceptions import ConnectionClosed
+
+        self._lang = lang if lang in LANGS else None
+        with suppress(ConnectionClosed):  # a new socket is opened with it
+            await self._socket.send(json.dumps({"type": "lang", "lang": lang if lang in LANGS else "auto"}))
 
     async def end(self) -> None:
-        """No more audio for now: decode what was said so far."""
-        await self._socket.send(json.dumps({"type": "end"}))
+        """No more audio for now: decode what was said so far (the service then closes the socket)."""
+        from websockets.exceptions import ConnectionClosed
+
+        with suppress(ConnectionClosed):
+            await self._socket.send(json.dumps({"type": "end"}))
 
     async def events(self) -> AsyncIterator[dict[str, Any]]:
         from websockets.exceptions import ConnectionClosed
 
-        try:
-            async for message in self._socket:
-                if isinstance(message, str):
-                    yield json.loads(message)
-        except ConnectionClosed:
-            pass
-        if getattr(self._socket, "close_code", None) == MODELS_LOADING:
-            yield {"type": "error", "detail": "The speech service is still loading."}
+        while True:
+            socket = self._socket
+            try:
+                async for message in socket:
+                    if isinstance(message, str):
+                        yield json.loads(message)
+            except ConnectionClosed:
+                pass
+            if getattr(socket, "close_code", None) == MODELS_LOADING:
+                yield {"type": "error", "detail": "The speech service is still loading."}
+                return
+            if self._reopen is None or self._done:
+                return
+            if self._socket is socket:  # wait for the next press to open a new socket
+                self._fresh.clear()
+                await self._fresh.wait()
+
+    async def close(self) -> None:
+        self._done = True
+        self._fresh.set()
+        with suppress(Exception):
+            await self._socket.close()
 
 
 class SpeechClient:
@@ -100,12 +146,19 @@ class SpeechClient:
         from websockets.asyncio.client import connect
         from websockets.exceptions import InvalidHandshake
 
+        async def opened(language: str | None) -> Any:
+            return await connect(self.transcript_url(language), open_timeout=self.timeout_s, max_size=2**20)
+
         try:
-            socket = await connect(self.transcript_url(lang), open_timeout=self.timeout_s, max_size=2**20)
+            socket = await opened(lang)
         except (OSError, TimeoutError, InvalidHandshake) as e:
             raise SpeechUnavailable(f"The speech service is not accepting transcripts: {e}") from e
-        async with socket:
-            yield Transcript(socket)
+        transcript = Transcript(socket, reopen=opened)
+        transcript._lang = lang if lang in LANGS else None
+        try:
+            yield transcript
+        finally:
+            await transcript.close()
 
     def transcript_url(self, lang: str | None = None) -> str:
         ws = "wss" + self.base_url[5:] if self.base_url.startswith("https") else "ws" + self.base_url[4:]

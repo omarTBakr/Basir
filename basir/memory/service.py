@@ -57,6 +57,10 @@ class WorkerPerception:
     async def detect_nouns(self, jpeg: bytes, nouns: list[str]) -> list[dict[str, Any]]:
         return list(await self.backend.request("detect_nouns", (jpeg, nouns)))
 
+    async def look(self, jpeg: bytes, nouns: list[str]) -> list[dict[str, Any]]:
+        """Everything OWLv2 boxes in one frame, with objectness and its best noun (docs/42)."""
+        return list(await self.backend.request("look", (jpeg, nouns)))
+
     async def faces(self, jpeg: bytes) -> list[Any]:
         """Faces in one frame (docs/41), best first: `basir.people.faces.Face`."""
         from basir.people.faces import Face

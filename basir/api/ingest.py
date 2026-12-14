@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import functools
 import json
 import logging
@@ -54,6 +54,9 @@ from basir.spatial.directions import POSE_MAX_AGE_S, CurrentPose
 from basir.spatial.walked import Trail
 
 LOST_POSE_S = 1.5  # a colour-only phone lost this long has no current pose
+# docs/43: the front camera looks the other way: half a turn about the camera's y axis (raw, unmirrored pictures)
+FRONT_FROM_BACK = np.diag([-1.0, 1.0, -1.0, 1.0])
+FRONT_HFOV_DEG = 70.0  # a selfie camera's field of view across the long side, without its intrinsics
 
 logger = logging.getLogger("basir.ingest")
 
@@ -92,6 +95,7 @@ class IngestState:
     calibrations: dict[str, asyncio.Task[None]] = field(default_factory=dict)  # a running distance calibration
     lifetime: Any = None  # basir.people.lifetime.SessionLifetime: phone session roots and their end (docs/41)
     people: Any = None  # basir.people.service.PeopleService, when people are on (docs/41)
+    teach: Any = None  # basir.teach.service.TeachService: objects Basir is not sure about (docs/42)
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
         """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`, or
@@ -391,6 +395,11 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 if estimator is not None and state.estimators.get(device) is estimator:
                     del state.estimators[device]
                 estimator, estimator_task = None, None
+            if header.camera == "front":  # docs/42: the selfie camera is for faces only, never mapped or recorded
+                front = _front_frame(state, device, QueuedFrame(device, header, jpeg, time.perf_counter()))
+                if state.people is not None:
+                    state.people.offer_front(device, root, front)
+                continue
             frame = QueuedFrame(device, header, jpeg, time.perf_counter(), depth)
             state.latest.publish(frame)
             if (recorder := state.recordings.get(device)) is not None:
@@ -531,6 +540,52 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
             state.guidance.submit(frame, world, session)
     if state.people is not None:  # docs/41: faces in view, at most PEOPLE_CHECK_HZ
         state.people.offer(frame.device, session, frame, world)
+    if state.teach is not None and header.pose_source != "gyro":  # docs/42: objects Basir cannot name
+        state.teach.offer(frame.device, session, frame, world)
+
+
+def _front_frame(state: IngestState, device: str, frame: QueuedFrame) -> QueuedFrame:
+    """A front-camera frame with a pose (docs/43): the back camera's, half a turn round, so a face gets a place.
+
+    While the phone streams only its front camera (the flip button), a colour-only phone's estimator is paused: its
+    last pose turned by the gyroscope since is also the phone's current pose, so directions asked meanwhile still turn
+    with the phone, and the back camera resumes from it."""
+    from basir.api.estimate import colour_intrinsics
+    from basir.api.rgbd import decode_colour
+
+    header = frame.header
+    estimator = state.estimators.get(device)
+    got = None
+    if estimator is not None and estimator.paused:
+        got = estimator.pose_now(header.rotation)
+        if got is not None:
+            pose, world, session, up = got
+            state.poses[device] = CurrentPose(device, session, pose, frame.received_wall, up, world)
+    if got is None and (current := state.current_pose(device)) is not None:
+        got = (current.pose, current.world, current.session, current.up)
+    if got is None:
+        return frame
+    try:
+        rgb = decode_colour(frame.jpeg)
+    except ValueError:
+        return frame
+    k = colour_intrinsics(None, rgb.shape[1], rgb.shape[0], FRONT_HFOV_DEG)
+    pose = np.asarray(got[0], dtype=np.float64) @ FRONT_FROM_BACK
+    return QueuedFrame(
+        device,
+        replace(
+            header,
+            pose=[float(v) for v in pose.flatten()],
+            intrinsics={"fx": k.fx, "fy": k.fy, "cx": k.cx, "cy": k.cy, "width": k.width, "height": k.height},
+            world=got[1],
+            up=list(got[3]),
+            pose_source="gyro",
+        ),
+        frame.jpeg,
+        frame.received_at,
+        None,
+        frame.received_wall,
+    )
 
 
 async def _control(websocket: WebSocket, state: IngestState, session: DeviceSession, text: str) -> None:
@@ -544,6 +599,12 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
     `{"type": "record_status"}`: the current recording's numbers.
     `{"type": "end_session"}`: End session (docs/41): this phone session's people and objects are erased now, and the
     frames that follow start a new session; answered with `{"type": "session_ended", "session": new root}`.
+    `{"type": "camera", "facing": "front" | "back"}` (docs/43): the phone switched cameras. On the front camera a
+    colour-only phone's tracker pauses (the gap is not a loss) and the next back frame resumes from the gyroscope's
+    turn; answered with `{"type": "camera", "facing"}`.
+    `{"type": "owner"}` (docs/42): whether the phone owner's face is learnt: `{"type": "owner", "enrolled", "people"}`.
+    `{"type": "enrol_owner", "start": true}` / `{"type": "enrol_owner", "done": true}`: learn the owner's face from
+    the front frames marked `enrol` sent in between; answered with `{"type": "owner_enrolled", "ok", "faces"}`.
     `{"type": "status", "battery", "charging", "pressure", "fps_target", ...}`: the phone's own state,
     shown on the Live and Devices tabs.
     `{"type": "calibrate", "distance_m": 2.0}`: a colour-only phone faces a wall that far away. Measured in the
@@ -650,6 +711,22 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         # docs/41: forget this session's people and objects now; the phone goes on in a new session
         new = await state.lifetime.end_now(device) if state.lifetime is not None else None
         await websocket.send_text(json.dumps({"type": "session_ended", "session": new}))
+    elif kind == "camera":
+        facing = "front" if body.get("facing") == "front" else "back"
+        if facing == "front" and (estimator := state.estimators.get(device)) is not None:
+            estimator.pause()
+        await websocket.send_text(json.dumps({"type": "camera", "facing": facing}))
+    elif kind == "owner":
+        known = state.people is not None and await state.people.owner_known(device)
+        await websocket.send_text(json.dumps({"type": "owner", "enrolled": known, "people": state.people is not None}))
+    elif kind == "enrol_owner":
+        if state.people is None:
+            await websocket.send_text(json.dumps({"type": "owner_enrolled", "ok": False, "faces": 0}))
+        elif body.get("start"):
+            await state.people.enrol_start(device)
+        else:
+            ok, faces = await state.people.enrol_done(device)
+            await websocket.send_text(json.dumps({"type": "owner_enrolled", "ok": ok, "faces": faces}))
     else:
         await websocket.send_text(json.dumps({"error": f"unknown control message {kind!r}"}))
 

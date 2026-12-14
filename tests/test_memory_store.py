@@ -225,3 +225,56 @@ async def test_a_session_end_erases_its_people_and_objects_but_not_its_keyframes
     assert await store.uncatalogued(10) and all(k.session == other for k in await store.uncatalogued(10))
     await store.clear_objects()  # a re-scan skips the ended session's keyframes
     assert {k.session for k in await store.uncatalogued(10)} == {other}
+
+
+# --- taught objects and the phone owner (docs/42) -------------------------------------------------
+
+
+async def test_a_taught_object_is_kept_with_its_session_and_found_by_name(store: MemoryStore) -> None:
+    now = time.time()
+    root = "phone_p_20261213-110000"
+    obj = await store.add_taught_object(
+        root,
+        root,
+        "p",
+        "w1",
+        "blood pressure monitor",
+        "جهاز الضغط",
+        [0.0, 0.0, 1.5],
+        [1, 2, 3, 4],
+        now,
+        _unit(1),
+        b"\xff\xd8crop",
+    )
+    assert obj.name == "جهاز الضغط" and obj.taught_session == root and obj.as_dict()["taught"]
+    assert (store.keyframe_dir / obj.thumb_path).read_bytes() == b"\xff\xd8crop"  # type: ignore[operator]
+    assert [r.label for r in await store.remembered(["blood pressure monitor"], root)] == ["blood pressure monitor"]
+    assert await store.add_look(obj.id, _unit(1, 1), now) and not await store.add_look(obj.id, _unit(1), now)
+    assert [oid for oid, _ in await store.taught_looks(root)] == [obj.id, obj.id]
+    await store.saw_taught(obj.id, root, "p", "w1", [1.0, 0.0, 1.5], [1, 2, 3, 4], now + 10, 0.9)
+    again = await store.get_object(obj.id)
+    assert again is not None and again.sightings == 2 and again.xyz == (1.0, 0.0, 1.5)
+    assert len(await store.remembered(["blood pressure monitor"], root)) == 2
+    await store.saw_taught(obj.id, root, "p", "", None, [1, 2, 3, 4], now + 20, 0.9)  # no position: place kept
+    kept = await store.get_object(obj.id)
+    assert kept is not None and kept.xyz == (1.0, 0.0, 1.5) and kept.world == "w1"
+    await store.clear_objects()  # the catalogue's Clear keeps what the user taught
+    assert [o.id for o in await store.taught_objects(root)] == [obj.id]
+    assert root in await store.open_phone_sessions()
+    counts = await store.erase_session_memory(root)
+    assert counts["objects"] == 1 and await store.taught_objects(root) == [] and await store.taught_looks(root) == []
+    assert not (store.keyframe_dir / obj.thumb_path).exists()  # type: ignore[operator]
+
+
+async def test_the_phone_owner_is_kept_across_sessions(store: MemoryStore) -> None:
+    assert await store.owner_faces("p") == []
+    await store.set_owner("p", [_face(1), _face(2)], b"\xff\xd8me")
+    assert len(await store.owner_faces("p")) == 2
+    [owner] = await store.owners()
+    assert owner["device"] == "p" and owner["faces"] == 2
+    assert (store.keyframe_dir / owner["thumb_path"]).read_bytes() == b"\xff\xd8me"
+    await store.set_owner("p", [_face(3)])  # learnt again: replaces
+    assert len(await store.owner_faces("p")) == 1
+    await store.erase_session_memory("phone_p_20261213-110000")
+    assert len(await store.owner_faces("p")) == 1  # a session's end does not forget the owner
+    assert await store.delete_owner("p") and not await store.delete_owner("p") and await store.owners() == []

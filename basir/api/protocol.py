@@ -84,6 +84,13 @@ class FrameHeader:
     # set by the server: "camera" (tracked) or "gyro" (a tracking drop bridged by the gyroscope, docs/39: guidance
     # only, never mapped or remembered)
     pose_source: str = "camera"
+    # docs/42: "front" = the selfie camera, for the face check only (never mapped, remembered or recorded);
+    # `enrol`: a front frame taken while learning the phone owner's face
+    camera: str = "back"
+    enrol: bool = False
+
+
+CAMERAS = ("back", "front")
 
 
 @dataclass(frozen=True)
@@ -207,6 +214,12 @@ def _validate(raw: Any, max_side: int = MAX_IMAGE_SIDE) -> FrameHeader:
     world = raw.get("world")
     if world is not None and (not isinstance(world, str) or not _WORLD.fullmatch(world)):
         raise ProtocolError("'world' must be 1-64 letters, digits, '-' or '_'")
+    camera = raw.get("camera", "back")
+    if camera not in CAMERAS:
+        raise ProtocolError("'camera' must be 'back' or 'front'")
+    enrol = raw.get("enrol", False)
+    if not isinstance(enrol, bool):
+        raise ProtocolError("'enrol' must be true or false")
     jpeg_bytes = raw.get("jpeg_bytes")
     if jpeg_bytes is not None and (isinstance(jpeg_bytes, bool) or not isinstance(jpeg_bytes, int) or jpeg_bytes < 0):
         raise ProtocolError("'jpeg_bytes' must be a non-negative integer")
@@ -221,6 +234,8 @@ def _validate(raw: Any, max_side: int = MAX_IMAGE_SIDE) -> FrameHeader:
         world=world,
         gravity=gravity,
         rotation=_quaternion(raw.get("rotation")),
+        camera=camera,
+        enrol=enrol and camera == "front",
     )
 
 

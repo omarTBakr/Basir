@@ -1,0 +1,41 @@
+@startuml
+!include ../_style.iuml
+title Epic 9 — Front camera for faces, and objects Basir is not sure about (as built, docs/42, 2026-12-13)
+
+rectangle "Front camera" {
+  card US9_1 [
+    **US-9.1  See who is next to me**
+    As a //user with low vision//, I want the selfie camera to look for people beside me,
+    so that I hear "Ahmed is next to you" while the back camera looks ahead.
+    ----
+    * Front pictures are checked for faces only: never mapped, remembered or recorded.
+    * Both cameras at once when the phone allows it; otherwise about 1 s every 8 s, never while Basir speaks or guides.
+  ]
+  card US9_2 [
+    **US-9.2  Never ask about me**
+    As the //phone's owner//, I want Basir to learn my face once,
+    so that it never asks who I am or announces me.
+    ----
+    * 4 s of front pictures, 3 to 6 matching views of the biggest face.
+    * Kept across sessions; Learn my face again; Remove in the Console.
+  ]
+}
+rectangle "Unsure objects" {
+  card US9_3 [
+    **US-9.3  Ask me what a thing is**
+    As a //user//, I want Basir to ask about an object it cannot name,
+    so that it learns the things that matter to me.
+    ----
+    * Clearly a thing (objectness) but no noun fits; close, centred, 2 s in view.
+    * At most once every 2 min; "Is this a kettle, or something else?" with a weak guess.
+  ]
+  card US9_4 [
+    **US-9.4  Find what I named**
+    As a //user//, I want "where is my blood pressure monitor?" to work after I named it,
+    so that my own words find my things.
+    ----
+    * Recognised again by appearance (SigLIP 2 crops), with sightings.
+    * "What is this?" names it or asks; erased with the session.
+  ]
+}
+@enduml
