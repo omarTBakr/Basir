@@ -110,17 +110,89 @@ async def see(svc: PeopleService, faces: list[Any], wall: float, camera: str = "
     return await svc.see("p1", phone, faces, f, None, wall, camera)
 
 
-async def test_the_owner_is_never_asked_about_or_tagged() -> None:
+async def test_the_owner_is_never_asked_about_but_shown_as_you() -> None:
     ask, store = FakeAsk(), OwnerStore()
     store.owner["p1"] = [OWNER]
     svc = service(ask, store)
     t0 = time.time()
     for i in range(10):
         seen = await see(svc, [face(unit(70, OWNER, 0.3))], t0 + i * 0.5, "front")
-        assert seen == []
-    assert ask.said == [] and svc.phones["p1"].unknown == []
+        assert seen == []  # never matched against the session's people
+    assert ask.said == [] and svc.phones["p1"].unknown == []  # no flip: nothing said
     tags = [e for e in ask.sent if e["type"] == "people"]
-    assert tags and tags[-1]["faces"] == [] and tags[-1]["camera"] == "front"
+    assert tags[-1]["camera"] == "front" and tags[-1]["faces"] == [
+        {"box": [200, 100, 300, 230], "name": None, "owner": True}
+    ]
+    live = svc.live("p1", t0 + 4.5)
+    assert [(f["kind"], f["camera"]) for f in live["faces"]] == [("owner", "front")]
+
+
+async def test_after_a_flip_basir_says_once_that_it_sees_you() -> None:
+    from basir.people.service import OWNER_LINE
+
+    ask, store = FakeAsk(), OwnerStore()
+    store.owner["p1"] = [OWNER]
+    svc = service(ask, store)
+    t0 = time.time()
+    svc.flipped("p1", "front")
+    ask.answering = True  # Basir is speaking: not now
+    await see(svc, [face(OWNER)], t0, "front")
+    assert ask.said == []
+    ask.answering = False
+    for i in range(1, 6):
+        await see(svc, [face(OWNER)], t0 + i, "front")
+    assert ask.said == [OWNER_LINE["en"]] and any(e["type"] == "owner_seen" for e in ask.sent)
+    svc.flipped("p1", "back")
+    svc.flipped("p1", "front")  # a new flip: said again, once
+    await see(svc, [face(OWNER)], t0 + 10, "front")
+    await see(svc, [face(OWNER)], t0 + 11, "front")
+    assert ask.said == [OWNER_LINE["en"]] * 2
+    svc.flipped("p1", "back")
+    await see(svc, [face(OWNER)], t0 + 12, "back")  # not on the back camera
+    assert len(ask.said) == 2
+
+
+async def test_live_faces_and_naming_one_by_its_box() -> None:
+    ask, store = FakeAsk(), OwnerStore()
+    svc = service(ask, store)
+    t0 = time.time()
+    left, right = face(AHMED, (40, 60, 160, 200)), face(SARA, (400, 60, 520, 200))
+    await see(svc, [left, right], t0)
+    live = svc.live("p1", t0)
+    assert [f["kind"] for f in live["faces"]] == ["unknown", "unknown"] and live["facing"] == "back"
+    assert svc.live_crop("p1", "back", 1) is not None and svc.live_crop("p1", "back", 5) is None
+    answer = await svc.introduce("p1", "Sara", "sister", box=[401, 61, 519, 199])  # the right-hand face
+    assert answer.status == "introduced"
+    await see(svc, [left, right], t0 + 0.5)
+    kinds = {f["name"]: f["kind"] for f in svc.live("p1", t0 + 0.5)["faces"]}
+    assert kinds == {None: "unknown", "Sara": "known"}
+    people = await svc.session_people("p1", None)
+    assert [(p["name"], p["relation"], p["in_view"]) for p in people] == [("Sara", "sister", True)]
+    assert svc.live("p1", t0 + 10)["faces"] == []  # old checks are not "in view"
+
+
+async def test_face_checks_are_summed_in_the_log_and_black_front_frames_warned(caplog: Any) -> None:
+    import logging
+
+    import cv2
+
+    from basir.people.service import STATS_EVERY_S
+
+    class Faces:
+        async def faces(self, jpeg: bytes) -> list[Any]:
+            return []
+
+    svc = PeopleService(OwnerStore(), Faces(), asker=lambda device: None)
+    black = cv2.imencode(".jpg", np.zeros((480, 640, 3), np.uint8))[1].tobytes()
+    phone = svc._phone("p1", session_root(ROOT))
+    t0 = time.time()
+    with caplog.at_level(logging.INFO, logger="basir.people"):
+        for i in range(3):
+            f = front_frame(t0 + i * STATS_EVERY_S / 2)
+            f.jpeg = black
+            await svc._check("p1", phone, f, None, f.received_wall, "front")
+    assert "0 back + 3 front checks" in caplog.text
+    assert "3 of 3 front-camera frames were black" in caplog.text
 
 
 async def test_a_known_person_on_the_front_camera_is_next_to_you() -> None:
@@ -490,7 +562,7 @@ def test_the_phone_page_has_the_front_camera() -> None:
     root = Path(__file__).parents[1] / "basir" / "api" / "phone"
     page, script = (root / "index.html").read_text(), (root / "phone.js").read_text()
     assert 'id="front-use"' in page and 'id="front-enrol"' in page and 'id="front-status"' in page
-    assert 'camera: "front"' in script and '"enrol_owner"' in script and 'facingMode: { exact: "user" }' in script
+    assert 'camera: "front"' in script and '"enrol_owner"' in script and 'exact: "user"' in script
     assert "object_unknown" in (root / "ask.js").read_text() and "object_unknown" in (root / "people.js").read_text()
 
 

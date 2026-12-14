@@ -1,0 +1,43 @@
+{# Faces in view now on every connected phone (2026-12-14): refreshed every 2 s by people.html #}
+{% if message %}<p class="badge {{ 'ok' if status in ('introduced', 'updated') else 'failed' }}" role="status">{{ message }}</p>{% endif %}
+{% if not on %}
+<p class="muted">People are off.</p>
+{% elif not phones %}
+<p class="muted">No phone is streaming. Start the camera on a paired phone and the faces it sees show up here.</p>
+{% else %}
+{% for ph in phones %}
+<div class="card live-phone">
+  <div class="card-head">
+    <strong>{{ ph.device }}</strong>
+    <span class="badge {{ 'running' if ph.facing == 'front' else '' }}">{{ "front camera · faces only" if ph.facing == "front" else "back camera" }}</span>
+    <span class="badge {{ 'ok' if ph.owner else '' }}">{{ "owner's face learnt" if ph.owner else "owner's face not learnt" }}</span>
+    <span class="muted">{% if ph.checked_ago is none %}no face check yet{% else %}last face check {{ ph.checked_ago | round(1) }} s ago{% endif %}</span>
+  </div>
+  {% if ph.faces %}
+  <div class="object-cards">
+    {% for f in ph.faces %}
+    <div class="card object-card live-face {{ f.kind }}">
+      <img src="/people/live/{{ ph.device }}/{{ f.camera }}/{{ f.index }}.jpg?t={{ stamp }}" alt="face {{ loop.index }}" loading="lazy">
+      <div class="object-body">
+        {% if f.kind == "known" %}<strong>{{ f.name }}</strong>
+        {% elif f.kind == "owner" %}<strong>You (the phone's owner)</strong>
+        {% else %}<strong>Someone new</strong>{% endif %}
+        <span class="muted">{{ f.camera }} camera</span>
+        {% if f.kind == "unknown" %}
+        <form hx-post="/api/people/live/{{ ph.device }}/introduce" hx-target="#people-live" hx-swap="innerHTML">
+          <input type="hidden" name="box" value="{{ f.box | join(',') }}">
+          <input name="name" maxlength="60" required placeholder="name" aria-label="Name">
+          <input name="relation" maxlength="60" placeholder="relation (optional)" aria-label="Relation">
+          <button class="btn primary">Name this face</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted">No face in view.</p>
+  {% endif %}
+</div>
+{% endfor %}
+{% endif %}

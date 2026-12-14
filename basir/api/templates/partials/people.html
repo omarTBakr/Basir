@@ -22,12 +22,15 @@
   </div>
   {% endfor %}
 </div>
-<h3>People this session</h3>
 {% endif %}
+<h3>People introduced</h3>
 {% if people %}
+{% for session in sessions %}
+<p class="muted">Session <code>{{ session }}</code></p>
 <div class="object-cards">
-  {% for p in people %}{% include "partials/person_card.html" %}{% endfor %}
+  {% for p in people if p.session == session %}{% include "partials/person_card.html" %}{% endfor %}
 </div>
+{% endfor %}
 {% else %}
 <p class="muted">Nobody introduced yet: on the phone, point the camera at someone and say "this is …", or answer when Basir asks who it is.</p>
 {% endif %}

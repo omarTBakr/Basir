@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -193,3 +194,18 @@ def test_a_face_on_the_front_camera_is_placed_by_its_size() -> None:
     assert position(SimpleNamespace(header=header, depth=None), tiny) is None
     no_pose = FrameHeader(seq=1, timestamp=1.0, camera="front")
     assert position(SimpleNamespace(header=no_pose, depth=None), face) is None
+
+
+# --- the phone page's flip (2026-12-14: black, paused picture after the flip) ------------------------------------
+
+
+def test_the_screen_s_video_gets_its_stream_once_and_plays_by_itself() -> None:
+    root = Path(__file__).parents[1] / "basir" / "api" / "phone"
+    script, page = (root / "phone.js").read_text(), (root / "index.html").read_text()
+    # setting srcObject again reloads the element, which then stays paused and black: only showStream sets it, guarded
+    screen = [line for line in script.splitlines() if ".srcObject =" in line and "front.video" not in line]
+    assert screen == ["    if (video.srcObject !== s) video.srcObject = s;"]
+    assert '<video id="video" autoplay playsinline muted' in page
+    flip = script[script.index("async function flip()") : script.index('$("overlay-flip").addEventListener')]
+    assert "openFacing(" in flip and "showStream(" in flip and "finally" in flip
+    assert "NotReadableError" in script and "CAMERA_TRIES" in script  # the other camera is retried, not given up

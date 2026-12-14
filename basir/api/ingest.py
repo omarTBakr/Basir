@@ -617,6 +617,11 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
     `{"type": "owner"}` (docs/42): whether the phone owner's face is learnt: `{"type": "owner", "enrolled", "people"}`.
     `{"type": "enrol_owner", "start": true}` / `{"type": "enrol_owner", "done": true}`: learn the owner's face from
     the front frames marked `enrol` sent in between; answered with `{"type": "owner_enrolled", "ok", "faces"}`.
+    `{"type": "people_list"}` (2026-12-14, the phone's People sheet): this session's people, the faces in view now
+    and whether the owner's face is learnt: `{"type": "people_list", "people", "live", "owner", "on"}`.
+    `{"type": "introduce", "name", "relation"?}`: name the new face in view (typed instead of said);
+    `{"type": "forget_person", "name"}`: forget one person. Both answered with `{"type": "people_reply", "action",
+    "status", "message"}` and then a fresh `people_list`.
     `{"type": "status", "battery", "charging", "pressure", "fps_target", ...}`: the phone's own state,
     shown on the Live and Devices tabs.
     `{"type": "calibrate", "distance_m": 2.0}`: a colour-only phone faces a wall that far away. Measured in the
@@ -727,6 +732,9 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         facing = "front" if body.get("facing") == "front" else "back"
         if facing == "front" and (estimator := state.estimators.get(device)) is not None:
             estimator.pause()
+        if state.people is not None:
+            state.people.flipped(device, facing)
+        logger.info("Phone %s now streams its %s camera", device, facing)
         await websocket.send_text(json.dumps({"type": "camera", "facing": facing}))
     elif kind == "owner":
         known = state.people is not None and await state.people.owner_known(device)
@@ -739,8 +747,40 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         else:
             ok, faces = await state.people.enrol_done(device)
             await websocket.send_text(json.dumps({"type": "owner_enrolled", "ok": ok, "faces": faces}))
+    elif kind in ("introduce", "forget_person"):
+        name = body.get("name")
+        relation = body.get("relation") or ""
+        if state.people is None:
+            reply = {"status": "off", "message": "People are off on the laptop."}
+        elif not isinstance(name, str) or not name.strip() or len(name) > 60 or not isinstance(relation, str):
+            reply = {"status": "bad", "message": "Type a name (up to 60 letters)."}
+        elif kind == "introduce":
+            answer = await state.people.introduce(device, name.strip(), relation.strip()[:60])
+            reply = {"status": answer.status, "message": answer.message.split(" Now ask")[0]}
+        else:
+            answer = await state.people.forget(device, name.strip())
+            reply = {"status": answer.status, "message": answer.message}
+        logger.info("Phone %s: %s %r → %s", device, kind, name, reply["status"])
+        await websocket.send_text(json.dumps({"type": "people_reply", "action": kind} | reply))
+        await websocket.send_text(json.dumps(await _people_list(state, device)))
+    elif kind == "people_list":
+        await websocket.send_text(json.dumps(await _people_list(state, device)))
     else:
         await websocket.send_text(json.dumps({"error": f"unknown control message {kind!r}"}))
+
+
+async def _people_list(state: IngestState, device: str) -> dict[str, Any]:
+    """The phone's People sheet: this session's people, the faces in view now, the owner's face learnt or not."""
+    if state.people is None:
+        return {"type": "people_list", "on": False, "people": [], "live": [], "owner": False}
+    root = state.lifetime.base(device) if state.lifetime is not None else None
+    return {
+        "type": "people_list",
+        "on": True,
+        "people": await state.people.session_people(device, root),
+        "live": state.people.live(device)["faces"],
+        "owner": await state.people.owner_known(device),
+    }
 
 
 async def _calibrate(

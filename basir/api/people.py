@@ -6,6 +6,9 @@ GET    /api/people?session=       the same as JSON
 GET    /people/{id}/thumb.jpg     a person's face thumbnail
 POST   /api/people/{id}           edit: form fields name, relation, notes (returns the card)
 DELETE /api/people/{id}           forget them: their row, face embeddings and thumbnail
+GET    /partials/people/live      faces in view now on every connected phone (refreshes every 2 s, 2026-12-14)
+GET    /people/live/{device}/{camera}/{index}.jpg  one of those faces, cropped from its frame
+POST   /api/people/live/{device}/introduce  name a face in view: form fields name, relation, box ("x0,y0,x1,y1")
 GET    /owners/{device}/thumb.jpg  the phone owner's face (docs/42)
 DELETE /api/owners/{device}       forget the phone owner's face (Basir learns it again from the front camera)
 
@@ -15,6 +18,7 @@ is kept across sessions, so Basir never asks about the person holding the phone.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 import uuid
@@ -129,6 +133,66 @@ async def person_remove(request: Request, person_id: str) -> Response:
     if request.headers.get("hx-request"):
         return HTMLResponse("")  # the card goes
     return JSONResponse({"removed": person.id, "name": person.name})
+
+
+async def _live(request: Request) -> dict[str, Any]:
+    """Every connected phone: which camera streams, the faces in view now, the owner's face learnt or not."""
+    service = getattr(request.app.state, "people", None)
+    ingest = getattr(request.app.state, "ingest", None)
+    if service is None or ingest is None:
+        return {"on": False, "phones": []}
+    now = time.time()
+    phones = []
+    for device in sorted(ingest.devices.sessions):
+        live = service.live(device, now)
+        live["owner"] = await service.owner_known(device)
+        live["checked_ago"] = None if live["checked"] is None else now - live["checked"]
+        phones.append(live)
+    return {"on": True, "phones": phones, "stamp": int(now)}
+
+
+@router.get("/partials/people/live", include_in_schema=False)
+async def people_live_partial(request: Request) -> HTMLResponse:
+    from basir.api.ui import templates
+
+    return templates.TemplateResponse(request, "partials/people_live.html", await _live(request))
+
+
+@router.get("/people/live/{device}/{camera}/{index}.jpg", include_in_schema=False)
+async def people_live_crop(request: Request, device: str, camera: str, index: int) -> Response:
+    service = getattr(request.app.state, "people", None)
+    if service is None or camera not in ("back", "front"):
+        raise HTTPException(404, "no such face")
+    jpeg = await asyncio.to_thread(service.live_crop, _device(device), camera, index)
+    if jpeg is None:
+        raise HTTPException(404, "no such face")
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/people/live/{device}/introduce")
+async def people_live_introduce(
+    request: Request, device: str, name: str = Form(...), relation: str = Form(""), box: str = Form("")
+) -> Response:
+    """Name a face in view on a phone (the Console's Name this face); the phone treats it like "this is …"."""
+    service = getattr(request.app.state, "people", None)
+    if service is None:
+        raise HTTPException(503, "people are off")
+    name, relation = " ".join(name.split())[: MAX_FIELD["name"]], " ".join(relation.split())[: MAX_FIELD["relation"]]
+    if not name:
+        raise HTTPException(400, "a person needs a name")
+    try:
+        chosen = [float(v) for v in box.split(",")] if box.strip() else None
+    except ValueError as err:
+        raise HTTPException(400, "box: four numbers x0,y0,x1,y1") from err
+    if chosen is not None and len(chosen) != 4:
+        raise HTTPException(400, "box: four numbers x0,y0,x1,y1")
+    answer = await service.introduce(_device(device), name, relation, box=chosen)
+    if request.headers.get("hx-request"):
+        from basir.api.ui import templates
+
+        context = await _live(request) | {"message": answer.message.split(" Now ask")[0], "status": answer.status}
+        return templates.TemplateResponse(request, "partials/people_live.html", context)
+    return JSONResponse({"status": answer.status, "message": answer.message})
 
 
 @router.get("/owners/{device}/thumb.jpg", include_in_schema=False)

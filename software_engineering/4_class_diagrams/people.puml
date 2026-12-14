@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title People — classes (as built, docs/41, 2026-12-13)
+title People — classes (as built, docs/41 + docs/44, 2026-12-14)
 
 package "basir.people.faces" {
   class Face <<dataclass>> {
@@ -25,15 +25,23 @@ package "basir.people.service" {
     phones : dict[device, PhonePeople]
     offer(device, session, frame, world)
     see(...) : list[InFrame]
-    introduce / update / who_is_here / find / forget / skip
+    introduce(..., box?) / update / who_is_here / find / forget / skip
     forget_person(id) · forget_phone(device)
     pending(device) : bool
+    greet : set[device] · facing : dict[device, str]
+    flipped(device, facing)  // "I can see you" once after a flip
+    live(device) : faces in view (known / unknown / owner)
+    live_crop(device, camera, index) : jpeg
+    session_people(device, root) : People sheet list
+    _count(...)  // 10 s face-check summary in the log
   }
   class PhonePeople {
     root : str
     gallery · people · unknown : list[Unknown]
     pending : Unknown | None
     visible : dict[id, time]
+    owner_back · owner_front : list[Face]  // shown as "You"
+    stats : face checks since the last summary
   }
   class Unknown {
     embedding · first · last · asked · skipped

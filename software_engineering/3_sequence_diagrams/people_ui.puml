@@ -1,0 +1,63 @@
+@startuml
+!include ../_style.iuml
+title The flip fixed, and people you can see (as built, docs/44, 2026-12-14)
+autonumber "<b>0"
+
+actor User as user
+participant "Phone\nphone.js flip()\nshowStream · openFacing" as phone
+participant "Phone\npeople.js\nboxes · chips · People sheet" as sheet
+participant "Ingest\n_control" as ingest
+participant "PeopleService" as people
+participant "GPU worker\nfaces" as gpu
+participant "Ask session" as ask
+actor "Console\nPeople tab" as console
+
+== Flip to the front camera ==
+user -> phone : taps "Front camera"
+phone -> ingest : {"type": "camera", "facing": "front"}
+ingest -> people : flipped(device, "front")\n(greet once)
+ingest -> ingest : log "now streams its front camera"
+phone -> phone : stop the back camera
+loop up to 4 tries, 350 ms apart (NotReadableError)
+  phone -> phone : getUserMedia(front)
+end
+phone -> phone : showStream: srcObject set once, play,\nwait for real frames (no black, paused picture)
+phone -> ingest : {"type": "camera", "facing": "front"} · {"type": "owner"}
+
+== Faces on the front camera ==
+loop 2 a second
+  phone -> ingest : front frame
+  ingest -> people : offer_front
+  people -> gpu : faces
+  gpu --> people : boxes + embeddings
+  people -> people : the owner -> owner_front ("You")\nothers -> known / unknown
+  alt a flip just happened and the owner is seen, Basir not busy
+    people -> ask : say "I can see you." (once per flip)
+    people -> sheet : owner_seen (buzz)
+  end
+  people -> sheet : people {camera, faces [{box, name, owner?}], width, height}
+  sheet -> sheet : boxes over the picture (mirrored):\ngreen name · amber Someone new · blue You
+  people -> people : _count: every 10 s a summary in the log,\na warning if front frames are black
+end
+
+== The People sheet ==
+user -> sheet : People
+sheet -> ingest : {"type": "people_list"}
+ingest -> people : session_people · live · owner_known
+ingest --> sheet : people_list {people, live, owner}
+user -> sheet : types "Sara", "sister", Save
+sheet -> ingest : {"type": "introduce", "name", "relation"}
+ingest -> people : introduce(device, name, relation)
+ingest --> sheet : people_reply + people_list
+user -> sheet : Forget Sara
+sheet -> ingest : {"type": "forget_person", "name"}
+ingest -> people : forget(device, name)
+ingest --> sheet : people_reply + people_list
+
+== The Console's In view now ==
+loop every 2 s
+  console -> people : GET /partials/people/live -> live(device) per connected phone
+  console -> people : GET /people/live/{device}/{camera}/{index}.jpg -> live_crop
+end
+console -> people : POST /api/people/live/{device}/introduce\n(name, relation, box) -> introduce(..., box)
+@enduml
