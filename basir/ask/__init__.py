@@ -40,7 +40,13 @@ __all__ = [
     "answer_language",
     "make_llm",
     "script_lang",
+    "uses_local_llm",
 ]
+
+
+def uses_local_llm(settings: Any) -> bool:
+    """Whether the llama.cpp server is needed: the local provider, or Claude with the local fallback (docs/58)."""
+    return settings.llm_provider != "anthropic" or bool(settings.llm_fallback_local)
 
 
 def make_llm(settings: Any, **overrides: Any) -> ChatLLM:

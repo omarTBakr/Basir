@@ -98,7 +98,7 @@ English turns, whatever the system prompt said. The same line placed last fixed 
 ## Running it
 
 ```bash
-scripts/stack.sh up --voice     # the usual stack plus llm and speech (first start downloads ~6.6 GB)
+scripts/stack.sh up --voice     # the usual stack plus speech (add --local-llm for Gemma, docs/58)
 uv run python scripts/serve.py  # the Console; then open http://127.0.0.1:18000/ask
 ```
 
@@ -255,7 +255,8 @@ llama.cpp container in its own stack (`ggml-org/gemma-4-E4B-it-GGUF`, Q4_0, imag
 - `local` (default): llama.cpp with Gemma 4 E4B on the GPU (`LLMClient`).
 - `anthropic`: Claude through the Anthropic API (`basir/ask/claude.py`, `ClaudeClient`), model `ANTHROPIC_MODEL`
   (default `claude-haiku-5-5`, docs/46), key `ANTHROPIC_API_KEY`. A call gives up after `ANTHROPIC_TIMEOUT_S`
-  (15 s) and is retried `ANTHROPIC_MAX_RETRIES` times (1); the local picture check keeps `LLM_TIMEOUT_S`.
+  (15 s) and is retried `ANTHROPIC_MAX_RETRIES` times (1). Since docs/58 the picture check and guidance's
+  same-object check also run on Claude, and the local Gemma is off unless `LLM_FALLBACK_LOCAL=true`.
   See "What goes to the cloud" below for what leaves the laptop.
   - No thinking before answering (`between_tools`, effort low), no temperature (the model refuses one).
   - The locating trigger's forced search becomes `tool_choice: auto` plus a system line naming `find_object`
@@ -274,8 +275,11 @@ Each answer sends Anthropic:
 - the tool results: object names, how long ago each was seen, directions in words, and the people tools' answers
   (names, who is in view).
 
-It never sends pictures, faces or face embeddings, audio, positions or maps: speech-to-text, text-to-speech, the
-picture check and every vision model run on the laptop. How long Anthropic keeps API requests is set by its data
+Since docs/58 it also sends **object pictures**: the picture check's numbered crops of the top candidates for a
+question, and, while guiding, the stored picture of the object next to one live box when their looks are unsure.
+These are crops around detected objects, not whole frames, but a crop can show whatever is next to the object.
+It never sends faces or face embeddings, audio, positions or maps: speech-to-text, text-to-speech, the face models
+and the detection, segmentation and embedding models run on the laptop. How long Anthropic keeps API requests is set by its data
 retention policy for the API (https://privacy.anthropic.com). With `local`, nothing leaves the laptop.
 
 Why: moving Ask off the GPU frees about 3.3 GB for the vision models of the accuracy plan. A smaller local Gemma

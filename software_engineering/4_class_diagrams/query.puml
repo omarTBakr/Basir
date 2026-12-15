@@ -64,6 +64,12 @@ package basir.query.rerank {
     +choose(crops, description): Verdict
     +warm(): Verdict
   }
+  class ClaudeReranker {
+    +timeout_s: float = 4.0
+    +ask(crops, description, prompt): str
+    +warm(): Verdict  (nothing to warm)
+  }
+  class "reranker_from(settings)" as reranker_from <<function>>
   class Verdict <<dataclass>> {
     +outcome: pick | none | timeout | error
     +pick: int | None
@@ -86,5 +92,9 @@ MemoryLocator "1" o-- "*" Candidate
 Reranker ..> montage
 Reranker ..> parse_pick
 Reranker ..> Verdict
-note right of Reranker : the local Gemma 4 E4B on llama.cpp,\nvision projector on the CPU (no extra VRAM)
+Reranker <|-- ClaudeReranker
+reranker_from ..> ClaudeReranker : LLM_PROVIDER=anthropic
+reranker_from ..> Reranker : local
+note right of Reranker : local: Gemma 4 E4B on llama.cpp (llm_provider=local)
+note right of ClaudeReranker : docs/58: the same montage and prompt\nas an image block to Claude (Haiku 5.5)
 @enduml

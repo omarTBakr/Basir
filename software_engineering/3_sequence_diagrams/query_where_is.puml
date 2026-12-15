@@ -6,10 +6,10 @@ autonumber "<b>0"
 actor User as user
 participant "Phone page /\nConsole Ask tab" as ui
 participant "AskSession\n(basir/ask/session.py)" as ask
-participant "Gemma 4\n(llama.cpp)" as llm
+participant "Claude Haiku 5.5\n(Anthropic API)" as llm
 participant "run_tool\n(basir/ask/tools.py)" as tool
 participant "MemoryLocator\n(basir/memory/locator.py)" as loc
-participant "Reranker\n(basir/query/rerank.py)" as rr
+participant "ClaudeReranker\n(basir/query/rerank.py)" as rr
 participant "WorkerPerception →\nGPU worker" as gpu
 database "MemoryStore\n(Postgres + pgvector)" as store
 participant "IngestState\n(current poses)" as poses
@@ -74,7 +74,7 @@ loop top 5 ranked frames with depth and pose
 end
 opt attributes or near, and the best two distinct candidates within 0.2
   loc -> rr : choose(4 best distinct crops, "wooden chair")
-  rr -> llm : one numbered montage (vision projector on the CPU),\nthinking off, 1.5 s timeout
+  rr -> llm : one numbered montage as an image block,\nthinking off, 4 s timeout (docs/58)
   llm --> rr : {"pick": n | null, "why": "…"}
   rr --> loc : Verdict(pick / none / timeout)
   loc -> loc : pick first (its SAM 2 mask and position);\nnone → checked = no_match

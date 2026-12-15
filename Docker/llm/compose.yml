@@ -1,5 +1,6 @@
 # The Ask feature's LLM: llama.cpp's server with Gemma 4 E4B (instruction-tuned, Q4_0, 4.6 GB),
-# OpenAI-compatible API on 127.0.0.1:18085. Profile `voice`: scripts/stack.sh up --voice.
+# OpenAI-compatible API on 127.0.0.1:18085. Profile `local-llm`: scripts/stack.sh up --voice --local-llm.
+# Only needed with LLM_PROVIDER=local or LLM_FALLBACK_LOCAL=true: with Claude it is left off (docs/58).
 #
 # The model downloads into the `llm-models` volume on first start (ggml-org/gemma-4-E4B-it-GGUF,
 # revision 8903cb40 when this was written). LLM_GPU_LAYERS (env/stack.env, default 99 = all)
@@ -15,7 +16,7 @@ x-logging: &logging
 services:
   llm:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda12-b11749
-    profiles: [voice]
+    profiles: [local-llm]
     restart: unless-stopped
     logging: *logging
     deploy:
