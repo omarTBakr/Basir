@@ -28,6 +28,7 @@ STAGES: tuple[tuple[str, str, float], ...] = (
 HOME_ONLY = ("keyframes", "objects")
 MIN_PERCENT_FOR_ETA = 0.06  # earlier guesses swing too much to show
 PROGRESS_FILE = Path("rebuild") / "progress.json"  # under settings.outputs_dir
+PREVIEW_FILE = Path("rebuild") / "preview.npz"  # the room so far (xyz, rgb), docs/57
 
 
 @dataclass
@@ -45,6 +46,7 @@ class Snapshot:
     home: bool = False
     message: str = ""
     result: dict[str, Any] = field(default_factory=dict)
+    preview: int = 0  # revision of the preview cloud next to this file (0 = none yet)
 
 
 def _stages(home: bool) -> list[tuple[str, str, float]]:
@@ -71,6 +73,10 @@ class Progress:
         self.path, self.recording, self.home = path, recording, home
         self.started = time.time()
         self.stage_name = "start"
+        self.revision = 0
+        self.last: tuple[str, int, int] = ("start", 0, 0)
+        if path is not None:
+            path.with_name(PREVIEW_FILE.name).unlink(missing_ok=True)  # the last build's room is not this one's
         self.write("start")
 
     def write(
@@ -102,6 +108,7 @@ class Progress:
             self.home,
             message,
             result or {},
+            self.revision,
         )
         if self.path is not None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -111,7 +118,21 @@ class Progress:
         return snap
 
     def step(self, stage: str, done: int = 0, total: int = 0) -> None:
+        self.last = (stage, done, total)
         self.write(stage, done, total)
+
+    def preview(self, xyz: Any, rgb: Any) -> None:
+        """Keep the room built so far next to the progress file and tell the readers it changed."""
+        if self.path is None:
+            return
+        import numpy as np
+
+        target = self.path.with_name(PREVIEW_FILE.name)
+        tmp = target.with_name(".preview.tmp.npz")
+        np.savez(tmp, xyz=np.asarray(xyz, np.float32), rgb=np.asarray(rgb, np.uint8))
+        os.replace(tmp, target)
+        self.revision += 1
+        self.write(*self.last)
 
     def passed(self, message: str, result: dict[str, Any] | None = None) -> None:
         self.write(self.stage_name, state="passed", message=message, result=result)

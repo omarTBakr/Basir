@@ -184,7 +184,9 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                 if step.activity == "check_env":
                     results["check_env"] = check_env()
                 elif step.activity == "rebuild":
-                    rebuilt = rebuild_recording(root, model, settings, params.chunk, params.overlap, progress.step)
+                    rebuilt = rebuild_recording(
+                        root, model, settings, params.chunk, params.overlap, progress.step, progress.preview
+                    )
                     results["rebuilt"] = rebuilt
                     rebuilt.report.peak_gib = round(model.peak_gib, 2)
                     model.unload()

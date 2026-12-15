@@ -100,6 +100,16 @@ def test_chunks_in_their_own_frames_and_scales_are_joined_into_one() -> None:
     assert np.allclose(joined.depths[11], depths[11], atol=1e-3)
 
 
+def test_the_room_is_joined_chunk_by_chunk_as_join_chunks_does() -> None:
+    poses, depths = walk(12)
+    first = in_frame(poses, depths, list(range(0, 8)), 1.0, np.eye(3), np.zeros(3))
+    second = in_frame(poses, depths, list(range(4, 12)), 0.5, rot_y(25), np.array([3.0, -1.0, 2.0]))
+    joiner = g.ChunkJoiner(12)
+    assert joiner.add(first) == list(range(8)) and joiner.add(second) == list(range(8, 12))
+    at_once = g.join_chunks(12, [first, second])
+    assert all(np.allclose(a, b) for a, b in zip(joiner.joined().poses, at_once.poses, strict=True))
+
+
 def test_a_frame_in_no_chunk_is_an_error() -> None:
     poses, depths = walk(4)
     with pytest.raises(ValueError, match="in no chunk"):
@@ -149,8 +159,16 @@ def test_a_walk_is_rebuilt_in_metres_upright_and_scored() -> None:
 
     up = np.array([0.0, -1.0, 0.0])  # camera y points down, so up is -y in the camera (no tilt in this walk)
     estimated = {float(i): Estimated(poses[i], "c1" if i < 7 else "c1.s1", up) for i in range(n)}
-    rebuilt = rebuild_frames("walk", frames, depths, model, estimated, chunk=8, overlap=3)
+    shown: list[tuple[np.ndarray, np.ndarray]] = []
+    rebuilt = rebuild_frames(
+        "walk", frames, depths, model, estimated, chunk=8, overlap=3, preview=lambda x, c: shown.append((x, c))
+    )
     report = rebuilt.report
+    # docs/57: the room so far after the last chunk, then the finished cloud; both in metres, upright
+    assert len(shown) == 2 and all(len(x) == len(c) > 10 for x, c in shown)
+    rough, final = shown[0][0], shown[1][0]
+    assert np.median(rough[:, 2]) == pytest.approx(np.median(final[:, 2]), abs=0.15)
+    assert rebuilt.mesh is not None and report.triangles == len(rebuilt.mesh.triangles)
     assert calls[0] == list(range(8)) and calls[-1][-1] == n - 1
     assert report.metres_per_unit == pytest.approx(3.0, rel=1e-3)
     assert report.gravity_spread_deg == pytest.approx(0.0, abs=0.5)

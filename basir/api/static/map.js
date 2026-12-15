@@ -314,6 +314,37 @@ async function openRun(runId) {
   }
 }
 
+// The room while it is built (docs/57): the build's preview cloud, reloaded when its revision changes; the view
+// stays where the user put it. When the build passes, its saved run (solid room) opens.
+let buildTimer = null, buildRevision = -1;
+function stopBuilding() { clearInterval(buildTimer); buildTimer = null; }
+async function pollBuilding() {
+  if (source !== "building") return stopBuilding();
+  let b = {};
+  try { b = await (await fetch("/api/rebuild/progress")).json(); } catch (e) { return; }
+  if (!b.state) { hud.textContent = "No room is being built. Scan one from the phone (Settings → Scan the room)."; return; }
+  const pct = Math.round((b.percent || 0) * 100);
+  if (b.preview && b.preview !== buildRevision) {
+    const r = await fetch("/api/rebuild/preview");
+    if (r.ok && source === "building") {
+      buildRevision = b.preview;
+      clearCloud();
+      append(...unpack(await r.arrayBuffer()));
+    }
+  }
+  hud.textContent = `building · ${pct} % · ${b.line}${count ? ` · ${count.toLocaleString()} points so far` : ""}`;
+  if (b.state === "passed" && b.run_id) { stopBuilding(); openRunFromLink(b.run_id); }
+  if (b.state === "failed") stopBuilding();
+}
+function openBuilding() {
+  closeSocket(); stopBuilding(); autoFrame = true; clearPoints(); clearSolid(); showSolid();
+  serverUp = [0, 1, 0]; applyUp();  // the build's room is upright (+Y), like its saved run
+  buildRevision = -1;
+  hud.textContent = "Looking for a build…";
+  pollBuilding();
+  buildTimer = setInterval(pollBuilding, 3000);
+}
+
 function openFile(file) {
   closeSocket(); autoFrame = true; clearPoints(); clearSolid(); showSolid(); serverUp = null; applyUp();
   const reader = new FileReader();
@@ -364,6 +395,8 @@ function setSource(next) {
   document.querySelectorAll("#source button").forEach((b) => b.classList.toggle("on", b.dataset.source === next));
   $("reset").disabled = $("save").disabled = next !== "live";
   if (next !== "run") { clearSolid(); showSolid(); }
+  if (next !== "building") stopBuilding();
+  if (next === "building") openBuilding();
   if (next === "live") openLive();
   if (next === "run") { closeSocket(); clearPoints(); hud.textContent = "Pick a saved run on the right."; refreshRuns(); }
   if (next === "file") $("file").click();
@@ -482,4 +515,5 @@ async function openRunFromLink(runId) {  // /map?run=<id>: the build banner's "O
   $("run").value = runId;
   openRun(runId);
 }
-if (params.get("run")) openRunFromLink(params.get("run")); else setSource("live");
+if (params.get("run")) openRunFromLink(params.get("run"));
+else setSource(params.get("source") === "building" ? "building" : "live");

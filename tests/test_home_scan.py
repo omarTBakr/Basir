@@ -324,6 +324,7 @@ def test_the_console_banner_follows_the_build(client: TestClient, monkeypatch: p
     async def run(self: GpuHandover, command: list[str]) -> int:
         progress = Progress(client.app.state.settings.outputs_dir / PROGRESS_FILE, "phone_p_1", True)  # type: ignore[attr-defined]
         progress.step("objects", 3, 10)
+        progress.preview(np.zeros((5, 3)), np.full((5, 3), 200))  # docs/57: the room so far
         await release.wait()
         progress.passed("The room is ready: 12 views and 3 things found in it.", {"run_id": "ab" * 16})
         return 0
@@ -338,6 +339,10 @@ def test_the_console_banner_follows_the_build(client: TestClient, monkeypatch: p
             break
         time.sleep(0.05)
     assert "<progress" in banner and "(3 of 10)" in banner and "Finding the things" in banner
+    assert 'href="/map?source=building"' in banner  # Watch it build
+    shown = client.get("/api/rebuild/progress").json()
+    assert shown["state"] == "running" and shown["preview"] == 1
+    assert len(client.get("/api/rebuild/preview").content) > 5 * 15  # 5 points: xyz float32 + rgb
     from basir.api.ingest import create_ingest_app
 
     with TestClient(create_ingest_app(client.app), base_url="http://192.168.1.20:18001") as phone:  # type: ignore[arg-type]

@@ -2,7 +2,8 @@
 <div class="build-banner {{ build.state }}" role="status" aria-live="polite">
   <span>{{ build.line }}</span>
   {% if build.state == "running" %}<progress max="1" value="{{ build.percent }}">{{ (build.percent * 100) | round | int }} %</progress>
-  <span class="muted">Phones reconnect when it ends.</span>{% endif %}
+  <span class="muted">Phones reconnect when it ends.</span>
+  <a class="btn" href="/map?source=building">Watch it build</a>{% endif %}
   {% if build.state == "passed" and build.run_id %}<a class="btn" href="/map?run={{ build.run_id | urlencode }}">Open the room in 3D</a>{% endif %}
 </div>
 {% endif %}
