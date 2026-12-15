@@ -63,7 +63,7 @@ from utilities.tracing import delete_traces
 logger = logging.getLogger("basir.api.app")
 
 
-FRAMES_PER_BUILD_MINUTE = 285  # the 2026-12-14 walk: 2100 frames rebuilt in 7.4 min (docs/54)
+FRAMES_PER_BUILD_MINUTE = 150  # recorded frames: the 16:46 scan, 658 frames (259 kept) rebuilt in 4.4 min (docs/57)
 
 
 def _build_home(app: FastAPI, device: str, folder: Path, frames: int) -> float:

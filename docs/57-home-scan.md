@@ -170,6 +170,62 @@ Coverage is 80 % headings and 20 % floor; Done lights up at 90 %.
 - **Robot:** `GET /api/scan/{device}/hint` returns the same JSON. A mobile base turns by `turn_deg` and walks when
   `key` is `walk`. Only the driver is missing.
 
+## An upright room
+
+The second live scan (16:46) came out tilted: walls leaning, the floor off the grid. Two causes:
+- **The wrong up.** `estimated.txt`'s last three columns are the tracker *world's* up, not the camera's. They
+  agree only until the world changes: once the session joined the +Y-up home world, every frame read `0 1 0` (598
+  of 658 frames), and the rebuild levelled most of the walk on that constant. `read_estimated` now takes each
+  frame's up from `imu.txt` (the phone's gravity, camera axes), else the world's up turned into the camera by the
+  tracker's pose. In the tracker's own world the frames' ups then agree within 2.8° (median), down from 10.6°.
+- **Tilt drift between chunks.** Each chunk was joined to the walk with a free rotation, so small tilts added
+  up.
+
+What the build does now (`basir/rebuild/geometry.py`):
+1. **Each chunk stands on its own gravity**: the mean of its frames' ups turned onto +Y. It is then joined by
+   scale, shift and a turn about the vertical only (`umeyama_yaw`), refitted without the point pairs far off
+   the first fit (`robust_fit`). The walk is upright from the first chunk and tilt cannot drift. A chunk whose
+   frames disagree on up by more than 10° keeps the free join and is counted (`unlevelled_chunks`).
+2. **On its floor** (`level_on_floor`): RANSAC on the lowest 30 % of the room finds the biggest plane within 15°
+   of level that is wide (not a slice of a wall's foot) and has almost nothing under it. The room is laid flat on
+   it at y = 0. No floor seen: gravity alone.
+3. **Walls on the axes** (`square_to_walls`): the headings of near-level normals, folded into 0–90°, peak where
+   the walls are; the room turns so that peak is on X.
+
+The cloud, the mesh, the poses and the home world's objects all get the same turn. The report adds
+`unlevelled_chunks`, `floor_tilt_deg` and `wall_yaw_deg`.
+
+## A faster build
+
+Where a chunk's time goes (24 frames, 518 × 686, the 8 GB laptop GPU): VGGT's aggregator 12.6 s, the depth head
+1.6 s, the camera head 0.02 s. The attention already runs as one fused kernel, so the time is set by how many
+frames are looked at. A bfloat16 depth head would save under 1 s, and it does not fit next to the speech model.
+
+- **Fewer, sharper frames** (`select_frames`): at ~7 fps neighbouring frames repeat each other. A frame is kept
+  once the tracker says the phone turned 4° or moved 8 cm since the last one kept (or its tracking segment
+  changed). From each such run the sharpest frame (Laplacian variance) stands for it.
+- **A preview at constant cost**: the preview keeps one point per 5 cm cell as frames come, instead of
+  re-thinning the whole room after every chunk. That re-thinning is why chunks grew from 15 s to 18 s.
+- **Timings** per part are in the report and on the MLflow run (`seconds_model`, `seconds_join`,
+  `seconds_preview`, `seconds_fuse`, `seconds_mesh`).
+
+The second live scan rebuilt offline (same 658 frames, no home step):
+
+| | Before | Now |
+| --- | --- | --- |
+| Frames rebuilt | 658 (41 chunks) | 259 (16 chunks) |
+| Build | 717 s | 266 s (model 247, join 1, preview 4, fuse 5, mesh 7) |
+| Frames' up after the join (median spread) | 12.7° | 1.0° |
+| Chunks not levelled | – | 0 |
+| Free-space violations | 5.8 % | 3.0 % |
+| Floor tilt left after gravity / wall turn | – | 4.1° / 31.1° |
+
+Not wired in:
+- **FastVGGT** (training-free token merging in VGGT's global attention): it reports its gains on hundreds of
+  frames at once, and these chunks are 24.
+- **A lower input size** (392 × 518, ~40 % fewer tokens): it costs detail.
+- **Streaming models** (StreamVGGT, CUT3R): they could build during the walk, but the GPU is Gemma's then.
+
 ## Settings
 
 | Setting | Default | |
