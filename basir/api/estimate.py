@@ -121,10 +121,15 @@ class ColourOnlyEstimator:
         depth_scale: float = 1.0,
         on_calibrated: Callable[[str, float, float], None] | None = None,
         chain: bool = True,
+        calibrated: bool = True,
     ) -> None:
         self.device, self.session = device, session
         self.depth_scale = depth_scale  # this phone's calibration (docs/32): every estimated depth is multiplied by it
         self.on_calibrated = on_calibrated  # (device, scale, distance_m): keep the new scale for later sessions
+        # docs/57: a phone never calibrated is tracked (calibration measures through it) but nothing it sends is kept
+        # (no keyframes, map or sightings) until it is: its depths would all be off by its unknown scale
+        self.calibrated = calibrated
+        self.held = 0  # frames not passed on while uncalibrated
         # (merged segment world, world it joined, T_into_from, that world's up): the live map folds it in, memory
         # moves its keyframes into that world (docs/09, docs/32)
         self.on_merge: Callable[[str, str, Any, tuple[float, float, float]], None] | None = None
@@ -239,6 +244,8 @@ class ColourOnlyEstimator:
             "turns": dict(self.turns),
             "lost_for_s": round(time.time() - self.lost_since, 1) if self.lost_since is not None else 0.0,
             "depth_scale": self.depth_scale,
+            "calibrated": self.calibrated,
+            "held_uncalibrated": self.held,
             "up": {s: (g.up, g.frozen is not None) for s, g in self.ups.items()},
             "last_error": self.last_error,
         }
@@ -343,6 +350,9 @@ class ColourOnlyEstimator:
         done = replace(frame, header=header, depth=depth_raw)
         self.estimated += 1
         self._out = (np.asarray(pose, dtype=np.float64), frame.header.rotation, world, memory_session, tuple(up))
+        if not self.calibrated:
+            self.held += 1
+            return done
         self.sink(done, world, memory_session)
         return done
 
@@ -372,6 +382,9 @@ class ColourOnlyEstimator:
         )
         done = replace(frame, header=header, depth=None)
         self.bridged += 1
+        if not self.calibrated:
+            self.held += 1
+            return done
         self.sink(done, self.session, segment_world(self.session, before))
         return done
 
@@ -480,6 +493,7 @@ class ColourOnlyEstimator:
                 scale, why = scale_from(medians, distance)
                 if scale is not None:
                     self.depth_scale = scale
+                    self.calibrated = True  # docs/57: from now on its frames are kept
                     if self.tracker is not None:
                         self.tracker.restart()  # a new segment: old and new depth scales never share a tracker map
                     if self.on_calibrated is not None:

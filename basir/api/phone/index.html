@@ -155,6 +155,9 @@
     #cal-distance { width: 6em; min-height: 48px; font-size: 20px; padding: 0 10px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg); color: inherit; direction: ltr; }
     /* docs/40: the guided test walk's step card, over the camera under the top bar; tap it for the next step */
     #building-bar { width: 100%; height: 14px; margin: 8px 0; }
+    #cal-required { position: fixed; inset: 0; z-index: 40; overflow-y: auto; padding: calc(24px + env(safe-area-inset-top)) 18px 24px; background: rgba(15,23,42,.94); color: #fff; pointer-events: auto; }
+    #cal-required h2 { margin-top: 0; }
+    #cal-required #calibration h3 { display: none; }
     #scan-done { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(120px + env(safe-area-inset-bottom)); z-index: 30; width: auto; min-height: 56px; padding: 0 28px; font-size: 20px; pointer-events: auto; }
     #walk-card { position: fixed; left: 10px; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 30; background: rgba(15,23,42,.88); color: #fff;
                  border-radius: 16px; padding: 14px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
@@ -232,6 +235,11 @@
     <div class="bar top"><span id="overlay-text" aria-live="polite">Streaming…</span><span class="front-badge" id="front-badge" hidden data-i18n="front-badge">Front camera · faces only</span><span class="rec-dot" id="rec-dot" hidden>● REC</span></div>
     <div class="bad banner" id="overlay-warn" hidden></div>
     <button id="scan-done" class="primary" hidden data-i18n="scan-done">Done scanning</button>
+    <div id="cal-required" hidden role="dialog" aria-modal="true" aria-labelledby="cal-required-title">
+      <h2 id="cal-required-title" data-i18n="cal-required-title">Once per phone: measure distance</h2>
+      <p data-i18n="cal-required-text">Basir guesses depth from the camera. Measure it once so distances are right: stand 2 metres from a flat wall, aim the camera at its middle and tap Measure. It is saved for this phone.</p>
+      <div id="cal-required-slot"></div>
+    </div>
     <canvas id="guide-canvas"></canvas>
     <div class="stage">
       <div class="sighting" id="overlay-sighting" hidden><img id="overlay-sighting-img" alt="Where it was seen"><div id="overlay-sighting-text" dir="auto"></div></div>
@@ -348,6 +356,7 @@
       <button id="front-enrol" hidden data-i18n="front-enrol">Learn my face again</button>
       <p class="muted" id="front-status" aria-live="polite"></p>
     </section>
+    <span id="calibration-home" hidden></span>
     <section id="calibration" hidden>
       <h3 data-i18n="calibrate">Calibrate distance</h3>
       <p class="muted" data-i18n="calibrate-text">Stand this far from a flat wall, aim the camera at its middle and tap Measure.</p>

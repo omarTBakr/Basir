@@ -437,3 +437,31 @@ def test_the_done_button_is_not_inside_the_guidance_panel() -> None:
         html.index('<section id="guide-arrows"') : html.index("</section>", html.index('<section id="guide-arrows"'))
     ]
     assert 'id="scan-done"' in html and 'id="scan-done"' not in guide
+
+
+# --- calibration first, once per phone (docs/57) ------------------------------------------------------------------
+
+
+def test_an_uncalibrated_phone_must_measure_before_scanning(client: TestClient) -> None:
+    from types import SimpleNamespace
+
+    state = client.app.state.ingest  # type: ignore[attr-defined]
+    with client.websocket_connect("/ws/stream/cal-a") as ws:
+        ws.send_bytes(_frame(0))
+        time.sleep(0.2)
+        state.estimators["cal-a"] = SimpleNamespace(calibrated=False, depth_scale=1.0)
+        try:
+            ws.send_text(json.dumps({"type": "scan", "on": True}))
+            refused = _until(ws, "scan", "error")
+            assert refused["calibrate"] and "calibrate" in refused["error"]
+            ws.send_text(json.dumps({"type": "calibration_status"}))
+            assert _until(ws, "calibration")["required"] is True
+        finally:
+            state.estimators.pop("cal-a", None)
+
+
+def test_the_console_can_make_a_phone_calibrate_again(client: TestClient) -> None:
+    scales = client.app.state.depth_scales  # type: ignore[attr-defined]
+    scales.set("cal-b", 1.25, 2.0)
+    page = client.post("/api/devices/cal-b/calibration/forget").text
+    assert scales.get("cal-b") is None and "Paired" in page

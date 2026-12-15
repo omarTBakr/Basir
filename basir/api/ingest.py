@@ -726,6 +726,13 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         reply_type = "scan" if kind == "scan" else "recording"
         await websocket.send_text(json.dumps({"type": reply_type, "state": "error", "on": False, "error": why}))
         return
+    unmeasured = not getattr(state.estimators.get(device), "calibrated", True)
+    if kind in ("scan", "record") and body.get("on") and unmeasured:  # docs/57: calibrate once, first
+        reply_type = "scan" if kind == "scan" else "recording"
+        why = "calibrate this phone's distance first (once per phone)"
+        reply = {"type": reply_type, "state": "error", "on": False, "error": why, "calibrate": True}
+        await websocket.send_text(json.dumps(reply))
+        return
     if kind == "status":
         keys = ("battery", "charging", "pressure", "fps_target", "mode", "skipped", "rotation_source", "sensors")
         session.client_status = {k: body[k] for k in keys if k in body} | {"at": time.time()}
@@ -809,9 +816,10 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             owner = getattr(websocket.app.state, "console", websocket.app)
             if (scales := getattr(owner.state, "depth_scales", None)) is not None:
                 scale = scales.get(device)
-        await websocket.send_text(
-            json.dumps({"type": "calibration", "ok": scale is not None, "scale": scale, "why": ""})
-        )
+        # docs/57: `required` = this phone must calibrate before anything it streams is kept
+        required = estimator is not None and not estimator.calibrated
+        reply = {"type": "calibration", "ok": scale is not None, "scale": scale, "why": "", "required": required}
+        await websocket.send_text(json.dumps(reply))
     elif kind == "record_status":
         recorder = state.recordings.get(device)
         await websocket.send_text(json.dumps(recorder.status() if recorder else {"type": "recording", "on": False}))

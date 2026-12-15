@@ -116,7 +116,8 @@
   <tr>
     <td>{{ device }}</td><td class="muted">{{ created | ago }}</td>
     <td class="muted" data-expires="{{ info.expires_at if info else '' }}">{% if info and info.expired() %}{{ badge("expired", "failed") }} pair again{% elif info %}{{ info.expires_label() }}{% endif %}</td>
-    <td>{% set sc = scales.get(device) %}{% if sc %}× {{ "%.2f" | format(sc.scale) }} <span class="muted">({{ sc.distance_m }} m)</span>{% else %}<span class="muted">not calibrated</span>{% endif %}</td>
+    <td>{% set sc = scales.get(device) %}{% if sc %}× {{ "%.2f" | format(sc.scale) }} <span class="muted">({{ sc.distance_m }} m{% if sc.when %}, {{ sc.when | ago }}{% endif %})</span>
+      <button class="btn" hx-post="/api/devices/{{ device }}/calibration/forget" hx-target="#devices" hx-confirm="Make {{ device }} measure its distance again?">Calibrate again</button>{% else %}<span class="bad">not calibrated: the phone asks on its next stream</span>{% endif %}</td>
     <td>{% if live.devices | selectattr("device", "equalto", device) | list %}{{ badge("streaming", "ok") }}{% else %}{{ badge("offline", "") }}{% endif %}</td>
     <td><button class="btn" hx-post="/api/devices/{{ device }}/revoke" hx-target="#devices" hx-confirm="Forget {{ device }}? It will have to pair again.">Forget</button></td>
   </tr>

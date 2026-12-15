@@ -314,6 +314,9 @@
     setStreamText(statusLine());
     placeSettings(true);
     $("overlay").classList.toggle("camera", kind === "camera");
+    if (kind === "camera") {  // docs/57: is this phone calibrated? (the laptop knows once its first frame arrived)
+      for (const ms of [1500, 4000]) setTimeout(() => { if (ws && ws.readyState === 1 && mode === "camera") ws.send(JSON.stringify({ type: "calibration_status" })); }, ms);
+    }
     setTimeout(startFront, 1500);  // docs/42: once the back camera runs
     $("overlay-flip").hidden = kind !== "camera";  // docs/43: AR owns the back camera
     $("overlay").hidden = false;
@@ -328,7 +331,21 @@
     $("cal-status").textContent = t("cal-busy");
     ws.send(JSON.stringify({ type: "calibrate", distance_m: distance }));
   });
+  // docs/57: a phone never calibrated must measure once before anything it streams is kept: the calibration
+  // section moves onto a full-screen card (no skip) and back into Settings once the scale is saved
+  function requireCalibration(on) {
+    const card = $("cal-required"), section = $("calibration");
+    if (on) { $("cal-required-slot").appendChild(section); section.hidden = false; card.hidden = false; $("cal-distance").focus(); }
+    else if (!card.hidden) { $("calibration-home").after(section); section.hidden = mode !== "camera"; card.hidden = true; }
+  }
+  window.BasirCalibration = { require: () => requireCalibration(true), needed: () => !$("cal-required").hidden };
   function onCalibration(m) {
+    if (m.required) { requireCalibration(true); return; }
+    if (m.ok && m.scale && !$("cal-required").hidden) {
+      requireCalibration(false);
+      $("cal-status").textContent = t("cal-saved");
+      sayNow(t("cal-saved"));
+    }
     $("cal-measure").disabled = false;
     if (m.ok && m.scale) {
       const was = m.was !== undefined && m.was !== null ? ` (${t("cal-was")} ${Number(m.was).toFixed(2)})` : "";
@@ -918,6 +935,7 @@
   }
 
   function stop() {
+    requireCalibration(false);
     const socket = ws; ws = null;
     if (socket) {
       // docs/57: Stop during a room scan ends the scan, which builds the room, like Done

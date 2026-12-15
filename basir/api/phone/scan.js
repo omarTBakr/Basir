@@ -62,7 +62,11 @@ window.addEventListener("basir-stream-message", (ev) => {
     const text = `${t("scan-building")} ${m.minutes || 10} ${t("minutes")}.`;
     status(text);
     stream()?.building(text);
-  } else { scanning = false; status(m.state === "too_short" ? t("scan-too-short") : (m.error || t("scan-too-short"))); }
+  } else {
+    scanning = false;
+    status(m.state === "too_short" ? t("scan-too-short") : (m.error || t("scan-too-short")));
+    if (m.calibrate && window.BasirCalibration) { $("close-settings").click(); window.BasirCalibration.require(); }  // docs/57
+  }
   show();
 });
 window.addEventListener("basir-stream", (ev) => { if (!ev.detail.on) { scanning = false; show(); } });
