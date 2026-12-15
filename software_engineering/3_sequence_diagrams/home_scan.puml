@@ -1,0 +1,61 @@
+@startuml
+!include ../_style.iuml
+title The room scan: walk once, rebuild, keep it as the home room (as built, docs/57)
+autonumber "<b>0"
+
+actor User as user
+participant "Phone\n(scan.js)" as phone
+participant "Stream socket\n(ingest._scan)" as ingest
+participant "SessionRecorder\n(walk = scan)" as rec
+participant "app._build_home →\nui.start_map_rebuild" as start
+participant "GpuHandover" as hand
+participant "run_pipeline.py map_rebuild\n(home option)" as run
+participant "VggtModel" as vggt
+participant "rebuild.home.store_home" as home
+participant "Catalogue\n(source = scan)" as cat
+database "Postgres\n(keyframes, object_sightings,\nobjects, memory_sessions)" as db
+participant "Relocaliser\n(claim = false)" as reloc
+participant "MemoryLocator" as loc
+
+user -> phone : Settings → Scan the room → Start scanning
+phone -> ingest : {"type": "scan", "on": true}
+ingest -> rec : start recording
+ingest --> phone : scan · scanning (Done button shown)
+user -> phone : walks slowly around the room
+phone -> rec : frames (camera + gyro + gravity)
+user -> phone : Done scanning
+phone -> ingest : {"type": "scan", "on": false}
+ingest -> rec : stop (face blur waits for the build)
+alt fewer than 60 frames
+  ingest --> phone : scan · too_short (nothing built)
+else
+  ingest -> start : on_scan(device, folder, frames)
+  start -> start : rebuilding = true (phones refused)
+  ingest --> phone : scan · building, minutes
+  ingest -> phone : close 1013 "building the room"
+  start -> hand : run(map_rebuild, recording, home)
+  hand -> hand : stop Gemma and the GPU worker
+  hand -> run : subprocess
+  run -> vggt : chunks of 24 frames → poses, metric depth
+  run -> run : gate: free-space violations ≤ 25 %
+  run -> home : rebuilt walk + its frames
+  home -> db : one keyframe per 0.3 m / 15°: pose, depth, SigLIP 2,\nsession scan_<device>_<time>, world home
+  home -> db : sessions that joined the old home go back to their own world
+  home -> db : clear the home world's catalogue objects (taught ones stay)
+  loop every home keyframe
+    home -> cat : scan(kf): OWLv2 boxes → 3D from the rebuilt depth
+    cat -> db : sighting (source scan) + catalogue object
+  end
+  home -> db : drop things seen from one keyframe only;\ndelete the previous scan's sessions
+  run --> hand : exit code
+  hand -> hand : start Gemma and the worker again
+  start -> start : rebuilding = false; blur the scan's faces
+end
+== later: any session ==
+phone -> reloc : colour-only frames
+reloc -> db : nearest home keyframes (SigLIP) → locate_in_view
+reloc -> db : join_world(session, home, transform)
+user -> loc : "where are my keys?"
+loc -> db : this session's sightings + the scan's (any age)
+loc --> user : direction in the scanned room
+@enduml

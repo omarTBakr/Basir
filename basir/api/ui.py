@@ -215,37 +215,56 @@ def map_rebuild_status(app: Any) -> str:
     )
 
 
-@router.post("/api/pipelines/map_rebuild/run", response_class=PlainTextResponse)
-async def run_map_rebuild(request: Request) -> str:
-    """Rebuild the newest recording's map with VGGT (docs/54): never while a phone is connected, since Gemma and the
-    worker give it the GPU; phones are refused until it ends."""
-    from basir.rebuild.handover import GpuHandover
+PHONES_GONE_S = 30.0  # a scan's phone closes its socket within this; the rebuild never starts under a phone
 
-    app = request.app
+
+def start_map_rebuild(app: Any, recording: Path | None = None, home: bool = False) -> str | None:
+    """Start the VGGT rebuild of `recording` (None = the newest) through the GPU hand-over; `home` keeps it as the
+    home room (docs/57). Returns why it cannot start, or None. Phones are refused from now until it ends; one still
+    connected (the scanning phone, which is told to close) is waited for, up to `PHONES_GONE_S`."""
+    from basir.rebuild.handover import GpuHandover, command_runner
+
     task = getattr(app.state, "map_rebuild_task", None)
     if task is not None and not task.done():
         return "already rebuilding…"
-    if app.state.ingest.devices.sessions:
-        return "a phone is connected: try again when it disconnects"
     engine = getattr(app.state, "engine", None)
     if engine is None or not hasattr(engine, "stop"):
         return "the GPU worker is not running here"
-    from basir.rebuild.handover import command_runner
-
     settings = app.state.settings
     log = settings.outputs_dir / "rebuild" / "last.log"
     handover = GpuHandover(engine.stop, engine.start, settings.rebuild_pause_container, runner=command_runner(log))
     script = Path(__file__).resolve().parent.parent.parent / "scripts" / "run_pipeline.py"
+    command = [sys.executable, str(script), "map_rebuild"]
+    if recording is not None:
+        command += ["--phone", str(recording)]
+    if home:
+        command.append("--home")
 
     async def rebuild() -> int:
         try:
-            return await handover.run([sys.executable, str(script), "map_rebuild"])
+            waited = 0.0
+            while app.state.ingest.devices.sessions and waited < PHONES_GONE_S:
+                await asyncio.sleep(0.5)
+                waited += 0.5
+            if app.state.ingest.devices.sessions:
+                raise RuntimeError("a phone stayed connected: the rebuild did not start")
+            return await handover.run(command)
         finally:
             app.state.rebuilding = False
 
     app.state.rebuilding = True  # before the task starts: no phone slips in between
     app.state.map_rebuild_task = asyncio.create_task(rebuild())
-    return "rebuilding… (about 10 minutes; it shows below when done)"
+    return None
+
+
+@router.post("/api/pipelines/map_rebuild/run", response_class=PlainTextResponse)
+async def run_map_rebuild(request: Request) -> str:
+    """Rebuild the newest recording's map with VGGT (docs/54): never while a phone is connected, since Gemma and the
+    worker give it the GPU; phones are refused until it ends."""
+    app = request.app
+    if app.state.ingest.devices.sessions:
+        return "a phone is connected: try again when it disconnects"
+    return start_map_rebuild(app) or "rebuilding… (about 10 minutes; it shows below when done)"
 
 
 @router.get("/experiments")

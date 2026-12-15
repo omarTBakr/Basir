@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title basir.rebuild: the after-walk map rebuild (as built, docs/54)
+title basir.rebuild: the after-walk map rebuild and the room scan (as built, docs/54, docs/57)
 
 package "basir.rebuild.geometry" {
   class ChunkResult <<dataclass>> {
@@ -44,6 +44,7 @@ package "basir.rebuild.walk" {
   }
   class Rebuilt <<dataclass>> {
     report · timestamps · poses · xyz · rgb
+    depths · intrinsics (per frame, for the home)
   }
   class "walk (functions)" as walkfn {
     rebuild_recording(root, model, settings)
@@ -52,6 +53,40 @@ package "basir.rebuild.walk" {
     reference_depths(frames, root, settings)
     fuse(...) · segment_offsets(...)
     write_outputs(rebuilt, folder)
+  }
+}
+
+package "basir.rebuild.home" {
+  class HomeReport <<dataclass>> {
+    session · keyframes · sightings
+    dropped_single_view · objects
+    replaced · detached · seconds
+  }
+  class LocalPerception {
+    embed_images · detect_nouns · segment
+  }
+  class "home (functions)" as homefn {
+    home_frames(poses) : 0.3 m / 15°
+    single_views(sightings) : < 2 views
+    keyframe_files(rgb, depth, K)
+    store_home(rebuilt, frames, store, perception, nouns, device, world)
+  }
+}
+
+package "basir.memory" {
+  class Catalogue {
+    source = "explore" | "scan"
+    scan(kf)
+  }
+  class "MemoryStore (SessionStore)" as store {
+    world_sessions(world, prefix)
+    detach_world(world, keep_prefix)
+    session_sightings · delete_sightings
+    clear_world_objects(world)
+    remembered(labels, root, since, source)
+  }
+  class Relocaliser {
+    claim : bool
   }
 }
 
@@ -71,7 +106,9 @@ package "basir.rebuild.handover" {
 package "basir.pipelines.map_rebuild" {
   class RebuildParams <<dataclass>> {
     recording · chunk = 24 · overlap = 8
+    home : bool
   }
+  class "make_home(root, rebuilt, settings)" as makehome
   class "run_locally(params)" as runloc
   class GateFailed
 }
@@ -88,4 +125,11 @@ Rebuilt *-- RebuildReport
 runloc --> walkfn
 runloc --> VggtModel
 runloc ..> GateFailed
+runloc --> makehome : home step
+makehome --> homefn
+homefn --> Catalogue
+homefn --> store
+homefn ..> HomeReport : returns
+homefn --> LocalPerception
+Relocaliser --> store : joins the scanned home
 @enduml

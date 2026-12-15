@@ -198,7 +198,7 @@
         if (m.type === "owner" || m.type === "owner_enrolled") onOwner(m);
         if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
         // the guided walk (phone/walk.js) and the People sheet (phone/people.js) listen to their own replies
-        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply"].includes(m.type)) {
+        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply", "scan"].includes(m.type)) {
           window.dispatchEvent(new CustomEvent("basir-stream-message", { detail: m }));
         }
       };
@@ -337,6 +337,7 @@
     streaming: () => streaming() && !!mode,
     recording: () => recording,
     session: () => recSession,
+    end(text) { stop(); fail(text); },  // docs/57: the laptop took the GPU to build the room: stop, say when to return
   };
 
   function message(header, jpeg, depth) {

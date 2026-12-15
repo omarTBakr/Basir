@@ -1,0 +1,284 @@
+"""The room scan (docs/57): a rebuilt walk kept as the home room, its objects, the phone's scan control."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import time
+from typing import Any
+
+import cv2
+from fastapi.testclient import TestClient
+import numpy as np
+import pytest
+
+from basir.api.protocol import FrameHeader, encode_frame
+from basir.core.types import CameraIntrinsics, Frame
+from basir.memory.relocaliser import Relocaliser
+from basir.memory.store import Keyframe
+from basir.rebuild.home import home_frames, keyframe_files, single_views, store_home
+from basir.rebuild.walk import Rebuilt
+
+
+def _pose(x: float = 0.0, yaw_deg: float = 0.0) -> np.ndarray:
+    pose = np.eye(4)
+    a = np.radians(yaw_deg)
+    pose[:3, :3] = [[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]
+    pose[0, 3] = x
+    return pose
+
+
+def test_one_home_keyframe_per_30_cm_or_15_degrees() -> None:
+    poses = [_pose(0.11 * i) for i in range(10)]  # 1 m in 11 cm steps
+    assert home_frames(poses) == [0, 3, 6, 9]
+    turning = [_pose(0, 5.5 * i) for i in range(7)]  # 33 degrees in 5.5 degree steps
+    assert home_frames(turning) == [0, 3, 6]
+
+
+def test_a_thing_seen_from_one_keyframe_only_is_dropped() -> None:
+    sightings = [
+        (1, "cup", (0.0, 0.0, 1.0)),
+        (2, "cup", (0.1, 0.0, 1.0)),  # the same cup from another view
+        (3, "cup", (2.0, 0.0, 1.0)),  # another cup, seen once: dropped
+        (4, "chair", (0.0, 0.0, 1.0)),  # another label at the same place, once: dropped
+        (5, "lamp", (0.0, 0.0, 3.0)),
+        (6, "lamp", (0.25, 0.0, 3.0)),
+        (7, "lamp", (0.5, 0.0, 3.0)),  # chained: 7 is 0.5 m from 5 but 0.25 m from 6
+    ]
+    assert sorted(single_views(sightings)) == [3, 4]
+
+
+def test_a_home_keyframe_s_depth_and_intrinsics_are_at_the_frame_s_size() -> None:
+    rgb = np.full((480, 640, 3), 100, np.uint8)
+    depth = np.full((294, 518), 2.5, np.float32)
+    depth[0, 0] = 0.0
+    k = np.array([[400.0, 0, 259], [0, 400.0, 147], [0, 0, 1]])
+    jpeg, png, intrinsics = keyframe_files(rgb, depth, k)
+    assert cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR).shape == (480, 640, 3)
+    mm = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_UNCHANGED)
+    assert mm.dtype == np.uint16 and mm.shape == (480, 640) and mm[240, 320] == 2500 and mm[0, 0] == 0
+    assert intrinsics["width"] == 640 and intrinsics["fx"] == pytest.approx(400 * 640 / 518)
+    assert intrinsics["cy"] == pytest.approx(147 * 480 / 294)
+
+
+# --- storing the scan ---------------------------------------------------------------------------------------------
+
+
+@dataclass
+class HomeStore:
+    keyframe_dir: Path
+    sessions: dict[str, str] = field(default_factory=dict)  # session -> world
+    keyframes: list[Any] = field(default_factory=list)
+    sightings: list[tuple[int, str, str, tuple[float, float, float]]] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    detached: list[str] = field(default_factory=list)
+    objects_cleared: int = 0
+    saved: list[Any] = field(default_factory=list)
+
+    async def world_sessions(self, world: str, prefix: str) -> list[str]:
+        return [s for s, w in self.sessions.items() if w == world and s.startswith(prefix)]
+
+    async def insert(self, new: Any) -> Keyframe:
+        self.sessions[new.session] = new.world
+        kid = f"k{len(self.keyframes)}"
+        folder = self.keyframe_dir / new.session
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{kid}.jpg").write_bytes(new.jpeg)
+        (folder / f"{kid}.png").write_bytes(new.depth_png)
+        kf = Keyframe(
+            id=kid,
+            device=new.device,
+            session=new.session,
+            t_wall=new.t_wall,
+            jpeg_path=f"{new.session}/{kid}.jpg",
+            width=new.width,
+            height=new.height,
+            pose=new.pose,
+            intrinsics=new.intrinsics,
+            depth_path=f"{new.session}/{kid}.png",
+        )
+        self.keyframes.append(kf)
+        return kf
+
+    def path(self, kf: Keyframe) -> Path:
+        return self.keyframe_dir / kf.jpeg_path
+
+    async def depth(self, kf: Keyframe) -> np.ndarray | None:
+        mm = cv2.imread(str(self.keyframe_dir / str(kf.depth_path)), cv2.IMREAD_UNCHANGED)
+        return mm.astype(np.float32) / 1000.0
+
+    async def detach_world(self, world: str, keep_prefix: str) -> list[str]:
+        gone = [s for s, w in self.sessions.items() if w == world and not s.startswith(keep_prefix)]
+        for s in gone:
+            self.sessions[s] = s
+        self.detached += gone
+        return gone
+
+    async def clear_world_objects(self, world: str) -> int:
+        self.objects_cleared += 1
+        return 0
+
+    async def session_frame(self, session: str) -> Any:
+        return type("F", (), {"world": self.sessions[session], "up": (0.0, 1.0, 0.0)})()
+
+    async def session_transform(self, session: str) -> np.ndarray | None:
+        return None
+
+    async def add_sighting(self, session: str, device: str, label: str, xyz: list[float], *rest: Any) -> None:
+        assert rest[-1] == "scan"
+        self.sightings.append((len(self.sightings) + 1, session, label, (xyz[0], xyz[1], xyz[2])))
+
+    async def objects(self, **_: Any) -> list[Any]:
+        return []
+
+    async def save_object(self, obj: Any) -> None:
+        self.saved.append(obj)
+
+    async def mark_catalogued(self, kid: str) -> None:
+        pass
+
+    async def session_sightings(self, session: str) -> list[tuple[int, str, tuple[float, float, float]]]:
+        return [(i, label, xyz) for i, s, label, xyz in self.sightings if s == session]
+
+    async def delete_sightings(self, ids: list[int]) -> int:
+        self.sightings = [s for s in self.sightings if s[0] not in ids]
+        return len(ids)
+
+    async def delete_session(self, session: str) -> int:
+        self.deleted.append(session)
+        self.sessions.pop(session, None)
+        return 1
+
+
+class ScanPerception:
+    """A cup 2 m in front of where the walk starts, in every frame; a chair only in the first."""
+
+    def __init__(self) -> None:
+        self.frames = 0
+
+    async def embed_images(self, jpegs: list[bytes]) -> np.ndarray:
+        return np.ones((len(jpegs), 4), np.float32) / 2
+
+    async def detect_nouns(self, jpeg: bytes, nouns: list[str]) -> list[dict[str, Any]]:
+        self.frames += 1
+        u = 320 - 300 * 0.33 * (self.frames - 1) / 2  # the keyframes are 33 cm apart, the cup 2 m away
+        boxes = [{"label": "cup", "score": 0.6, "box": [u - 20, 220.0, u + 20, 260.0]}]
+        if self.frames == 1:
+            boxes.append({"label": "chair", "score": 0.5, "box": [10.0, 10.0, 60.0, 60.0]})
+        return boxes
+
+    async def segment(self, jpeg: bytes, box: list[float]) -> bytes:
+        raise RuntimeError("no SAM here")
+
+
+def _walk(n: int) -> tuple[Rebuilt, list[Frame]]:
+    """The camera steps 11 cm a frame along +x, looking along +z at a wall 2 m away."""
+    k = np.array([[300.0, 0, 160], [0, 300.0, 120], [0, 0, 1]])
+    intrinsics = CameraIntrinsics(fx=600, fy=600, cx=320, cy=240, width=640, height=480)
+    poses, depths, frames = [], [], []
+    for i in range(n):
+        pose = np.eye(4)
+        pose[0, 3] = 0.11 * i
+        poses.append(pose)
+        depths.append(np.full((240, 320), 2.0, np.float16))
+        frames.append(Frame(i, float(i), np.full((480, 640, 3), 90 + i, np.uint8), intrinsics))
+    rebuilt = Rebuilt(
+        report=None,  # type: ignore[arg-type]
+        timestamps=[float(i) for i in range(n)],
+        poses=poses,
+        xyz=np.zeros((0, 3)),
+        rgb=np.zeros((0, 3)),
+        depths=depths,
+        intrinsics=[k] * n,
+    )
+    return rebuilt, frames
+
+
+def test_a_rebuilt_scan_becomes_the_home_room(tmp_path: Path) -> None:
+    store = HomeStore(tmp_path)
+    store.sessions |= {"scan_phone_old": "home", "phone_p_1": "home", "phone_q_1": "phone_q_1"}
+    rebuilt, frames = _walk(10)
+    report = asyncio.run(
+        store_home(rebuilt, frames, store, ScanPerception(), ["cup", "chair"], "phone", "home", started=1000.0)
+    )
+    assert report.session.startswith("scan_phone_") and store.sessions[report.session] == "home"
+    assert report.keyframes == 4 and len(store.keyframes) == 4  # every 30 cm of a 1 m walk
+    assert all(kf.pose is not None and kf.intrinsics["width"] == 640 for kf in store.keyframes)
+    # the cup is seen from 4 keyframes (kept); the chair from one (dropped)
+    assert {label for _, _, label, _ in store.sightings} == {"cup"} and report.dropped_single_view == 1
+    cup = store.sightings[0][3]
+    assert cup[2] == pytest.approx(2.0, abs=0.1) and abs(cup[0]) < 0.1  # in front of the first keyframe
+    assert report.replaced == ["scan_phone_old"] and store.deleted == ["scan_phone_old"]
+    assert report.detached == ["phone_p_1"] and store.sessions["phone_p_1"] == "phone_p_1"  # the old origin is gone
+    assert store.objects_cleared == 1
+
+
+# --- joining it ---------------------------------------------------------------------------------------------------
+
+
+class NoHome:
+    async def world_up(self, world: str) -> None:
+        return None
+
+
+class Anything:
+    async def embed_images(self, jpegs: list[bytes]) -> np.ndarray:
+        raise AssertionError("never asked: there is no home to search")
+
+
+def test_without_a_scan_no_session_claims_the_home_world() -> None:
+    reloc = Relocaliser(NoHome(), Anything(), "home", claim=False)
+    k = CameraIntrinsics(fx=500, fy=500, cx=320, cy=240, width=640, height=480)
+    joined = asyncio.run(reloc.offer("phone", "s1", b"", k, np.eye(4), (0.0, -1.0, 0.0)))
+    assert joined is None
+
+
+# --- the phone's scan control ------------------------------------------------------------------------------------
+
+
+def _frame(i: int) -> bytes:
+    ok, jpeg = cv2.imencode(".jpg", np.full((48, 64, 3), 120, np.uint8))
+    assert ok
+    return encode_frame(FrameHeader(seq=i, timestamp=10.0 + i * 0.1), jpeg.tobytes())
+
+
+def _until(ws: Any, kind: str, state: str | None = None) -> dict[str, Any]:
+    for _ in range(50):
+        message = json.loads(ws.receive_text())
+        if message.get("type") == kind and (state is None or message.get("state") == state):
+            return message
+    raise AssertionError(f"no {kind} {state or ''}")
+
+
+def test_a_scan_records_and_done_starts_the_room_build(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import basir.api.ingest as ingest
+
+    monkeypatch.setattr(ingest, "SCAN_MIN_FRAMES", 3)
+    built: list[tuple[str, Path, int]] = []
+    state = client.app.state.ingest  # type: ignore[attr-defined]
+    state.on_scan = lambda device, folder, frames: built.append((device, folder, frames)) or 7.0
+    with client.websocket_connect("/ws/stream/scan-a") as ws:
+        ws.send_text(json.dumps({"type": "scan", "on": True}))
+        assert _until(ws, "scan", "scanning")["folder"]
+        for i in range(4):
+            ws.send_bytes(_frame(i))
+        time.sleep(0.5)
+        ws.send_text(json.dumps({"type": "scan", "on": False}))
+        assert _until(ws, "scan", "building")["minutes"] == 7
+    assert built and built[0][0] == "scan-a" and built[0][2] == 4
+    assert json.loads((built[0][1] / "session.json").read_text())["walk"] == "scan"
+
+
+def test_a_scan_too_short_builds_nothing(client: TestClient) -> None:
+    built: list[Any] = []
+    client.app.state.ingest.on_scan = lambda *a: built.append(a) or 1.0  # type: ignore[attr-defined]
+    with client.websocket_connect("/ws/stream/scan-b") as ws:
+        ws.send_text(json.dumps({"type": "scan", "on": True}))
+        _until(ws, "scan", "scanning")
+        ws.send_bytes(_frame(0))
+        time.sleep(0.3)
+        ws.send_text(json.dumps({"type": "scan", "on": False}))
+        assert _until(ws, "scan", "too_short")["frames"] == 1
+    assert built == []

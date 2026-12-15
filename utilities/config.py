@@ -186,6 +186,11 @@ class Settings(BaseModel):
         description="With SEPARATE_SESSIONS off: colour-only sessions join this world by relocalisation (the first one"
         " claims it); '' = off",
     )
+    home_from_scan: bool = Field(
+        default=True,
+        description="Once a room has been scanned (docs/57), colour-only sessions join it by relocalisation even with"
+        " SEPARATE_SESSIONS on; only a scan makes the home world then (no session claims it)",
+    )
     estimate_hfov_deg: float = Field(
         default=65.0, gt=20, lt=150, description="Horizontal field of view assumed when a phone sends no intrinsics"
     )

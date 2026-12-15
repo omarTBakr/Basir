@@ -1,6 +1,8 @@
 """The after-walk map rebuild: a recorded walk through VGGT, logged so the 3D map tab and the Pipelines tab show it.
 
-    check_env -> rebuild:<recording> -> gate
+    check_env -> rebuild:<recording> -> gate [-> home]
+
+With `home` (a scan walk, docs/57) a passing rebuild becomes the home room: `basir.rebuild.home.store_home`.
 
 It runs on the laptop, not on Airflow (it needs the GPU). The Console's Pipelines tab starts it through
 `basir.rebuild.handover` (Gemma and the worker are stopped for it, and no phone may connect meanwhile);
@@ -44,16 +46,57 @@ class RebuildParams:
     recording: str | None = None  # a datasets/phone_* folder; None = the newest recording
     chunk: int = 24
     overlap: int = 8
+    home: bool = False  # docs/57: store the rebuilt walk as the home room (keyframes + objects)
 
 
-def rebuild_dag(recording: str) -> Dag:
-    return Dag(
-        (
-            Step("check_env", "check_env"),
-            Step(f"rebuild:{Path(recording).name}", "rebuild", recording, ("check_env",)),
-            Step("gate", "gate", None, (f"rebuild:{Path(recording).name}",)),
-        )
-    )
+def rebuild_dag(recording: str, home: bool = False) -> Dag:
+    steps = [
+        Step("check_env", "check_env"),
+        Step(f"rebuild:{Path(recording).name}", "rebuild", recording, ("check_env",)),
+        Step("gate", "gate", None, (f"rebuild:{Path(recording).name}",)),
+    ]
+    if home:
+        steps.append(Step("home", "home", None, ("gate",)))
+    return Dag(tuple(steps))
+
+
+def make_home(root: Path, rebuilt: Any, settings: Any) -> dict[str, Any]:
+    """The home step (docs/57): the rebuilt walk's keyframes and objects into the memory, as the home world."""
+    import asyncio
+
+    from basir.estimate.offline import load_frames
+    from basir.memory.catalogue import load_nouns
+    from basir.memory.models import PerceptionModel
+    from basir.memory.store import MemoryStore, memory_dsn
+    from basir.rebuild.home import LocalPerception, store_home
+
+    by_time = {f.timestamp: f for f in load_frames(root, 0)}
+    frames = [by_time[t] for t in rebuilt.timestamps]  # the rebuilt frames, in the rebuild's order
+    info = json.loads((root / "session.json").read_text()) if (root / "session.json").is_file() else {}
+    device = str(info.get("device") or root.name.removeprefix("phone_").rsplit("_", 1)[0])
+
+    async def run() -> dict[str, Any]:
+        store = MemoryStore(memory_dsn(settings), settings.keyframe_path)
+        await store.open()
+        try:
+            perception = LocalPerception(PerceptionModel("cuda", idle_unload_s=0))
+            report = await store_home(
+                rebuilt,
+                frames,
+                store,
+                perception,
+                load_nouns(),
+                device,
+                settings.home_world,
+                chunk=settings.catalogue_chunk,
+                min_score=settings.catalogue_min_score,
+                merge_m=settings.catalogue_merge_m,
+            )
+            return asdict(report)
+        finally:
+            await store.close()
+
+    return asyncio.run(run())
 
 
 @contextmanager
@@ -104,8 +147,9 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
     root = Path(recording)
     if not root.is_absolute():
         root = settings.datasets_dir / root
-    dag = rebuild_dag(str(root))
-    workflow_id = workflow_id or f"rebuilt-{root.name.removeprefix('phone_')}-{time.strftime('%H%M%S')}"
+    dag = rebuild_dag(str(root), params.home)
+    kind = "home" if params.home else "rebuilt"  # docs/57: a home scan is listed as home-<recording>
+    workflow_id = workflow_id or f"{kind}-{root.name.removeprefix('phone_')}-{time.strftime('%H%M%S')}"
     tags = {"basir.pipeline": PIPELINE, "basir.workflow_id": workflow_id, "basir.status": "running", UP_TAG: "0,1,0"}
     with tempfile.TemporaryDirectory() as tmp:
         dag_json, dag_mmd = Path(tmp) / "dag.json", Path(tmp) / "dag.mmd"
@@ -128,6 +172,7 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                     results["check_env"] = check_env()
                 elif step.activity == "rebuild":
                     rebuilt = rebuild_recording(root, model, settings, params.chunk, params.overlap)
+                    results["rebuilt"] = rebuilt
                     rebuilt.report.peak_gib = round(model.peak_gib, 2)
                     model.unload()
                     files = write_outputs(rebuilt, settings.outputs_dir / "rebuild" / workflow_id)
@@ -148,6 +193,12 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                     results["report"] = asdict(report)
                     results["files"] = {k: str(v) for k, v in files.items()}
                     logger.info("%s: %s", step.name, json.dumps(asdict(report)))
+                elif step.activity == "home":
+                    home = make_home(root, results.pop("rebuilt"), settings)
+                    log_metrics(
+                        {k: float(v) for k, v in home.items() if k in ("keyframes", "sightings", "objects", "seconds")}
+                    )
+                    results["home"] = home
                 else:
                     missed = gate(results["report"]["violations"])
                     log_metrics({"passed": float(not missed), "missed": len(missed)})
@@ -155,6 +206,7 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                     if missed:
                         raise GateFailed("; ".join(missed))
         succeeded = True
+        results.pop("rebuilt", None)
     finally:
         model.unload()
         close_run(parent, failed=not succeeded, tags={"basir.status": "succeeded" if succeeded else "failed"})

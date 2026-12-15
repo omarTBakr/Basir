@@ -43,7 +43,12 @@ class SightingStore(FakeStore):
         return 1
 
     async def remembered(
-        self, labels: list[str], root: str | None = None, since: float | None = None, limit: int = 50
+        self,
+        labels: list[str],
+        root: str | None = None,
+        since: float | None = None,
+        limit: int = 50,
+        source: str | None = None,
     ) -> list[Remembered]:
         self.asked.append((list(labels), root))
         return [
@@ -52,6 +57,7 @@ class SightingStore(FakeStore):
             if r.label in labels
             and (root is None or session_root(r.session) == root)
             and (since is None or r.t_wall >= since)
+            and (source is None or r.source == source)
         ]
 
     async def nearest(self, *args: Any, **kwargs: Any) -> list[Any]:
@@ -65,8 +71,8 @@ def seen(label: str, xyz: tuple[float, float, float], world: str, ago: float, si
     )
 
 
-def here(world: str = "phone_p_1") -> CurrentPose:
-    return CurrentPose("phone", world, np.eye(4), time.time(), (0.0, -1.0, 0.0), world)  # looking along +z
+def here(world: str = "phone_p_1", session: str | None = None) -> CurrentPose:
+    return CurrentPose("phone", session or world, np.eye(4), time.time(), (0.0, -1.0, 0.0), world)  # along +z
 
 
 async def test_a_question_answers_from_where_the_object_was_last_seen(tmp_path: Path) -> None:
@@ -208,3 +214,57 @@ async def test_a_search_hit_in_another_world_says_why_there_is_no_direction(tmp_
     top = result.sightings[0]
     assert result.status == "found" and top.position is not None and top.direction is None
     assert "lost track of its position" in result.message
+
+
+async def test_the_room_scan_s_objects_answer_in_any_session_and_never_age_out(tmp_path: Path) -> None:
+    """docs/57: a scan sighting belongs to the scan session, not the phone's, and is days old; it still answers once
+    the phone has joined the home world, and a newer sighting of this session comes first."""
+    scan = Remembered(
+        7,
+        "keys",
+        "home",
+        (0.0, 0.0, 3.0),
+        0.8,
+        time.time() - 5 * 86400,
+        "phone",
+        "scan_phone_1",
+        None,
+        (1, 2, 3, 4),
+        "scan",
+    )
+    store = SightingStore(tmp_path, [scan])
+    locator = MemoryLocator(
+        store,
+        FakePerception({}),
+        poses=Poses(here("home", "phone_p_1")),
+        separate_sessions=True,
+        nouns=["keys"],
+        remember_s=3600,
+        home_scan=True,
+    )
+    result = await locator.find("keys", phrase_en="keys", from_device="phone")
+    assert result.status == "found" and not store.searched
+    assert result.sightings[0].position == [0.0, 0.0, 3.0] and result.sightings[0].direction is not None
+    live = seen("keys", (1.5, 0.0, 0.0), "home", 30, 8)
+    live = Remembered(
+        *[getattr(live, f) for f in ("id", "label", "world", "xyz", "score", "t_wall", "device")],
+        "phone_p_1",
+        None,
+        (1, 2, 3, 4),
+        "explore",
+    )
+    both = SightingStore(tmp_path, [live, scan])
+    locator.store = both
+    first = (await locator.find("keys", phrase_en="keys", from_device="phone")).sightings[0]
+    assert first.position == [1.5, 0.0, 0.0]  # seen again live: the new place comes first
+    alone = SightingStore(tmp_path, [scan])
+    off = MemoryLocator(
+        alone,
+        FakePerception({}),
+        poses=Poses(here("home", "phone_p_1")),
+        separate_sessions=True,
+        nouns=["keys"],
+        remember_s=3600,
+    )
+    await off.find("keys", phrase_en="keys", from_device="phone")
+    assert alone.searched  # HOME_FROM_SCAN off: not answered from the scan, the keyframes are searched

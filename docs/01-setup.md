@@ -82,6 +82,7 @@ Only what the built features use is configurable. Each later feature adds its ow
 | `ESTIMATE_DEPTH_WIDTH`, `ESTIMATE_HFOV_DEG` | `256`, `65` | Columns of the estimated depth; field of view assumed without the phone's intrinsics |
 | `SEPARATE_SESSIONS` | `true` | Every phone session is independent: its own live map and world, its questions search only its own keyframes, no relocalisation; the Console still searches all ([35](35-separate-sessions.md)) |
 | `HOME_WORLD` | `home` | With `SEPARATE_SESSIONS=false`: the world colour-only sessions relocalise into (the first one claims it); empty = off |
+| `HOME_FROM_SCAN` | `true` | Once a room is scanned, colour-only sessions join it even with `SEPARATE_SESSIONS` on; no session claims home without a scan ([57](57-home-scan.md)) |
 | `CATALOGUE`, `CATALOGUE_CHUNK`, `CATALOGUE_MIN_SCORE` | `true`, `128`, `0.25` | The background object catalogue: on, nouns per OWLv2 pass, box score floor (OWLv2 scale, [37](37-detector-benchmark.md)) ([33](33-objects-guide.md)) |
 | `CATALOGUE_MERGE_M`, `CATALOGUE_IDLE_S` | `0.5`, `0.5` | Same label and world this close is one object; quiet time on the GPU worker before each scan |
 | `CATALOGUE_EXPLORE_S` | `2.0` | While a phone streams, scan its newest keyframe this often (0 = only when idle) |
