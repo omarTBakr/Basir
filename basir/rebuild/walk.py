@@ -30,6 +30,7 @@ from basir.rebuild.geometry import (
     free_space_violations,
     gravity_rotation,
     metric_scale,
+    room_frame,
     umeyama,
     unproject,
 )
@@ -79,6 +80,12 @@ class RebuildReport:
     peak_gib: float = 0.0
     segments: list[SegmentOffset] = field(default_factory=list)
     triangles: int = 0  # docs/57: the solid room's mesh (0 = none)
+    # docs/57: an upright room. Chunks whose gravity was not trusted (joined with a free tilt), the floor's leftover
+    # tilt after gravity, and the turn that put the walls on the axes (None = no floor / no walls seen)
+    unlevelled_chunks: int = 0
+    floor_tilt_deg: float | None = None
+    wall_yaw_deg: float | None = None
+    timings: dict[str, float] = field(default_factory=dict)  # seconds per part of the build
 
 
 @dataclass
@@ -142,7 +149,10 @@ PREVIEW_STRIDE = 6  # one depth pixel in this many per row and column
 
 class BuildPreview:
     """The room as far as it is built (docs/57): each newly placed frame's confident depth as points in model units,
-    turned into metres and upright with what is known so far (the final fit can still shift it a little)."""
+    turned into metres and upright with what is known so far (the final fit can still shift it a little).
+
+    Points are kept one per 5 cm cell as they come (cells measured with the first metres-per-unit estimate), so
+    each chunk costs the same however much of the room is built; `cloud` only scales and turns them."""
 
     def __init__(
         self,
@@ -156,6 +166,9 @@ class BuildPreview:
         self.rgb: list[np.ndarray] = []
         self.ratios: list[float] = []
         self.placed: list[int] = []
+        self.cells: set[tuple[int, int, int]] = set()
+        self.cell: float | None = None  # model units per 5 cm cell, fixed by the first depth ratio
+        self.waiting: list[tuple[np.ndarray, np.ndarray]] = []  # points placed before any ratio was known
 
     def add(self, frames: list[int]) -> None:
         j = self.joiner
@@ -171,20 +184,38 @@ class BuildPreview:
             grid[::PREVIEW_STRIDE, ::PREVIEW_STRIDE] = True
             mask &= grid
             colour = cv2.resize(self.rgbs[i], (depth.shape[1], depth.shape[0]), interpolation=cv2.INTER_AREA)
-            self.xyz.append(unproject(depth, k, pose, mask).astype(np.float32))
-            self.rgb.append(colour[mask])
+            self.waiting.append((unproject(depth, k, pose, mask).astype(np.float32), colour[mask]))
             self.placed.append(i)
+        if self.cell is None and self.ratios:
+            self.cell = PREVIEW_VOXEL_M / self.ratios[0]
+        if self.cell is not None:
+            for xyz, rgb in self.waiting:
+                self._keep(xyz, rgb)
+            self.waiting = []
+
+    def _keep(self, xyz: np.ndarray, rgb: np.ndarray) -> None:
+        """Only the points in cells not seen yet."""
+        assert self.cell is not None
+        keys, first = np.unique(np.floor(xyz / self.cell).astype(np.int64), axis=0, return_index=True)
+        new = [n for n, key in enumerate(map(tuple, keys.tolist())) if key not in self.cells]
+        self.cells.update(tuple(keys[n]) for n in new)
+        self.xyz.append(xyz[first[new]])
+        self.rgb.append(rgb[first[new]])
 
     def cloud(self) -> tuple[np.ndarray, np.ndarray]:
-        """(xyz metres +Y up, rgb uint8) voxel-thinned; empty before any frame has depth to compare."""
+        """(xyz metres +Y up, rgb uint8), one point per ~5 cm cell; empty before any frame has depth to compare."""
         if not self.xyz or not self.ratios:
             return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint8)
-        xyz = np.concatenate(self.xyz) * float(np.median(self.ratios))
+        xyz, rgb = np.concatenate(self.xyz), np.concatenate(self.rgb)
+        if len(xyz) > PREVIEW_MAX_POINTS:
+            keep = np.random.default_rng(0).choice(len(xyz), PREVIEW_MAX_POINTS, replace=False)
+            xyz, rgb = xyz[keep], rgb[keep]
+        xyz = xyz * float(np.median(self.ratios))
         if self.ups is not None:
             poses = [self.joiner.poses[i] for i in self.placed]
             turn, _ = gravity_rotation(poses, [self.ups[i] for i in self.placed])  # type: ignore[arg-type]
             xyz = xyz @ turn.T
-        return thinned(xyz, np.concatenate(self.rgb))
+        return xyz.astype(np.float32), rgb.astype(np.uint8)
 
 
 def thinned(xyz: np.ndarray, rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -253,22 +284,36 @@ def rebuild_frames(
     estimated = estimated or {}
     started = time.monotonic()
     rgbs = [f.rgb for f in frames]
-    joiner = ChunkJoiner(len(frames))
     all_ups = [estimated[f.timestamp].up for f in frames if f.timestamp in estimated]
-    shown = BuildPreview(joiner, rgbs, reference, all_ups if len(all_ups) == len(frames) else None)
+    ups = all_ups if len(all_ups) == len(frames) else None
+    joiner = ChunkJoiner(len(frames), ups)  # with gravity: every chunk upright, joined by a turn about the vertical
+    shown = BuildPreview(joiner, rgbs, reference, ups)
+    timings = {"model": 0.0, "join": 0.0, "preview": 0.0}
     last_preview = time.monotonic()
     starts = chunk_starts(len(frames), chunk, overlap)
     step("vggt", 0, len(starts))
     for n, s in enumerate(starts):
         idx = list(range(s, min(len(frames), s + chunk)))
-        placed = joiner.add(model([rgbs[i] for i in idx], idx))
-        logger.info("Chunk %d/%d: frames %d-%d", n + 1, len(starts), idx[0], idx[-1])
+        t0 = time.monotonic()
+        result = model([rgbs[i] for i in idx], idx)
+        t1 = time.monotonic()
+        placed = joiner.add(result)
+        t2 = time.monotonic()
         if preview is not None:
             shown.add(placed)
             if time.monotonic() - last_preview >= PREVIEW_EVERY_S or n == len(starts) - 1:
                 preview(*shown.cloud())
                 last_preview = time.monotonic()
+        t3 = time.monotonic()
+        timings["model"] += t1 - t0
+        timings["join"] += t2 - t1
+        timings["preview"] += t3 - t2
+        logger.info(
+            "Chunk %d/%d: frames %d-%d (model %.1f s, join %.1f s, preview %.1f s)",
+            *(n + 1, len(starts), idx[0], idx[-1], t1 - t0, t2 - t1, t3 - t2),
+        )
         step("vggt", n + 1, len(starts))
+    t_fuse = time.monotonic()
     step("fuse", 0, 1)
     joined = joiner.joined()
     sized = [
@@ -277,8 +322,7 @@ def rebuild_frames(
     ]
     metres = metric_scale(joined.depths, sized, FAR_M)
     turn, spread = np.eye(3), None
-    ups = [estimated[f.timestamp].up for f in frames if f.timestamp in estimated]
-    if len(ups) == len(frames):
+    if ups is not None:
         turn, spread = gravity_rotation(joined.poses, ups)
     upright = np.eye(4)
     upright[:3, :3] = turn
@@ -289,6 +333,11 @@ def rebuild_frames(
         poses.append(upright @ p)
         depths.append(np.where(conf >= np.quantile(conf, DROP_UNSURE), depth * metres, 0.0).astype(np.float32))
     xyz, rgb = fuse(depths, joined.intrinsics, poses, rgbs)
+    room, level = room_frame(xyz) if len(xyz) else (np.eye(4), {"floor_tilt_deg": None, "wall_yaw_deg": None})
+    poses = [room @ p for p in poses]  # on its floor (y = 0), walls on the axes: cloud, mesh and objects alike
+    xyz = (xyz @ room[:3, :3].T + room[:3, 3]).astype(np.float32)
+    logger.info("Room levelled: %s", level)
+    timings["fuse"] = time.monotonic() - t_fuse
     if preview is not None and len(xyz):
         preview(*thinned(xyz, rgb))  # the finished cloud replaces the rough one while the solid room is made
     mesh = None
@@ -296,7 +345,9 @@ def rebuild_frames(
         from basir.rebuild.mesh import tsdf_mesh
 
         step("mesh", 0, len(depths))
+        t_mesh = time.monotonic()
         mesh = tsdf_mesh(depths, joined.intrinsics, poses, rgbs, lambda done, total: step("mesh", done, total))
+        timings["mesh"] = time.monotonic() - t_mesh
     checks = [(d, k, p) for d, k, p in zip(depths, joined.intrinsics, poses, strict=True)][::CHECK_EVERY]
     timestamps = [f.timestamp for f in frames]
     report = RebuildReport(
@@ -312,11 +363,46 @@ def rebuild_frames(
         points=len(xyz),
         violations=round(free_space_violations(xyz, checks), 4),
         segments=segment_offsets(timestamps, poses, estimated),
+        unlevelled_chunks=joiner.unlevelled,
+        floor_tilt_deg=level["floor_tilt_deg"],
+        wall_yaw_deg=level["wall_yaw_deg"],
+        timings={k: round(v, 1) for k, v in timings.items()},
     )
     if mesh is not None:
         report.triangles = len(mesh.triangles)
     half = [d.astype(np.float16) for d in depths]
     return Rebuilt(report, timestamps, poses, xyz, rgb, half, list(joined.intrinsics), mesh)
+
+
+KEEP_TURN_DEG, KEEP_MOVE_M = 4.0, 0.08  # docs/57: a frame is new enough once the phone turned or moved this much
+
+
+def sharpness(rgb: np.ndarray) -> float:
+    """Variance of the Laplacian on a quarter-size grey copy: higher = sharper (less motion blur)."""
+    grey = cv2.cvtColor(cv2.resize(rgb, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    return float(cv2.Laplacian(grey, cv2.CV_64F).var())
+
+
+def select_frames(frames: list[Frame], estimated: dict[float, Estimated]) -> list[Frame]:
+    """The frames worth rebuilding (docs/57): at ~7 fps neighbours repeat each other, so a frame is taken once the
+    tracker says the phone turned KEEP_TURN_DEG or moved KEEP_MOVE_M since the last one taken (or its tracking
+    segment changed), and from each such run the sharpest frame stands for it. About a third of a walk's frames."""
+    if len(frames) < 3 or not all(f.timestamp in estimated for f in frames):
+        return frames
+    kept = [frames[0]]
+    run: list[Frame] = []
+    for f in frames[1:]:
+        last, now = estimated[kept[-1].timestamp], estimated[f.timestamp]
+        turn = last.pose[:3, :3].T @ now.pose[:3, :3]
+        degrees = np.degrees(np.arccos(np.clip((np.trace(turn) - 1) / 2, -1, 1)))
+        moved = np.linalg.norm(now.pose[:3, 3] - last.pose[:3, 3])
+        run.append(f)
+        if degrees >= KEEP_TURN_DEG or moved >= KEEP_MOVE_M or now.segment != last.segment:
+            kept.append(max(run, key=lambda r: sharpness(r.rgb)) if now.segment == last.segment else f)
+            run = []
+    if kept[-1] is not frames[-1]:
+        kept.append(frames[-1])
+    return kept
 
 
 def rebuild_recording(
@@ -335,6 +421,16 @@ def rebuild_recording(
     frames = load_frames(root, 0)
     if estimated:
         frames = [f for f in frames if f.timestamp in estimated]
+        recorded = len(frames)
+        frames = select_frames(frames, estimated)
+        logger.info(
+            "%s: %d of %d frames kept (one per %g degrees or %g m)",
+            root.name,
+            len(frames),
+            recorded,
+            KEEP_TURN_DEG,
+            KEEP_MOVE_M,
+        )
     if len(frames) < 2:
         raise ValueError(f"{root.name} has fewer than 2 frames to rebuild")
     reference = reference_depths(frames, root, settings, progress)

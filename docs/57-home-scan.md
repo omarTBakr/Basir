@@ -159,9 +159,14 @@ The hint, most important first:
 7. tap Done.
 
 Coverage is 80 % headings and 20 % floor; Done lights up at 90 %.
-- **Phone:** `{"type": "scan_hint"}` is reconsidered once a second and sent when it changes. It shows a card with a
-  ring (the current heading at the top, seen slices green), an arrow turned by `turn_deg`, and the coverage. It is
-  said aloud when it changes, at most every 4 s.
+- **Phone: no guidance while scanning.** Spoken hints went out of the phone's speaker while Ask's microphone was
+  open, so they talked over Basir (second live scan). Now, while a scan records:
+  - the phone gets only `{"type": "scan_progress", "covered", "ready"}` when it changes, shown silently ("73 %
+    covered"), and Done lights up at 90 %;
+  - the phone's own spoken warnings are held (their vibration stays);
+  - a running guidance stops when the scan starts, and a guide request is refused ("scanning the room: guidance is
+    off until it ends"), from the Console and from a found answer alike;
+  - Ask stays on: Basir still answers.
 - **Robot:** `GET /api/scan/{device}/hint` returns the same JSON. A mobile base turns by `turn_deg` and walks when
   `key` is `walk`. Only the driver is missing.
 
