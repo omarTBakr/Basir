@@ -552,9 +552,12 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
     `session`: the memory session its keyframes go to (an estimated frame's tracking segment has its own)."""
     header = frame.header
     gyro = header.pose_source == "gyro"  # a tracking drop bridged by the gyroscope: guidance only (docs/39)
-    if not gyro:
+    # docs/55: a colour-only frame tracked without depth of its own: a real pose (trail, recording, guidance), but
+    # the map and memory keep to the frames with depth, as before
+    pose_only = gyro or header.pose_source == "track"
+    if not pose_only:
         state.maps.submit(frame, world, session if header.estimated and session != world else None)
-    if state.memory is not None and not gyro:
+    if state.memory is not None and not pose_only:
         state.memory.offer(
             frame.device,
             session,
@@ -585,7 +588,7 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
             state.guidance.submit(frame, world, session)
     if state.people is not None:  # docs/41: faces in view, at most PEOPLE_CHECK_HZ
         state.people.offer(frame.device, session, frame, world)
-    if state.teach is not None and header.pose_source != "gyro":  # docs/42: objects Basir cannot name
+    if state.teach is not None and not pose_only:  # docs/42: objects Basir cannot name
         state.teach.offer(frame.device, session, frame, world)
 
 
@@ -673,7 +676,18 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         return
     device, kind = session.device, body.get("type")
     if kind == "status":
-        keys = ("battery", "charging", "pressure", "fps_target", "mode", "skipped", "rotation_source", "sensors")
+        keys = (
+            "battery",
+            "charging",
+            "pressure",
+            "fps_target",
+            "fps_sent",
+            "encode_ms",
+            "mode",
+            "skipped",
+            "rotation_source",
+            "sensors",
+        )
         session.client_status = {k: body[k] for k in keys if k in body} | {"at": time.time()}
         if isinstance(body.get("rotation_source"), str):
             state.rotation_sources[device] = body["rotation_source"]
@@ -694,11 +708,16 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             )
         if estimator is not None:  # one line per 10 s: the next recorded walk shows why frames were few or lost
             stats = estimator.stats()
+            received, located = estimator.rates()
             logger.info(
-                "Phone %s status: %s fps target, %s frames skipped on the phone, rotation from %s; tracker segment %s,"
-                " lost for %.1f s, new anchors turned by %s",
+                "Phone %s status: %s fps target, %s sent (JPEG %s ms), %s received, %s located, %s frames skipped on"
+                " the phone, rotation from %s; tracker segment %s, lost for %.1f s, new anchors turned by %s",
                 device,
                 body.get("fps_target"),
+                body.get("fps_sent"),
+                body.get("encode_ms"),
+                received,
+                located,
                 body.get("skipped"),
                 body.get("rotation_source"),
                 stats["segment"],

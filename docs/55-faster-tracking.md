@@ -1,0 +1,66 @@
+# 55 Every frame tracked, depth only where it is kept
+
+The 2026-12-15 walk with the realme phone restarted its colour-only tracking 12 times in three and a half minutes,
+every time because too few features matched ("1–16 feature matches"). Each restart started a new piece of the
+map, placed only by the gyroscope's turn, and the 3D map fanned out into copies of each wall. Two causes, both in
+the code, kept the tracker at about 3 frames a second while the phone turned:
+
+1. **The phone sent about 3.2 frames a second, not 10.** In camera mode `tick()` drew the frame, waited for the
+   JPEG encode, sent it, and only then waited a full `1000 / fps`. The realme's slow encode was added to every
+   period.
+2. **The laptop tracked only `ESTIMATE_HZ` (4) frames a second, and each one waited for GPU depth.** Locating a
+   frame does not need its own depth: PnP matches it against its keyframe's 3D points. A frame's depth is only
+   used when the tracker keeps its points: a new segment, a re-join, a new keyframe, and the previous-frame
+   candidate.
+
+## What changed
+
+- **Phone** (`basir/api/phone/phone.js`): each capture is timed from the start of the previous one, and two
+  canvases let one JPEG encode while the next frame is drawn (sent in order). The status message adds `fps_sent`
+  and `encode_ms`.
+- **Tracker** (`FeatureTracker.track(rgb, depth_m | DepthSource, t)`): depth can be a function the tracker asks
+  only when it keeps the frame (`"start"`, `"rejoin"`, `"keyframe"`, and `"weak"` when a match has fewer inliers
+  than a keyframe needs, so the previous-frame candidate is fresh for the next fast turn). Without depth a due
+  keyframe waits a frame (`depth_waits`).
+- **Estimator** (`ColourOnlyEstimator(ration_depth=True)` in the app): every frame up to `ESTIMATE_HZ` (now 10) is
+  tracked. `DepthBudget` decides which wait for depth: the first frame, a calibration, anything the tracker keeps,
+  and one frame a second otherwise, so a phone standing still still feeds the map and memory. The tracker asks for
+  depth from its own thread (`run_coroutine_threadsafe`), so the event loop is never blocked.
+- **Fan-out**: a frame located without depth goes out with `pose_source="track"`. It moves the current pose and the
+  trail, is written to the recording's `estimated.txt`, and reaches guidance and the people check, but not the live
+  map, memory or the teach offer, like the gyroscope-bridged frames of docs/39.
+- **Log**: the 10-second status line now says `N fps target, N sent (JPEG N ms), N received, N located`, so the
+  next walk shows where frames go missing.
+- **Offline**: `replay(..., ration_depth=True)` does what the server does; `scripts/replay_colour_only.py` now
+  defaults to `--hz 10` and rations depth, and `--hz 4 --every-depth` replays the old way. The colour-only pipeline
+  replays at 10 Hz with rationed depth.
+
+## Measured (cached depth, `scripts/replay_colour_only.py`)
+
+| Sequence | Old: 4 Hz, depth every frame | New: 10 Hz, depth for kept frames |
+| --- | --- | --- |
+| TUM fr1/desk | 74/74 tracked, 1 segment, 74 depth frames, ATE 0.22 m | 166/166, 1 segment, **68** depth frames, ATE 0.22 m |
+| TUM fr1/room | 159/170, 2 segments (1 merged), 170 depth frames | **378/379, 1 segment**, 159 depth frames |
+| realme 2026-12-14 21:47 | 5 segments, 2 merged | 4 segments, 3 merged, 198 depth frames of 494 |
+| realme 2026-12-09 06:28 | 3 segments, 1 merged | 3 segments, 1 merged, 198 of 562 |
+| realme 2026-12-10 09:09 | 9 segments, 1 merged | 10 segments, 1 merged, 134 of 328 |
+
+The recordings were made at 2–5 frames a second, so they cannot show what 10 frames a second does; the live walk
+is the test. What mattered on the way:
+
+- **Rationing keyframes split the walk.** Capping keyframe depth at 4, 6 or 8 a second put a due keyframe off by a
+  frame during fast turns, and fr1/room broke into 3, 2 and 2 segments. Keyframes always get depth; their rate
+  follows the motion (about 4 a second on fr1/room, 2 on fr1/desk), close to the old load.
+- **The previous-frame candidate matters on the phone.** Refreshed only on frames with depth, the 09:09 recording
+  went from 9 to 11 segments with no merge; giving weak matches depth brought it to 10 with one merge.
+
+**Not met:** the colour-only pipeline's TUM gate (position error ≤ 0.35 m) fails on fr1/room at 0.415 m. The error
+is measured over the longest run without a restart, which was 62 % of the walk before (0.28 m) and is now all of
+it; tracking every frame with every frame's depth gives the same 0.41 m, so it is the longer run's drift, not the
+rationing.
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `ESTIMATE_HZ` | `10` (was 4) | Colour-only frames tracked a second per phone; only kept frames wait for depth |

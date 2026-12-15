@@ -13,11 +13,18 @@ package basir.estimate {
     +segment: int
     +last_inliers: int
     +closures / rejoins / merges: int
-    +track(rgb, depth_m): Track
+    +depth_waits: int
+    +track(rgb, depth_m | DepthSource): Track
     -_align(keyframe, features): pose
     -_close_loop(): older keyframe nearby
     -_rejoin(): while lost
     -_try_merge(): new segment → earlier one
+  }
+  class DepthBudget {
+    +every_s = 1.0
+    +periodic(t): bool
+    +allows(need): start, rejoin, keyframe, weak
+    +used(t)
   }
   class _Keyframe << (D,#dddddd) dataclass >> {
     points, descriptors
@@ -64,6 +71,10 @@ package basir.api.estimate {
     +ups: dict[str, GravityUp]
     +on_merge / on_correct (callbacks)
     +depth_scale: float
+    +ration_depth: bool  ' docs/55: on in the app
+    +budget: DepthBudget
+    +tracked_only / keyframe_depth / offered: int
+    +rates(): received, located fps
     +offer(frame)
     +calibrate(distance_m): (scale | None, why)
     +run()
@@ -106,6 +117,7 @@ package basir.spatial {
   }
 }
 ColourOnlyEstimator --> FeatureTracker
+ColourOnlyEstimator --> DepthBudget : which frames wait for depth
 ColourOnlyEstimator --> GravityUp : one per segment
 ColourOnlyEstimator ..> imu : a new segment's turn
 ColourOnlyEstimator ..> cal

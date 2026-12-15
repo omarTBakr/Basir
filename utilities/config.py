@@ -156,7 +156,13 @@ class Settings(BaseModel):
     estimate: bool = Field(
         default=True, description="Colour-only phones: estimate depth, pose and intrinsics on the laptop (docs/32)"
     )
-    estimate_hz: float = Field(default=4.0, gt=0, le=15, description="Estimated frames a second per colour-only phone")
+    estimate_hz: float = Field(
+        default=10.0,
+        gt=0,
+        le=15,
+        description="Colour-only: frames a second tracked per phone; only keyframes (and one a second) wait for depth"
+        " (docs/55)",
+    )
     estimate_chain_segments: bool = Field(
         default=True,
         description="Colour-only: a new tracking segment continues from the last pose, so the whole session shares one"

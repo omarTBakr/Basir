@@ -173,7 +173,7 @@
   // ---- wire protocol v2 -------------------------------------------------------
   let ws = null, seq = 0, sent = 0, sentTimes = [], busy = false;
   const sentRotations = new Map();  // frame seq -> the gyroscope rotation sent with it (docs/39)
-  let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null, skipped = 0;
+  let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null, skipped = 0, encodeMs = null;
   let reconnectStarted = 0, reconnectTimer = null, adaptTimer = null, statusTimer = null;
   let recording = false, recSession = null, recWalk = null, recTimer = null;
   const streaming = () => !!(session || stream || resumeAR);
@@ -261,6 +261,7 @@
     if (!ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify({ type: "status", battery: battery ? battery.level : null, charging: battery ? battery.charging : null,
                              pressure, fps_target: Math.round(fps * 10) / 10, mode, skipped,
+                             fps_sent: sentTimes.length / 2, encode_ms: encodeMs === null ? null : Math.round(encodeMs),
                              rotation_source: rotationSource, sensors }));
     // Camera mode without any motion sensor: say so on screen, once, with how to turn them on.
     if (mode === "camera" && rotationSource === "none" && !sensorsWarned && Date.now() - streamSince > 5000) {
@@ -486,14 +487,19 @@
     } catch (e) { return fail(`Could not start the camera (${e.message}).`); }
     const video = $("video");
     video.hidden = false; await showStream(video, stream);
-    const canvas = document.createElement("canvas");
+    // docs/55: two canvases, so a slow JPEG encode (the realme takes about as long as a frame) runs while the next
+    // frame is drawn; each capture is timed from the last one's start, not from its encode's end
+    const canvases = [document.createElement("canvas"), document.createElement("canvas")];
+    let encoding = 0, nextCanvas = 0;
     mode = "camera";
     $("mode-text").textContent = modeText();
     $("depth").textContent = "none";
     show("streaming");
     streamStarted("camera");
+    let captured = 0, lastSentOrder = -1;
     const tick = async () => {
       if (!stream) return;
+      const started = performance.now();
       if (!busy && !front.switching && video.videoWidth && facing === "front") {
         // docs/43: flipped: the front camera's pictures go to the face check only, FRONT_HZ a second
         if (performance.now() - frontSentAt >= 1000 / FRONT_HZ) {
@@ -501,15 +507,23 @@
           await sendFront(video, front.enrolFrames);
           busy = false;
         }
-      } else if (!busy && !front.switching && video.videoWidth) {
-        busy = true;
+      } else if (!busy && !front.switching && video.videoWidth && encoding < canvases.length) {
+        const canvas = canvases[nextCanvas]; nextCanvas = (nextCanvas + 1) % canvases.length;
         canvas.width = COLOUR_WIDTH; canvas.height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
         canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
         const turn = rotation;  // read at capture, before the encode
-        send({ ...(gravity ? { gravity } : {}), ...(turn ? { rotation: turn } : {}) }, await jpegOf(canvas), null);
-        busy = false;
+        const header = { ...(gravity ? { gravity } : {}), ...(turn ? { rotation: turn } : {}) };
+        const order = captured++;
+        encoding++;
+        const encodeStart = performance.now();
+        jpegOf(canvas).then((jpeg) => {
+          encoding--;
+          const took = performance.now() - encodeStart;
+          encodeMs = encodeMs === null ? took : 0.8 * encodeMs + 0.2 * took;
+          if (order > lastSentOrder) { lastSentOrder = order; send(header, jpeg, null); }  // never out of order
+        });
       }
-      timer = setTimeout(tick, 1000 / fps);
+      timer = setTimeout(tick, Math.max(0, 1000 / fps - (performance.now() - started)));
     };
     tick();
   }

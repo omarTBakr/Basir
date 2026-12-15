@@ -169,7 +169,7 @@ camera). MLflow `colour-only-calibrated-20261208-163353`, `reports/colour_only/e
 | Setting | Default | Meaning |
 |---|---|---|
 | `ESTIMATE` | `true` | Estimate depth and pose for phones that send neither |
-| `ESTIMATE_HZ` | `4` | Estimated frames a second per phone |
+| `ESTIMATE_HZ` | `10` | Tracked frames a second per phone; depth only for kept frames ([55](55-faster-tracking.md)) |
 | `ESTIMATE_DEPTH_WIDTH` | `256` | Columns of the estimated depth |
 | `ESTIMATE_HFOV_DEG` | `65` | Field of view assumed when the phone sends no intrinsics |
 | `HOME_WORLD` | `home` | With `SEPARATE_SESSIONS=false`: the world colour-only sessions join; empty = no relocalisation |

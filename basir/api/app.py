@@ -88,6 +88,7 @@ def _colour_only_estimator(
         depth_scale=scales.get(device) or 1.0,
         on_calibrated=lambda d, scale, distance: scales.set(d, scale, distance),
         chain=chain,
+        ration_depth=True,  # docs/55: track every frame, depth only for the frames the tracker keeps
     )
 
 

@@ -44,7 +44,7 @@ from basir.estimate.calibration import centre_median, scale_from
 from basir.estimate.depth import encode_depth, small_size
 from basir.estimate.gravity import GravityUp
 from basir.estimate.imu import camera_turn, level
-from basir.estimate.tracker import UP_IN_FIRST_CAMERA, FeatureTracker, Track
+from basir.estimate.tracker import UP_IN_FIRST_CAMERA, DepthBudget, FeatureTracker, Track
 
 logger = logging.getLogger("basir.api.estimate")
 
@@ -121,6 +121,7 @@ class ColourOnlyEstimator:
         depth_scale: float = 1.0,
         on_calibrated: Callable[[str, float, float], None] | None = None,
         chain: bool = True,
+        ration_depth: bool = False,
     ) -> None:
         self.device, self.session = device, session
         self.depth_scale = depth_scale  # this phone's calibration (docs/32): every estimated depth is multiplied by it
@@ -146,7 +147,19 @@ class ColourOnlyEstimator:
             | None
         ) = None
         self.depth_fn, self.sink = depth_fn, sink
+        # docs/55: up to `hz` frames a second are tracked (CPU); depth (GPU) only for the frames that keep their
+        # points (segment start, re-join, keyframe) and one a second otherwise; the rest are located without it
         self.period = 1.0 / hz
+        self.budget = DepthBudget()
+        self.ration_depth = ration_depth  # False: every frame waits for its depth (as before docs/55)
+        self.offered = 0  # frames that reached the estimator (the phone's real rate, docs/55)
+        self._rate_mark: tuple[float, int, int] = (
+            time.monotonic(),
+            0,
+            0,
+        )  # (when, offered, estimated) at the last rates()
+        self.tracked_only = 0  # frames located without depth (pose only: guidance, not the map or memory)
+        self.keyframe_depth = 0  # depth estimated because the tracker asked for it
         self.depth_width, self.hfov_deg = depth_width, hfov_deg
         self.tracker_factory = tracker_factory
         self.tracker: Any = None
@@ -185,6 +198,7 @@ class ColourOnlyEstimator:
         return pose, world, session, up
 
     def offer(self, frame: QueuedFrame) -> None:
+        self.offered += 1
         if self._latest is not None:
             self.skipped += 1
         self._latest = frame
@@ -222,8 +236,19 @@ class ColourOnlyEstimator:
             return True
         return self._root(a) == self._root(b)
 
+    def rates(self) -> tuple[float, float]:
+        """Frames a second received and located since the last call (docs/55: the status log line)."""
+        now = time.monotonic()
+        then, offered, estimated = self._rate_mark
+        self._rate_mark = (now, self.offered, self.estimated)
+        span = max(1e-6, now - then)
+        return round((self.offered - offered) / span, 1), round((self.estimated - estimated) / span, 1)
+
     def stats(self) -> dict[str, Any]:
         return {
+            "offered": self.offered,
+            "tracked_only": self.tracked_only,
+            "keyframe_depth": self.keyframe_depth,
             "estimated": self.estimated,
             "bridged": self.bridged,
             "pauses": self.pauses,
@@ -273,18 +298,29 @@ class ColourOnlyEstimator:
         """Estimate one frame; returns the completed frame (also given to the sink), or None while lost."""
         import numpy as np
 
+        t0 = time.perf_counter()
         if self.paused:  # the first back frame after the front camera (docs/43)
             self.paused = False
             if self.tracker is not None:
                 before = self._out[1] if self._out is not None else None
                 turn = camera_turn(before, frame.header.rotation) if before and frame.header.rotation else None
                 self.tracker.resume(turn)
-        t0 = time.perf_counter()
-        depth_raw, depth_header = await self.depth_fn(frame.jpeg, self.depth_width)
-        depth_raw, depth_header = self._scaled(depth_raw, depth_header)
+        depth_raw: bytes | None = None
+        depth_header: dict[str, float] | None = None
+        fetched: list[tuple[bytes, dict[str, float]]] = []
+        now = time.monotonic()
         t1 = time.perf_counter()
-        ESTIMATE_SECONDS.labels("depth").observe(t1 - t0)
-        track, k = await asyncio.to_thread(self._track, frame, depth_raw, depth_header)
+        if not self.ration_depth or self.tracker is None or self._calibration is not None or self.budget.periodic(now):
+            self.budget.used(now)
+            depth_raw, depth_header = await self.depth_fn(frame.jpeg, self.depth_width)
+            depth_raw, depth_header = self._scaled(depth_raw, depth_header)
+            t1 = time.perf_counter()
+            ESTIMATE_SECONDS.labels("depth").observe(t1 - t0)
+            track, k = await asyncio.to_thread(self._track, frame, depth_raw, depth_header)
+        else:
+            track, k = await asyncio.to_thread(self._track, frame, None, None, self._fetcher(frame, fetched), fetched)
+            if fetched:
+                depth_raw, depth_header = fetched[0]
         ESTIMATE_SECONDS.labels("track").observe(time.perf_counter() - t1)
         if track.lost:
             self.lost += 1
@@ -339,9 +375,11 @@ class ColourOnlyEstimator:
             up=list(up),
             world=world,
             estimated=True,
+            pose_source="camera" if depth_raw is not None else "track",
         )
         done = replace(frame, header=header, depth=depth_raw)
         self.estimated += 1
+        self.tracked_only += depth_raw is None
         self._out = (np.asarray(pose, dtype=np.float64), frame.header.rotation, world, memory_session, tuple(up))
         self.sink(done, world, memory_session)
         return done
@@ -526,18 +564,63 @@ class ColourOnlyEstimator:
         if joined is not None:
             self.joined[segment] = joined
 
-    def _track(self, frame: QueuedFrame, depth_raw: bytes, depth_header: dict[str, float]) -> tuple[Track, Any]:
+    def _fetcher(
+        self, frame: QueuedFrame, fetched: list[tuple[bytes, dict[str, float]]]
+    ) -> Callable[[bytes, int], tuple[bytes, dict[str, float]] | None]:
+        """Depth for a frame the tracker keeps (docs/55), asked from the tracker's thread: the event loop stays free
+        while the worker estimates it. Kept in `fetched` so the frame carries it on to the map and memory."""
+        loop = asyncio.get_running_loop()
+
+        def fetch(jpeg: bytes, width: int) -> tuple[bytes, dict[str, float]] | None:
+            if not fetched:
+
+                async def estimate() -> tuple[bytes, dict[str, float]]:
+                    return await self.depth_fn(jpeg, width)
+
+                raw, header = asyncio.run_coroutine_threadsafe(estimate(), loop).result(timeout=10.0)
+                fetched.append(self._scaled(raw, header))
+                self.keyframe_depth += 1
+                self.budget.used(time.monotonic())
+            return fetched[0]
+
+        return fetch
+
+    def _track(
+        self,
+        frame: QueuedFrame,
+        depth_raw: bytes | None,
+        depth_header: dict[str, float] | None,
+        fetch: Callable[[bytes, int], tuple[bytes, dict[str, float]] | None] | None = None,
+        fetched: list[tuple[bytes, dict[str, float]]] | None = None,
+    ) -> tuple[Track, Any]:
+        """Locate one frame. With `depth_raw` it is used as before; without, the tracker asks for it (`fetch`) only
+        when it keeps this frame's points: a segment start, a re-join or a new keyframe (docs/55)."""
         import numpy as np
 
         rgb = decode_colour(frame.jpeg)
         k = colour_intrinsics(frame.header.intrinsics, rgb.shape[1], rgb.shape[0], self.hfov_deg)
-        w, h = int(depth_header["width"]), int(depth_header["height"])
-        if (w, h) != small_size(rgb.shape[1], rgb.shape[0], self.depth_width):
-            raise ValueError("depth size does not match the colour image")
+        size = small_size(rgb.shape[1], rgb.shape[0], self.depth_width)
         if self.tracker is None or (self.tracker.intrinsics.width, self.tracker.intrinsics.height) != (
             k.width,
             k.height,
         ):
             self.tracker = self.tracker_factory(k)  # features on the full colour image, depth read at its own size
-        depth_m = np.frombuffer(depth_raw, "<u2").reshape(h, w).astype(np.float32) * float(depth_header["scale"])
-        return self.tracker.track(rgb, depth_m, frame.header.timestamp), k
+
+        def metres(raw: bytes, header: dict[str, float]) -> Any:
+            w, h = int(header["width"]), int(header["height"])
+            if (w, h) != size:
+                raise ValueError("depth size does not match the colour image")
+            return np.frombuffer(raw, "<u2").reshape(h, w).astype(np.float32) * float(header["scale"])
+
+        if depth_raw is not None and depth_header is not None:
+            return self.tracker.track(rgb, metres(depth_raw, depth_header), frame.header.timestamp), k
+
+        def source(need: str) -> Any:
+            if DepthBudget.allows(need) and fetch is not None:
+                got = fetch(frame.jpeg, self.depth_width)
+                return None if got is None else metres(*got)
+            if fetched:  # already fetched for this frame (it started a segment): use it for the rest too
+                return metres(*fetched[0])
+            return None  # the previous-frame candidate: only when depth is at hand
+
+        return self.tracker.track(rgb, source, frame.header.timestamp), k
