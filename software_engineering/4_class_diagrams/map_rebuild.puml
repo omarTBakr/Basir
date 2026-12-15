@@ -1,0 +1,91 @@
+@startuml
+!include ../_style.iuml
+title basir.rebuild: the after-walk map rebuild (as built, docs/54)
+
+package "basir.rebuild.geometry" {
+  class ChunkResult <<dataclass>> {
+    frames : list[int]
+    poses, depths, confidence, intrinsics
+  }
+  class Joined <<dataclass>> {
+    poses, depths, confidence, intrinsics
+    join_scales : list[float]
+  }
+  class "geometry (functions)" as geo {
+    chunk_starts(n, chunk, overlap)
+    umeyama(src, dst) : (s, R, t)
+    join_chunks(n, chunks) : Joined
+    metric_scale(depths, reference) : float
+    gravity_rotation(poses, ups) : (R, spread)
+    free_space_violations(xyz, checks) : float
+  }
+}
+
+package "basir.rebuild.vggt" {
+  class VggtModel {
+    code_dir : Path
+    peak_gib : float
+    load()
+    unload()
+    __call__(rgbs, frames) : ChunkResult
+  }
+  class "ensure_code(folder)" as ensure
+}
+
+package "basir.rebuild.walk" {
+  class Estimated <<dataclass>> {
+    pose · segment · up
+  }
+  class RebuildReport <<dataclass>> {
+    frames · seconds · peak_gib
+    metres_per_unit · join_scale_min/max
+    gravity_spread_deg · points · violations
+    segments : list[SegmentOffset]
+  }
+  class Rebuilt <<dataclass>> {
+    report · timestamps · poses · xyz · rgb
+  }
+  class "walk (functions)" as walkfn {
+    rebuild_recording(root, model, settings)
+    rebuild_frames(name, frames, reference, model, estimated)
+    read_estimated(root)
+    reference_depths(frames, root, settings)
+    fuse(...) · segment_offsets(...)
+    write_outputs(rebuilt, folder)
+  }
+}
+
+package "basir.rebuild.handover" {
+  interface Containers {
+    running(name) · stop(name) · start(name)
+  }
+  class Docker
+  class GpuHandover {
+    container : str
+    busy : bool
+    run(command) : int
+  }
+  class "command_runner(log)" as runner
+}
+
+package "basir.pipelines.map_rebuild" {
+  class RebuildParams <<dataclass>> {
+    recording · chunk = 24 · overlap = 8
+  }
+  class "run_locally(params)" as runloc
+  class GateFailed
+}
+
+Docker ..|> Containers
+GpuHandover --> Containers
+GpuHandover --> runner
+VggtModel --> ensure
+VggtModel ..> ChunkResult : returns
+walkfn --> geo
+walkfn ..> VggtModel : model callable
+walkfn ..> Rebuilt : returns
+Rebuilt *-- RebuildReport
+runloc --> walkfn
+runloc --> VggtModel
+runloc ..> GateFailed
+@enduml

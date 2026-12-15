@@ -308,6 +308,9 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
     if state is None:
         await websocket.close(TRY_AGAIN_LATER, "server is starting")
         return
+    if getattr(websocket.app.state, "rebuilding", False):  # the GPU is lent to the map rebuild (docs/54)
+        await websocket.close(TRY_AGAIN_LATER, "the map is being rebuilt: try again in a few minutes")
+        return
     verified = getattr(websocket.app.state, "require_token", False)
     if verified and not await _authenticate(websocket, state, device_id):
         return

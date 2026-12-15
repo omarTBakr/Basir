@@ -7,6 +7,7 @@ pipeline run, so both show in the Console's Pipelines tab.
     python scripts/run_pipeline.py phase0                          # fr1/desk + fr1/room
     python scripts/run_pipeline.py phase0 --datasets fr1/desk --wait
     python scripts/run_pipeline.py colour_only                     # TUM desk + room and the newest phone recording
+    python scripts/run_pipeline.py map_rebuild [--phone <folder>]  # VGGT map of a walk (GPU must be free; docs/54)
 """
 
 from __future__ import annotations
@@ -99,8 +100,10 @@ def _failure(client: AirflowClient, run_id: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("pipeline", choices=["phase0", "colour_only"])
-    parser.add_argument("--phone", default=None, help="colour_only: a phone recording folder (default: the newest)")
+    parser.add_argument("pipeline", choices=["phase0", "colour_only", "map_rebuild"])
+    parser.add_argument(
+        "--phone", default=None, help="colour_only / map_rebuild: a phone recording folder (default: the newest)"
+    )
     parser.add_argument("--datasets", nargs="+", default=list(DEFAULT_DATASETS), help="Preset keys or folders.")
     parser.add_argument("--every", type=int, default=15, help="Point cloud: use every Nth frame.")
     parser.add_argument("--pixel-stride", type=int, default=4, help="Point cloud: use every Nth pixel.")
@@ -111,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.pipeline == "colour_only":
         return colour_only(args)
+    if args.pipeline == "map_rebuild":
+        return map_rebuild(args)
 
     options = Phase0Params(
         datasets=args.datasets,
@@ -127,6 +132,23 @@ def main(argv: list[str] | None = None) -> int:
     except AirflowError as e:
         print(f"Airflow at {settings.airflow_url}: {e}", file=sys.stderr)
         return 1
+
+
+def map_rebuild(args: argparse.Namespace) -> int:
+    import json
+    import logging
+
+    from basir.pipelines.map_rebuild import GateFailed, RebuildParams, run_locally
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    try:
+        results = run_locally(RebuildParams(recording=args.phone))
+    except GateFailed as e:
+        print(f"FAILED    {e}")
+        return 1
+    print(json.dumps(results.get("report", {})))
+    print(f"PASS      run {results['parent_run_id']}")
+    return 0
 
 
 def colour_only(args: argparse.Namespace) -> int:

@@ -166,7 +166,12 @@ async def pipelines_partial(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "partials/pipelines.html",
-        {"mlflow": mlflow, "airflow": airflow, "colour_only": colour_only_status(request.app)},
+        {
+            "mlflow": mlflow,
+            "airflow": airflow,
+            "colour_only": colour_only_status(request.app),
+            "map_rebuild": map_rebuild_status(request.app),
+        },
     )
 
 
@@ -192,6 +197,55 @@ async def run_colour_only(request: Request) -> str:
         sys.executable, str(script), "colour_only", stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
     )
     return "running… (it shows below in a minute or two)"
+
+
+def map_rebuild_status(app: Any) -> str:
+    task = getattr(app.state, "map_rebuild_task", None)
+    if task is None:
+        return ""
+    if not task.done():
+        return "rebuilding… (phones wait until it ends)"
+    if task.cancelled() or task.exception() is not None:
+        return "last rebuild failed: see the server log"
+    code = task.result()
+    return (
+        "last rebuild passed: open it in the 3D map (Saved run)"
+        if code == 0
+        else "last rebuild failed: see its MLflow run"
+    )
+
+
+@router.post("/api/pipelines/map_rebuild/run", response_class=PlainTextResponse)
+async def run_map_rebuild(request: Request) -> str:
+    """Rebuild the newest recording's map with VGGT (docs/54): never while a phone is connected, since Gemma and the
+    worker give it the GPU; phones are refused until it ends."""
+    from basir.rebuild.handover import GpuHandover
+
+    app = request.app
+    task = getattr(app.state, "map_rebuild_task", None)
+    if task is not None and not task.done():
+        return "already rebuilding…"
+    if app.state.ingest.devices.sessions:
+        return "a phone is connected: try again when it disconnects"
+    engine = getattr(app.state, "engine", None)
+    if engine is None or not hasattr(engine, "stop"):
+        return "the GPU worker is not running here"
+    from basir.rebuild.handover import command_runner
+
+    settings = app.state.settings
+    log = settings.outputs_dir / "rebuild" / "last.log"
+    handover = GpuHandover(engine.stop, engine.start, settings.rebuild_pause_container, runner=command_runner(log))
+    script = Path(__file__).resolve().parent.parent.parent / "scripts" / "run_pipeline.py"
+
+    async def rebuild() -> int:
+        try:
+            return await handover.run([sys.executable, str(script), "map_rebuild"])
+        finally:
+            app.state.rebuilding = False
+
+    app.state.rebuilding = True  # before the task starts: no phone slips in between
+    app.state.map_rebuild_task = asyncio.create_task(rebuild())
+    return "rebuilding… (about 10 minutes; it shows below when done)"
 
 
 @router.get("/experiments")

@@ -30,6 +30,7 @@ scene.add(world);
 // half voxels wide (square sprites alias into noise at a distance).
 let capacity = 0, count = 0, positions, colours, rgb;
 let autoFrame = true;  // frame the first points of a phone or file; later map changes keep the user's view
+const savedUps = new Map();  // run id -> that saved cloud's up axis, when the run says (map rebuilds)
 let voxel = 0.02, serverUp = null;  // from the live map's meta: voxel size and the world's up axis
 const geometry = new THREE.BufferGeometry();
 function discTexture() {
@@ -266,7 +267,8 @@ function openLive(keep = false) {
 }
 
 async function openRun(runId) {
-  closeSocket(); autoFrame = true; clearPoints(); serverUp = null; applyUp();  // saved clouds: auto falls back to z
+  closeSocket(); autoFrame = true; clearPoints();
+  serverUp = savedUps.get(runId) || null; applyUp();  // a run's own up (rebuilt maps: +Y); else auto falls back to z
   if (!runId) return;
   hud.textContent = "Loading saved run…";
   const response = await fetch(`/api/map/runs/${encodeURIComponent(runId)}/cloud`);
@@ -312,6 +314,8 @@ async function refreshDevices() {
 
 async function refreshRuns() {
   const runs = await (await fetch("/api/map/runs")).json();
+  savedUps.clear();
+  for (const r of runs) if (Array.isArray(r.up) && r.up.length === 3) savedUps.set(String(r.run_id), r.up.map(Number));
   fillSelect($("run"), [{ value: "", label: "–" }, ...runs.map((r) =>
     ({ value: String(r.run_id), label: `${r.name}${r.points ? ` · ${Math.round(r.points).toLocaleString()} pts` : ""}` }))], "–");
 }
