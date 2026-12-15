@@ -6,7 +6,8 @@ One Docker Compose project runs the services around Basir: experiment tracking (
 
 ```bash
 scripts/stack.sh up             # build, start, wait until every container is healthy (up to 20 min), print the URLs
-scripts/stack.sh up --voice     # also llm (llama.cpp, Gemma 4) and speech (Whisper + TTS), on the GPU
+scripts/stack.sh up --voice     # also speech (Whisper + TTS) on the GPU
+scripts/stack.sh up --voice --local-llm   # and llm (llama.cpp, Gemma 4): only for LLM_PROVIDER=local (docs/58)
 scripts/stack.sh up --langfuse  # also Langfuse (UI :13001); the flags combine
 scripts/stack.sh status         # containers, URLs and Prometheus target health
 scripts/stack.sh logs mlflow    # follow one or more services' logs (all without a name)
@@ -60,7 +61,7 @@ env/
 | gpu-exporter | `127.0.0.1:19835` | NVIDIA GPU metrics (`nvidia-smi`) |
 | postgres-exporter | `127.0.0.1:19187` | Postgres metrics |
 | statsd-exporter | `127.0.0.1:19102` | Airflow's StatsD metrics (UDP 9125 inside the network) as Prometheus metrics |
-| **llm** (`--voice`) | http://127.0.0.1:18085 | llama.cpp server (`server-cuda12-b11749`) with Gemma 4 E4B Q4_0 (`ggml-org/gemma-4-E4B-it-GGUF`), OpenAI-compatible API with tool calls; model in the `llm-models` volume (4.6 GB on first start) |
+| **llm** (`--local-llm`) | http://127.0.0.1:18085 | llama.cpp server (`server-cuda12-b11749`) with Gemma 4 E4B Q4_0 (`ggml-org/gemma-4-E4B-it-GGUF`), OpenAI-compatible API with tool calls; model in the `llm-models` volume (4.6 GB on first start) |
 | **langfuse-web / -worker** (`--langfuse`) | http://127.0.0.1:13001 | Langfuse 4.76 with ClickHouse (2 GB cap), Redis (noeviction) and MinIO, none on a host port; database `langfuse` in the stack's Postgres ([06](06-experiment-tracking.md#self-hosted-in-the-stack)) |
 | **speech** (`--voice`) | http://127.0.0.1:18090 | Whisper large-v3-turbo speech to text and tiny-voca / Piper text to speech, Arabic and English ([speech/](../speech/README.md)); models in the `speech-models` volume (about 2 GB) |
 
@@ -74,7 +75,7 @@ env/
 | `postgres` | `127.0.0.1:19187` | 15 s |
 | `airflow` | `127.0.0.1:19102` (statsd-exporter) | 15 s |
 | `basir` | `127.0.0.1:18000` (`/metrics`) | 5 s |
-| `llm` | `127.0.0.1:18085` (llama.cpp `/metrics`; DOWN without `--voice`) | 15 s |
+| `llm` | `127.0.0.1:18085` (llama.cpp `/metrics`; DOWN without `--local-llm`) | 15 s |
 
 **The `basir` target is DOWN** until the Basir server runs on port 18000 (`uv run python scripts/serve.py`). That's expected. `uv run pytest -m network` checks that every other target is up.
 

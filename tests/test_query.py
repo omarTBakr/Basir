@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 import time
@@ -17,7 +18,8 @@ from basir.ask.tools import FIND_OBJECT, Description, FindResult, run_tool
 from basir.memory import describe as dsc
 from basir.memory.locator import Candidate, MemoryLocator, distinct
 from basir.memory.store import Keyframe, SessionFrame
-from basir.query.rerank import Reranker, Verdict, montage, parse_pick
+from basir.query.rerank import ClaudeReranker, Reranker, Verdict, montage, parse_pick, reranker_from
+from utilities.config import Settings
 
 pytestmark = pytest.mark.anyio
 
@@ -361,6 +363,55 @@ async def test_reranker_timeout_and_errors_never_raise() -> None:
         lambda r: httpx.Response(200, json={"choices": [{"message": {"content": '{"pick": null}'}}]})
     ).choose(crops, "mug")
     assert none.outcome == "none"
+
+
+class _FakeMessages:
+    """`client.messages.create` of the Anthropic SDK: records the request, answers `reply` (or raises it)."""
+
+    def __init__(self, reply: Any, delay: float = 0.0) -> None:
+        self.reply, self.delay, self.seen = reply, delay, {}
+
+    async def create(self, **body: Any) -> Any:
+        self.seen.update(body)
+        await asyncio.sleep(self.delay)
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return type("Message", (), {"content": [type("Block", (), {"text": self.reply})()]})()
+
+
+def _claude(reply: Any, delay: float = 0.0, timeout_s: float = 1.0) -> tuple[ClaudeReranker, _FakeMessages]:
+    messages = _FakeMessages(reply, delay)
+    client = type("Client", (), {"messages": messages})()
+    return ClaudeReranker("key", "claude-haiku-5-5", timeout_s=timeout_s, client=client), messages
+
+
+async def test_the_claude_check_sends_the_montage_as_an_image_and_reads_the_same_answer() -> None:
+    reranker, messages = _claude('{"pick": 2, "why": "black"}')
+    verdict = await reranker.choose([np.zeros((40, 40, 3), np.uint8)] * 3, "black charger")
+    assert (verdict.outcome, verdict.pick, verdict.why) == ("pick", 1, "black")
+    image, text = messages.seen["messages"][0]["content"]
+    assert image["type"] == "image" and image["source"]["media_type"] == "image/jpeg"
+    assert cv2.imdecode(np.frombuffer(base64.b64decode(image["source"]["data"]), np.uint8), 1) is not None
+    assert text["type"] == "text" and "black charger" in text["text"] and "3 numbered" in text["text"]
+    assert messages.seen["thinking"] == {"type": "disabled"} and messages.seen["model"] == "claude-haiku-5-5"
+    assert (await reranker.warm()).outcome == "none"  # nothing local to warm
+
+
+async def test_the_claude_check_never_raises() -> None:
+    crops = [np.zeros((40, 40, 3), np.uint8)] * 2
+    slow, _ = _claude('{"pick": 1}', delay=1.0, timeout_s=0.05)
+    assert (await slow.choose(crops, "mug")).outcome == "timeout"
+    broken, _ = _claude(RuntimeError("no network"))
+    assert (await broken.choose(crops, "mug")).outcome == "error"
+    none, _ = _claude('{"pick": null, "why": "no mug"}')
+    assert (await none.choose(crops, "mug")).outcome == "none"
+
+
+def test_the_picture_check_follows_the_provider(clean_env: pytest.MonkeyPatch) -> None:
+    claude = reranker_from(Settings(_env_file=None, llm_provider="anthropic", anthropic_api_key="k"))
+    assert isinstance(claude, ClaudeReranker) and claude.timeout_s == 4.0
+    local = reranker_from(Settings(_env_file=None, llm_provider="local"))
+    assert type(local) is Reranker and local.timeout_s == 1.5
 
 
 def test_split_name_moves_description_words_out_of_the_name() -> None:

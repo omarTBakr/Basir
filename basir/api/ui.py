@@ -26,6 +26,7 @@ from basir.api.langfuse_view import snapshot as langfuse_snapshot
 from basir.api.mlflow_view import MLflowSnapshot
 from basir.api.services import ServiceStatus, gpu_utilization, probe, scrape_status
 from basir.api.tabs import grouped, tab
+from basir.ask import uses_local_llm
 
 MLFLOW_TIMEOUT_S = 6.0
 
@@ -124,16 +125,17 @@ async def status_partial(request: Request) -> HTMLResponse:
     """The header's service dots."""
     settings = request.app.state.settings
     mlflow_url = settings.mlflow_ui_url
-    checks = await asyncio.gather(
+    probes = [
         probe("MLflow", mlflow_url, "/health") if mlflow_url else _local_mlflow(),
         probe("Airflow", settings.airflow_url, "/api/v2/monitor/health"),
         probe("Grafana", settings.grafana_url, "/api/health"),
         probe("Prometheus", settings.prometheus_url, "/-/ready"),
-        # The chat runs on Claude when LLM_PROVIDER=anthropic: the local llama.cpp then serves only the picture check
-        probe("Picture check" if settings.llm_provider == "anthropic" else "LLM", settings.llm_url, "/health"),
         probe("Speech", settings.speech_url, "/health"),
         probe("Langfuse", langfuse_url(settings), "/api/public/health"),
-    )
+    ]
+    if uses_local_llm(settings):  # docs/58: with Claude (and no local fallback) there is no llama.cpp to probe
+        probes.insert(4, probe("LLM", settings.llm_url, "/health"))
+    checks = await asyncio.gather(*probes)
     gpu = await gpu_utilization(settings.prometheus_url)
     return templates.TemplateResponse(request, "partials/status.html", {"checks": checks, "gpu": gpu})
 

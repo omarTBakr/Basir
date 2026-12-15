@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Guidance — four-arrow directions, "Found it" by place or by looks, mask tracking (as built, looks 2026-12-15)
+title Guidance — four-arrow directions, "Found it" by place or by looks (Claude on unsure looks), mask tracking (as built 2026-12-15)
 autonumber "<b>0"
 
 participant "Phone (AR or camera)\nphone.js / ask.js" as phone
@@ -11,6 +11,7 @@ participant "GuidanceManager\n(one task per device)" as mgr
 participant "GuidanceSession\n(state machine)" as sess
 participant "Reacquirer / Tracker" as re
 participant "WorkerPerception →\nGPU worker" as gpu
+participant "SameObject\n(Claude, docs/58)" as claude
 
 ask --> phone : "sighting": image = the object zoomed in (c=1),\nimage_full = the whole keyframe (a tap away)
 ask -> hook : found(FindResult, session)\n(after the "sighting" event)
@@ -39,6 +40,11 @@ loop the device's task, on each new frame
           re -> gpu : embed_images(stored crop)  (once per target)
           re -> gpu : embed_images(crops of the nearest 3 boxes)  (SigLIP 2)
           re -> re : cosine ≥ GUIDANCE_LOOKS_MIN (0.85)?\nfound "by its looks", wherever the pose puts it
+          opt 0.72 ≤ best cosine < 0.85, Claude not asked in the last 2 s
+            re -> claude : stored picture + that live box:\nthe same individual object? (3 s)
+            claude --> re : {"same": true | false}  (yes = a looks match)
+          end
+          re -> re : a looks match with no depth at the box:\nray_point() along the camera ray, at the expected distance
         end
       end
       re --> sess : found | missing | unknown

@@ -48,6 +48,7 @@ from basir.ask.review import ReviewLog
 from basir.ask.tools import NoMemoryYet, Sighting
 from basir.estimate.calibration import DepthScales
 from basir.guidance.ask import AskGuide
+from basir.guidance.looks import same_object_from
 from basir.guidance.manager import GuidanceManager, GuidanceOptions
 from basir.memory.catalogue import Catalogue, load_nouns
 from basir.memory.locator import MemoryLocator
@@ -213,6 +214,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 route_for=routes.route_for,
                 trust_for=app.state.ingest.trust_for,
                 looks=_stored_looks(memory),
+                picture=_stored_picture(memory),
+                same=same_object_from(settings),
             )
             guidance.on_outcome = GuidanceOutcomes(memory.store, app.state.ingest, load_nouns())
             guidance.on_event = app.state.ingest.record_guide
@@ -344,16 +347,26 @@ def _mark_sighting(ingest: IngestState, sighting: Sighting, phrase: str) -> None
             ingest.maps.add_marker(device, phrase, sighting.position, sighting.seen)
 
 
-def _stored_looks(memory: Any) -> Any:
-    """docs/56: a guidance target's stored picture (its box in its keyframe, a little around it), embedded."""
+def _stored_picture(memory: Any) -> Any:
+    """docs/56: a guidance target's stored picture (its box in its keyframe, a little around it), as a JPEG."""
     from basir.memory.models import zoom_crop
 
-    async def looks(target: Any) -> Any:
+    async def picture(target: Any) -> bytes | None:
         keyframe = await memory.store.get(target.keyframe_id)
         if keyframe is None or target.box is None:
             return None
         jpeg = await asyncio.to_thread(memory.store.path(keyframe).read_bytes)
-        crop = await asyncio.to_thread(zoom_crop, jpeg, list(target.box), 0.1, 32)
-        return (await memory.perception.embed_images([crop]))[0]
+        return await asyncio.to_thread(zoom_crop, jpeg, list(target.box), 0.1, 32)
+
+    return picture
+
+
+def _stored_looks(memory: Any) -> Any:
+    """docs/56: that picture, embedded (SigLIP 2)."""
+    picture = _stored_picture(memory)
+
+    async def looks(target: Any) -> Any:
+        crop = await picture(target)
+        return None if crop is None else (await memory.perception.embed_images([crop]))[0]
 
     return looks

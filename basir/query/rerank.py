@@ -1,7 +1,8 @@
-"""The picture check: the local Gemma 4 E4B looks at the top candidate crops and picks the one asked for.
+"""The picture check: a vision model looks at the top candidate crops and picks the one asked for.
 
-Phase 5 (docs/30). The crops go to the llama.cpp server already running for Ask, as one image with the crops side by
-side and numbered (one image encode, the projector runs on the CPU).
+Docs/30: the crops go as one image, side by side and numbered. Docs/58: with `llm_provider=anthropic` the check runs
+on Claude (`ClaudeReranker`) and the local Gemma is no longer needed; `Reranker` keeps the llama.cpp path for
+`llm_provider=local`.
 """
 
 from __future__ import annotations
@@ -16,10 +17,12 @@ import re
 import time
 from typing import Any
 
+import anthropic
 import cv2
 import httpx
 import numpy as np
 
+from basir.ask.claude import thinking_off
 from basir.prompts import fill, served
 from utilities.tracing import Prompt
 
@@ -79,6 +82,8 @@ class Verdict:
 class Reranker:
     """Asks the local Gemma (llama.cpp, OpenAI-compatible, vision projector loaded) to pick a crop."""
 
+    name = "gemma"
+
     def __init__(
         self,
         base_url: str,
@@ -97,11 +102,14 @@ class Reranker:
         self._transport = transport
         self.margin = margin  # check only when the best two distinct candidates score closer than this
 
-    def request_body(self, crops: list[np.ndarray], description: str, prompt: Prompt | None = None) -> dict:
+    def montage_jpeg(self, crops: list[np.ndarray]) -> bytes:
         ok, image = cv2.imencode(".jpg", montage(crops, self.side), [cv2.IMWRITE_JPEG_QUALITY, 85])
         if not ok:
             raise ValueError("could not encode the montage")
-        url = "data:image/jpeg;base64," + base64.b64encode(image.tobytes()).decode()
+        return image.tobytes()
+
+    def request_body(self, crops: list[np.ndarray], description: str, prompt: Prompt | None = None) -> dict:
+        url = "data:image/jpeg;base64," + base64.b64encode(self.montage_jpeg(crops)).decode()
         return {
             "model": self.model,
             "messages": [
@@ -131,18 +139,22 @@ class Reranker:
         logger.info("picture check warm in %.2f s (%s)", verdict.seconds, verdict.outcome)
         return verdict
 
+    async def ask(self, crops: list[np.ndarray], description: str, prompt: Prompt) -> str:
+        """The model's raw answer for these crops."""
+        body = self.request_body(crops, description, prompt)
+        async with httpx.AsyncClient(
+            base_url=self.base_url, transport=self._transport, timeout=self.timeout_s
+        ) as client:
+            response = await client.post("/v1/chat/completions", json=body)
+            response.raise_for_status()
+            return response.json()["choices"][0]["message"].get("content") or ""
+
     async def choose(self, crops: list[np.ndarray], description: str) -> Verdict:
         """Which crop is the described object; never raises (a failure keeps the hybrid ranking)."""
         start = time.perf_counter()
         try:
             prompt = await asyncio.to_thread(served, "picture-check")  # Langfuse's version (cached), or the code's
-            body = self.request_body(crops[: self.top], description, prompt)
-            async with httpx.AsyncClient(
-                base_url=self.base_url, transport=self._transport, timeout=self.timeout_s
-            ) as client:
-                response = await asyncio.wait_for(client.post("/v1/chat/completions", json=body), self.timeout_s)
-                response.raise_for_status()
-                text = response.json()["choices"][0]["message"].get("content") or ""
+            text = await asyncio.wait_for(self.ask(crops[: self.top], description, prompt), self.timeout_s)
         except (TimeoutError, httpx.TimeoutException):
             return Verdict("timeout", seconds=time.perf_counter() - start)
         except Exception as e:
@@ -155,10 +167,64 @@ class Reranker:
         return Verdict("pick", pick=pick - 1, why=why, seconds=seconds)
 
 
+class ClaudeReranker(Reranker):
+    """The same check on Claude (docs/58): the numbered montage as an image block, the same prompt and answer."""
+
+    name = "claude"
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "claude-haiku-5-5",
+        top: int = 4,
+        side: int = 160,
+        timeout_s: float = 4.0,
+        margin: float = math.inf,
+        client: Any = None,
+    ) -> None:
+        super().__init__("", model, top=top, side=side, timeout_s=timeout_s, margin=margin)
+        self._client = client or anthropic.AsyncAnthropic(api_key=api_key, timeout=timeout_s, max_retries=0)
+
+    async def warm(self, timeout_s: float = 60.0) -> Verdict:
+        """Nothing to warm: no projector, no local model."""
+        return Verdict("none")
+
+    def message(self, crops: list[np.ndarray], description: str, prompt: Prompt) -> dict[str, Any]:
+        image = base64.b64encode(self.montage_jpeg(crops)).decode()
+        return {
+            "model": self.model,
+            "max_tokens": 64,
+            "thinking": thinking_off(self.model),
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image}},
+                        {"type": "text", "text": fill(prompt, n=len(crops), description=description)},
+                    ],
+                }
+            ],
+        }
+
+    async def ask(self, crops: list[np.ndarray], description: str, prompt: Prompt) -> str:
+        response = await self._client.messages.create(**self.message(crops, description, prompt))
+        return "".join(getattr(b, "text", "") for b in response.content)
+
+
 def reranker_from(settings: Any) -> Reranker | None:
-    """The picture check from the settings, or None when it is off."""
+    """The picture check from the settings, or None when it is off (docs/58: on Claude with `anthropic`)."""
     if not settings.query_rerank:
         return None
+    if settings.llm_provider == "anthropic":
+        key = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else ""
+        return ClaudeReranker(
+            key,
+            settings.anthropic_model,
+            top=settings.query_rerank_top,
+            side=settings.query_rerank_side,
+            timeout_s=settings.query_rerank_cloud_timeout_s,
+            margin=settings.query_rerank_margin,
+        )
     return Reranker(
         settings.llm_url,
         settings.llm_model,

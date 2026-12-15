@@ -28,7 +28,7 @@ node "Laptop (Fedora, RTX 4060 8 GB)" as laptop {
     component "Prometheus 3\n127.0.0.1:19090 (host network)" as prom
     component "Grafana 13\n127.0.0.1:13000 (host network)" as grafana
     component "node-exporter :19101\ngpu-exporter :19835\npostgres-exporter :19187" as exporters
-    component "llm (profile voice)\nllama.cpp server-cuda12-b11749\nGemma 4 E4B Q4_0, 127.0.0.1:18085, GPU" as llm
+    component "llm (profile local-llm, off by default: docs/58)\nllama.cpp server-cuda12-b11749\nGemma 4 E4B Q4_0, 127.0.0.1:18085, GPU" as llm
     component "speech (profile voice)\nWhisper large-v3-turbo + tiny-voca / Piper\n127.0.0.1:18090, GPU" as speech
     prom --> llm : /metrics
     component "Langfuse 4.76 web + worker (profile langfuse)\n127.0.0.1:13001\nClickHouse · Redis · MinIO (no host ports)" as langfuse

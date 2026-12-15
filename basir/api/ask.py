@@ -41,7 +41,16 @@ from basir.api.ingest import POLICY_VIOLATION, TRY_AGAIN_LATER, _authenticate, _
 from basir.api.middleware import get_request_id
 from basir.api.protocol import valid_device_id
 from basir.api.ui import templates
-from basir.ask import AskSession, ChatLLM, Locator, NoMemoryYet, SpeechClient, SpeechUnavailable, make_llm
+from basir.ask import (
+    AskSession,
+    ChatLLM,
+    Locator,
+    NoMemoryYet,
+    SpeechClient,
+    SpeechUnavailable,
+    make_llm,
+    uses_local_llm,
+)
 from basir.ask.monitor import AskMonitor, Conversation, Turn, attach_log_handler, wav_bytes
 from basir.ask.review import ReviewLog, fan_out
 from basir.ask.speech import Transcript
@@ -373,6 +382,13 @@ async def services_status(request: Request) -> dict[str, Any]:
     """The llm and speech services' own view: model, context, busy slots; Whisper's device, voices."""
     settings = _services(request.app).settings
     llm, speech = settings.llm_url.rstrip("/"), settings.speech_url.rstrip("/")
+    if not uses_local_llm(settings):  # docs/58: the chat and the picture check run on Claude
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            speech_health = await _get_json(client, f"{speech}/health")
+        return {
+            "llm": {"provider": "anthropic", "model": settings.anthropic_model},
+            "speech": {"url": speech, "health": speech_health},
+        }
     async with httpx.AsyncClient(timeout=3.0) as client:
         health, props, slots, speech_health = await asyncio.gather(
             _get_json(client, f"{llm}/health"),

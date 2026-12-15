@@ -10,6 +10,11 @@ object counts as found even where the pose puts it elsewhere: on a colour-only p
 picture is not. When the detector sees nothing, the whole frame's four quarters are compared instead, and the best
 one is reported as "seen" there.
 
+**Unsure looks** (docs/58): a box between `looks_unsure` and `looks_min` goes to Claude with the stored picture
+(`basir.guidance.looks.SameObject`), at most once per `ASK_EVERY_S`; a yes counts as a match. A match on a frame
+with no depth reading there (a colour-only phone measures depth for some frames only) is placed along the camera
+ray through its box, at the distance the object was expected: found, and the arrows follow the picture.
+
 `Tracker.step`: after "found" it follows the live 3D anchor (where the object was just seen). Each step looks for
 the object again (Grounding DINO + SAM 2, accepted only within `keep_m` of the anchor): the phrase and the 3D check
 keep it on the same object. If the detector misses, the last box is moved with the projected anchor and SAM 2
@@ -21,11 +26,14 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 import logging
+import math
+import time
 from typing import Any, Literal, Protocol
 
 import cv2
 import numpy as np
 
+from basir.guidance.looks import ASK_EVERY_S, LOOKS_UNSURE, SameObjectCheck
 from basir.guidance.projection import MARGIN, View, depth_at, scale_intrinsics, view_of
 from basir.spatial.locate3d import mask_position
 
@@ -35,6 +43,7 @@ CheckKind = Literal["found", "missing", "unknown", "tracked", "lost", "seen"]
 LOOKS_MIN = 0.85  # SigLIP 2 cosine, stored crop vs a live box: "the same object" (docs/56, tuned on the replay)
 LOOKS_MARGIN = 0.1  # share of a box added around it before it is embedded
 MAX_BOXES = 3  # boxes segmented per check, nearest the projected point first
+RAY_MIN_M, RAY_MAX_M = 0.3, 8.0  # docs/58: a look-match without depth is placed this near / far at most
 TRACK_MARGIN = -0.25  # while tracking, keep looking until the anchor is a quarter of the frame past the edge
 
 
@@ -46,6 +55,8 @@ class Perception(Protocol):
 
 # docs/56: (target) -> the unit embedding of its stored picture, or None without one
 Looks = Callable[["Target"], Awaitable[np.ndarray | None]]
+# docs/58: (target) -> its stored picture as a JPEG (the crop the phone shows), or None without one
+Picture = Callable[["Target"], Awaitable[bytes | None]]
 
 
 @dataclass(frozen=True)
@@ -150,6 +161,11 @@ class Reacquirer:
         margin: float = MARGIN,
         looks: Looks | None = None,
         looks_min: float = LOOKS_MIN,
+        picture: Picture | None = None,
+        same: SameObjectCheck | None = None,
+        looks_unsure: float = LOOKS_UNSURE,
+        ask_every_s: float = ASK_EVERY_S,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.perception = perception
         self.found_m = found_m
@@ -157,6 +173,11 @@ class Reacquirer:
         self.margin = margin  # negative: the point may be that share of the frame outside it (part still shows)
         self.looks, self.looks_min = looks, looks_min
         self._looks: dict[tuple[str, Any], np.ndarray | None] = {}  # the targets' stored-picture embeddings
+        self.picture, self.same, self.looks_unsure = picture, same, looks_unsure  # docs/58: Claude on unsure looks
+        self.ask_every_s, self.clock = ask_every_s, clock
+        self._pictures: dict[tuple[str, Any], bytes | None] = {}
+        self._asked_at = -math.inf
+        self.asked: list[bool | None] = []  # each same-object answer, for the guidance stats
 
     async def target_looks(self, target: Target) -> np.ndarray | None:
         """The target's stored picture, embedded once per target (None without a picture or a `looks` source)."""
@@ -170,6 +191,42 @@ class Reacquirer:
                 logger.warning("No stored picture for %r: %s", target.phrase, e)
                 self._looks[key] = None
         return self._looks[key]
+
+    async def target_picture(self, target: Target) -> bytes | None:
+        """The target's stored picture (JPEG), read once per target."""
+        if self.picture is None or not target.keyframe_id or target.box is None:
+            return None
+        key = (target.keyframe_id, target.box)
+        if key not in self._pictures:
+            try:
+                self._pictures[key] = await self.picture(target)
+            except Exception as e:
+                logger.warning("No stored picture for %r: %s", target.phrase, e)
+                self._pictures[key] = None
+        return self._pictures[key]
+
+    async def match(
+        self, jpeg: bytes, boxes: list[list[float]], looks: list[float] | None, target: Target
+    ) -> tuple[int | None, bool]:
+        """(index of the box that is the object by its looks, or None; whether Claude said so).
+
+        The most similar box at `looks_min` or above; else, if it is in the unsure band and Claude may be asked now,
+        Claude's answer about it (docs/58)."""
+        if not looks or not boxes:
+            return None, False
+        i = int(np.argmax(looks))
+        if looks[i] >= self.looks_min:
+            return i, False
+        if self.same is None or looks[i] < self.looks_unsure or self.clock() - self._asked_at < self.ask_every_s:
+            return None, False
+        stored = await self.target_picture(target)
+        crops = box_crops(jpeg, [boxes[i]])
+        if stored is None or not crops:
+            return None, False
+        self._asked_at = self.clock()
+        verdict = await self.same.same(stored, crops[0], target.phrase)
+        self.asked.append(verdict)
+        return (i, True) if verdict else (None, False)
 
     async def similarity(self, jpeg: bytes, boxes: list[list[float]], target: Target) -> list[float] | None:
         """How much each box of `jpeg` looks like the target's stored picture (cosine), or None if unknown."""
@@ -193,27 +250,32 @@ class Reacquirer:
         )
         nearest: float | None = None
         best: Check | None = None
-        looks = await self.similarity(frame.jpeg, [[float(x) for x in b["box"]] for b in boxes[:MAX_BOXES]], target)
+        candidates = [[float(x) for x in b["box"]] for b in boxes[:MAX_BOXES]]
+        looks = await self.similarity(frame.jpeg, candidates, target)
+        hit, asked = await self.match(frame.jpeg, candidates, looks, target)
         by_looks: Check | None = None
         for i, b in enumerate(boxes[:MAX_BOXES]):
-            box = [float(x) for x in b["box"]]
+            box = candidates[i]
             mask = decode_mask(await self.perception.segment(frame.jpeg, box), (frame.width, frame.height))
             if mask is None:
                 continue
             point = mask_point(frame, mask)
+            similar = looks[i] if looks is not None else None
+            if i == hit:  # docs/56/58: it is the object by its looks, wherever the pose puts it
+                placed = point if point is not None else ray_point(frame, box, target)
+                if placed is not None:
+                    extra_hit = {"looks": similar, "by_looks": True, "asked": asked, "ray": point is None}
+                    extra_hit["distance_m"] = float(np.linalg.norm(placed - target.xyz))
+                    by_looks = Check("found", view, box, mask, placed, float(b["score"]), extra=extra_hit)
             if point is None:
                 continue
             distance = float(np.linalg.norm(point - target.xyz))
-            similar = looks[i] if looks is not None else None
             extra: dict[str, Any] = {"distance_m": distance, "looks": similar}
             if nearest is None or distance < nearest:
                 nearest = distance
                 if distance <= self.found_m:  # the closest in 3D wins, not the first close enough
                     best = Check("found", view, box, mask, point, float(b["score"]), extra=extra)
-            better = by_looks is None or (similar or 0.0) > float(by_looks.extra["looks"])
-            if similar is not None and similar >= self.looks_min and better:
-                by_looks = Check("found", view, box, mask, point, float(b["score"]), extra=extra | {"by_looks": True})
-            if distance <= self.found_m / 4:
+            if distance <= self.found_m / 4 and (hit is None or i >= hit):
                 break  # right on the spot: no need to look at the rest
         if best is not None:
             return best
@@ -240,24 +302,42 @@ class Reacquirer:
             tiles = quarters(frame.width, frame.height)
             looks = await self.similarity(frame.jpeg, tiles, target)
             if looks is not None and max(looks) >= self.looks_min:
-                i = int(np.argmax(looks))
-                extra = {"scanned": True, "looks": looks[i], "by_looks": True, "tile": i}
-                return Check("seen", view, tiles[i], None, box_point(frame, tiles[i]), 0.0, extra=extra)
+                t = int(np.argmax(looks))
+                point = box_point(frame, tiles[t])
+                placed = point if point is not None else ray_point(frame, tiles[t], target)  # docs/58: no depth there
+                extra = {"scanned": True, "looks": looks[t], "by_looks": True, "tile": t, "ray": point is None}
+                return Check("seen", view, tiles[t], None, placed, 0.0, extra=extra)
             return Check("unknown", view, extra={"scanned": True, "looks": max(looks) if looks else None})
         top = sorted(found, key=lambda b: float(b["score"]), reverse=True)[:MAX_BOXES]
         boxes = [[float(x) for x in b["box"]] for b in top]
         looks = await self.similarity(frame.jpeg, boxes, target)
-        if looks is not None and max(looks) >= self.looks_min:
-            # docs/56: one of them looks like the stored object: found, with its mask, wherever the pose says it is
-            i = int(np.argmax(looks))
+        i, asked = await self.match(frame.jpeg, boxes, looks, target)
+        if i is not None and looks is not None:
+            # docs/56/58: one of them is the stored object by its looks: found, with its mask, wherever the pose
+            # says it is (along the camera ray when this frame has no depth there)
             mask = decode_mask(await self.perception.segment(frame.jpeg, boxes[i]), (frame.width, frame.height))
             point = mask_point(frame, mask) if mask is not None else None
-            if mask is not None and point is not None:
-                extra = {"scanned": True, "looks": looks[i], "by_looks": True}
-                return Check("found", view, boxes[i], mask, point, float(top[i]["score"]), extra=extra)
+            placed = point if point is not None else ray_point(frame, boxes[i], target)
+            if mask is not None and placed is not None:
+                extra = {"scanned": True, "looks": looks[i], "by_looks": True, "asked": asked, "ray": point is None}
+                return Check("found", view, boxes[i], mask, placed, float(top[i]["score"]), extra=extra)
         box = boxes[0]
         seen: dict[str, Any] = {"scanned": True, "looks": looks[0] if looks is not None else None}
         return Check("seen", view, box, None, box_point(frame, box), float(top[0]["score"]), extra=seen)
+
+
+def ray_point(frame: LiveFrame, box: list[float], target: Target) -> np.ndarray | None:
+    """The world point on the camera ray through the box centre, as far from the camera as the target was expected
+    (docs/58): where a look-match goes when the frame has no depth there."""
+    pose = np.asarray(frame.pose, dtype=np.float64)
+    centre = pose[:3, 3]
+    expected = float(np.linalg.norm(np.asarray(target.xyz, dtype=np.float64) - centre))
+    if not np.isfinite(expected) or expected <= 0:
+        return None
+    u, v = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    ray = pose[:3, :3] @ (np.linalg.inv(np.asarray(frame.K, dtype=np.float64)) @ np.array([u, v, 1.0]))
+    ray /= np.linalg.norm(ray)
+    return centre + ray * min(max(expected, RAY_MIN_M), RAY_MAX_M)
 
 
 def box_point(frame: LiveFrame, box: list[float]) -> np.ndarray | None:

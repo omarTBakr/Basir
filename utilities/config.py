@@ -111,7 +111,8 @@ class Settings(BaseModel):
     )
     anthropic_max_retries: int = Field(default=1, ge=0, description="Retries of a failed Claude call")
     llm_fallback_local: bool = Field(
-        default=True, description="When Claude fails, answer with the local LLM (llm_provider=anthropic, docs/47)"
+        default=False,
+        description="When Claude fails, answer with the local LLM (llm_provider=anthropic, docs/47; off by docs/58)",
     )
     llm_url: str = Field(default="http://127.0.0.1:18085", description="llama.cpp server (OpenAI-compatible API)")
     llm_model: str = Field(default="gemma-4-e4b", description="Model name sent to the LLM server (its alias)")
@@ -287,6 +288,15 @@ class Settings(BaseModel):
         description="A live box counts as the object when it looks this much like its stored picture (SigLIP 2"
         " cosine), wherever the pose puts it (docs/56)",
     )
+    guidance_looks_unsure: float = Field(
+        default=0.72,
+        gt=0,
+        le=1,
+        description="From this SigLIP 2 cosine up to guidance_looks_min, ask Claude if it is the same object (docs/58)",
+    )
+    guidance_ask_same: bool = Field(
+        default=True, description="Ask Claude about boxes in the unsure band (llm_provider=anthropic, docs/58)"
+    )
     guidance_found_m: float = Field(
         default=0.5, gt=0, description="A live mask counts as the object when its 3D point is this close to it"
     )
@@ -304,7 +314,10 @@ class Settings(BaseModel):
         default=0.2, gt=0, description="Run the picture check only when the best two candidates score closer than this"
     )
     query_rerank_timeout_s: float = Field(
-        default=1.5, gt=0, description="Give up on the picture check after this long (keep the scored order)"
+        default=1.5, gt=0, description="Give up on the local picture check after this long (keep the scored order)"
+    )
+    query_rerank_cloud_timeout_s: float = Field(
+        default=4.0, gt=0, description="Give up on the picture check on Claude after this long (docs/58)"
     )
 
     def __init__(self, _env_file: Path | str | None = None, **values: Any):

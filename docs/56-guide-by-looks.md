@@ -70,3 +70,7 @@ fallback therefore only says "seen" (a direction), never "found".
   The gain is for colour-only phones, which needs a realme walk: ask for an object, walk to it, and read the
   "Guide check" lines for found by its looks.
 - **Two objects of the same kind.** No labelled pair yet. If a look-alike is found, raise the threshold.
+
+**Update (docs/58).** On the realme the threshold never fired: live boxes scored 0.72–0.85, and four matches at
+0.88–0.93 were dropped because their frames had no depth. The unsure band now goes to Claude, and a looks match
+without depth is placed along the camera ray.

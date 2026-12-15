@@ -206,6 +206,14 @@ PICTURE_CHECK = (
     'Answer only with JSON: {{"pick": <number or null>, "why": "<a few words>"}}'
 )
 
+# docs/58: while guiding, a live box that looks a bit like the stored one (the unsure band) goes to Claude with it.
+SAME_OBJECT = (
+    "Picture 1 is the user's {phrase}, photographed earlier. Picture 2 is part of what the camera sees now. "
+    "Is picture 2 the same individual {phrase}, not just another one of the same kind? Small changes of view, light "
+    "and blur do not matter; shape, colour, marks and what is next to it do. "
+    'Answer only with JSON: {{"same": true or false, "why": "<a few words>"}}'
+)
+
 
 PROMPTS: dict[str, dict[str, str]] = {
     "ask-system": SYSTEM,
@@ -217,7 +225,8 @@ PROMPTS: dict[str, dict[str, str]] = {
     "hint-object-pending": OBJECT_PENDING_HINT,
     "hint-last-search": LAST_SEARCH_HINT,
     "hint-name-pending": NAME_PENDING_HINT,
-    "picture-check": {"en": PICTURE_CHECK},  # the local model is asked in English whatever the user speaks
+    "picture-check": {"en": PICTURE_CHECK},  # asked in English whatever the user speaks
+    "same-object": {"en": SAME_OBJECT},  # docs/58, in English too
 }
 
 

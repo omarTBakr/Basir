@@ -19,7 +19,7 @@ node "Laptop — Fedora, RTX 4060 8 GB, 31 GB RAM" as laptop {
     component "Experiments\nMLflow :15000" as mlflow
     component "Pipelines\nAirflow 3 :18080" as airflow
     component "Monitoring\nPrometheus :19090 ·\nGrafana :13000 · exporters" as mon
-    component "Voice (--voice)\nllm :18085 Gemma 4 E4B ·\nspeech :18090 Whisper + TTS" as voice
+    component "Voice (--voice)\nspeech :18090 Whisper + TTS\n(--local-llm: llm :18085 Gemma 4 E4B, off with Claude)" as voice
     component "Tracing + prompts (--langfuse)\nLangfuse :13001\n+ ClickHouse · Redis · MinIO" as langfuse
   }
   folder "USB drive (project folder)" as drive {
