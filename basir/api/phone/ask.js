@@ -210,6 +210,7 @@ function needsSensors() {
   vibrate([80, 40, 80]);
 }
 $("sensors-allow").addEventListener("click", async () => {
+  for (const n of ["gyro", "gravity"]) if (window.BasirSensors && !window.BasirSensors.on(n)) window.BasirSensors.set(n, true);
   if (window.basirPose) await window.basirPose.askMotion();
   $("sensors-needed").hidden = true;
 });

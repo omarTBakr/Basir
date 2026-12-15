@@ -341,6 +341,16 @@
     <button class="toggle" id="mute" aria-pressed="false">Spoken answers: on</button>
     <button class="toggle" id="free" aria-pressed="false">Hands-free: off</button>
     <button class="rec" id="record" hidden>● Record</button>
+    <section id="sensor-settings">
+      <h3 data-i18n="sensors">Phone sensors</h3>
+      <p class="muted" data-i18n="sensors-help">What the phone sends with the camera. Leave them on: without the gyroscope, directions after a turn are rough.</p>
+      <button class="toggle on" id="sensor-gyro" aria-pressed="true">Gyroscope: on</button>
+      <p class="muted sensor-state" id="sensor-gyro-state" aria-live="polite"></p>
+      <button class="toggle on" id="sensor-gravity" aria-pressed="true">Gravity: on</button>
+      <p class="muted sensor-state" id="sensor-gravity-state" aria-live="polite"></p>
+      <button class="toggle on" id="sensor-motion" aria-pressed="true">Motion: on</button>
+      <p class="muted sensor-state" id="sensor-motion-state" aria-live="polite"></p>
+    </section>
     <section id="cue-settings">
       <h3 data-i18n="cues">Directions you hear and feel</h3>
       <button class="toggle" id="cue-sound" aria-pressed="true">Guidance sound: on</button>
