@@ -180,5 +180,9 @@ Coverage is 80 % headings and 20 % floor; Done lights up at 90 %.
 - 3.09 metres per VGGT unit;
 - 54 home keyframes and 354 sightings kept, 81 one-view sightings dropped.
 
-Still to measure: the mesh's time and size on this scan, how fast a new session joins, and the direction error to
-scanned objects.
+Rebuilt again offline with the solid room (same scan, no home step):
+- 33 chunks in 9.4 min, 34 preview revisions written while it ran;
+- the mesh took 8.5 s on the CPU: 622k triangles, decimated to 400k; `mesh.ply` is 16 MB;
+- the cloud: 539k points, 13.5 % violations, peak 5.36 GiB on the GPU.
+
+Still to measure: how fast a new session joins, and the direction error to scanned objects.
