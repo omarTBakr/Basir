@@ -45,9 +45,13 @@ class _Session:
 
 
 class Relocaliser:
-    def __init__(self, store: Any, perception: Any, home: str, every_s: float = 2.0, top_k: int = 5) -> None:
+    def __init__(
+        self, store: Any, perception: Any, home: str, every_s: float = 2.0, top_k: int = 5, claim: bool = True
+    ) -> None:
         self.store, self.perception = store, perception
         self.home, self.every_s, self.top_k = home, every_s, top_k
+        # docs/57: False = only a room scan makes the home world; a session never claims it (no scan: no joining)
+        self.claim = claim
         self.sessions: dict[str, _Session] = {}
 
     def joined(self, session: str) -> Joined | None:
@@ -87,6 +91,8 @@ class Relocaliser:
         up: tuple[float, float, float],
     ) -> Joined | None:
         home_up = await self.store.world_up(self.home)
+        if home_up is None and not self.claim:
+            return None  # no room scanned yet (docs/57)
         if home_up is None:  # nobody is in the home world yet: this session's origin becomes home's
             await self.store.join_world(session, device, self.home, up, np.eye(4))
             RELOCALISED.labels("claimed").inc()

@@ -63,6 +63,22 @@ from utilities.tracing import delete_traces
 logger = logging.getLogger("basir.api.app")
 
 
+FRAMES_PER_BUILD_MINUTE = 285  # the 2026-12-14 walk: 2100 frames rebuilt in 7.4 min (docs/54)
+
+
+def _build_home(app: FastAPI, device: str, folder: Path, frames: int) -> float:
+    """A room scan ended (docs/57): rebuild it into the home room; the minutes it should take."""
+    from basir.api.ui import start_map_rebuild
+
+    why = start_map_rebuild(app, folder, home=True)
+    if why is not None:
+        logger.warning("The room scan of %s was not built: %s", device, why)
+        app.state.ingest._blur_later(folder)
+    else:  # its faces are blurred once the worker is back (docs/48): the build reads the unblurred frames first
+        app.state.map_rebuild_task.add_done_callback(lambda _: app.state.ingest._blur_later(folder))
+    return 2 + frames / FRAMES_PER_BUILD_MINUTE  # + loading the detector, SAM 2 and SigLIP for the objects
+
+
 def _colour_only_estimator(
     device: str,
     session: str,
@@ -124,6 +140,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             memory=memory,
             blur_recordings=settings.blur_faces_in_recordings,
         )
+        app.state.ingest.on_scan = functools.partial(_build_home, app)  # docs/57
         if memory is not None:
             reranker = reranker_from(settings)
             app.state.ask.locator = MemoryLocator(
@@ -138,6 +155,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 separate_sessions=settings.separate_sessions,
                 nouns=load_nouns(),
                 remember_s=settings.remember_max_age_s,
+                home_scan=settings.home_from_scan,
             )
             if reranker is not None:  # in the background: a missing llm container only means a cold first check
                 app.state.rerank_warm = asyncio.create_task(reranker.warm())
@@ -146,9 +164,11 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
         app.state.ask.on_sighting = functools.partial(_mark_sighting, app.state.ingest)
         if settings.estimate and getattr(engine, "perception", False):
             depth_fn = (memory.perception if memory is not None else WorkerPerception(engine)).estimate_depth
+            # docs/57: with SEPARATE_SESSIONS on, sessions still join a scanned room (HOME_FROM_SCAN), never claim one
+            joins = not settings.separate_sessions or settings.home_from_scan
             relocaliser = (
-                Relocaliser(memory.store, memory.perception, settings.home_world)
-                if memory is not None and settings.home_world and not settings.separate_sessions
+                Relocaliser(memory.store, memory.perception, settings.home_world, claim=not settings.separate_sessions)
+                if memory is not None and settings.home_world and joins
                 else None
             )
             app.state.relocaliser = relocaliser

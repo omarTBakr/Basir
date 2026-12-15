@@ -184,8 +184,9 @@ def test_a_scan_places_merges_and_marks(tmp_path: Path) -> None:
     assert second[0].id == first[0].id and second[0].sightings == 2 and len(store.saved) == 1
     assert store.marked == ["k1", "k2"] and cat.scanned == 2
     # every placed box is also remembered, in the session's own coordinates (the transform is applied on reading)
-    session, device, label, xyz, _score, t_wall, kid, _box = store.sightings[0]
+    session, device, label, xyz, _score, t_wall, kid, _box, source = store.sightings[0]
     assert (session, device, label, kid, t_wall) == ("sess", "cam", "mug", "k1", 100.0) and len(store.sightings) == 2
+    assert source == "explore"  # docs/57: the home scan marks its own "scan"
     assert xyz[0] == pytest.approx(0.0, abs=0.3) and xyz[2] == pytest.approx(2.0, abs=0.1)
 
 

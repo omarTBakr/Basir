@@ -85,6 +85,10 @@ class Rebuilt:
     poses: list[np.ndarray]  # world-from-camera, metres, +Y up
     xyz: np.ndarray
     rgb: np.ndarray
+    # per frame, for the home scan (docs/57): metric depth at the model's size (0 = dropped as unsure), float16, and
+    # the intrinsics for that size
+    depths: list[np.ndarray] = field(default_factory=list)
+    intrinsics: list[np.ndarray] = field(default_factory=list)
 
 
 def read_estimated(root: Path) -> dict[float, Estimated]:
@@ -217,7 +221,7 @@ def rebuild_frames(
         violations=round(free_space_violations(xyz, checks), 4),
         segments=segment_offsets(timestamps, poses, estimated),
     )
-    return Rebuilt(report, timestamps, poses, xyz, rgb)
+    return Rebuilt(report, timestamps, poses, xyz, rgb, [d.astype(np.float16) for d in depths], list(joined.intrinsics))
 
 
 def rebuild_recording(root: Path, model: Model, settings: Any, chunk: int = 24, overlap: int = 8) -> Rebuilt:

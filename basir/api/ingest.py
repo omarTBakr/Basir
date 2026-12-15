@@ -98,6 +98,8 @@ class IngestState:
     teach: Any = None  # basir.teach.service.TeachService: objects Basir is not sure about (docs/42)
     blur_recordings: bool = True  # docs/48: faces blurred in a recording once it stops
     blurring: set[asyncio.Task[Any]] = field(default_factory=set)
+    # docs/57: (device, recording folder, frames) -> minutes the room build takes; starts it once the phone is gone
+    on_scan: Callable[[str, Path, int], float] | None = None
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
         """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`, or
@@ -151,12 +153,13 @@ class IngestState:
 
         return trust
 
-    def stop_recording(self, device: str) -> dict[str, Any] | None:
+    def stop_recording(self, device: str, blur: bool = True) -> dict[str, Any] | None:
         recorder = self.recordings.pop(device, None)
         if recorder is None:
             return None
         status = recorder.close()
-        self._blur_later(recorder.root)
+        if blur:  # a room scan is blurred after its build: the build has the GPU first (docs/57)
+            self._blur_later(recorder.root)
         return status
 
     def _blur_later(self, folder: Path) -> None:
@@ -633,6 +636,8 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
 
     `{"type": "record", "on": bool, "session"?: id, "walk"?: name}`: start (or resume that session) / stop
     recording, optionally of a guided test walk; answered with `{"type": "recording", ...}` (`SessionRecorder.status`).
+    `{"type": "scan", "on": bool}`: the room scan (docs/57): start recording the walk, or end it and build the room
+    (`{"type": "scan", "state": "building", "minutes"}`, then the socket is closed: the build takes the GPU).
     `{"type": "walks"}`: the guided test walks (docs/40), answered with `{"type": "walks", "walks": [...]}`.
     `{"type": "mark", "step", "kind", ...}`: a guided walk moved to a step; into the recording's marks.jsonl,
     answered with `{"type": "marked", "step", "recording": bool}`.
@@ -706,6 +711,8 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         else:
             reply = state.stop_recording(device) or {"type": "recording", "on": False}
         await websocket.send_text(json.dumps(reply))
+    elif kind == "scan":
+        await _scan(websocket, state, device, bool(body.get("on")))
     elif kind == "walks":
         try:
             walks = [w.model_dump(exclude_none=True) for w in await asyncio.to_thread(load_walks)]
@@ -836,6 +843,42 @@ async def _calibrate(
         logger.info("Calibration of %s at %.2f m: %s", device, distance, f"scale {scale:.3f}" if scale else why)
     finally:
         state.calibrations.pop(device, None)
+
+
+SCAN_WALK = "scan"  # the recording's walk name for a room scan (session.json), docs/57
+SCAN_MIN_FRAMES = 60  # fewer and the room cannot be built: say so and build nothing
+
+
+async def _scan(websocket: WebSocket, state: IngestState, device: str, on: bool) -> None:
+    """The room scan (docs/57): a recording named "scan"; when it ends, the room is built from it."""
+    if on:
+        current = state.recordings.get(device)
+        if current is not None and current.walk != SCAN_WALK:
+            reply: dict[str, Any] = {"type": "scan", "state": "error", "error": "stop the recording first"}
+        elif state.on_scan is None:
+            reply = {"type": "scan", "state": "error", "error": "this server cannot build a room"}
+        else:
+            status = await _start_recording(state, device, None, SCAN_WALK)
+            reply = {"type": "scan", "state": "error", "error": status["error"]} if status.get("error") else {}
+            if not reply:
+                reply = {"type": "scan", "state": "scanning", "folder": status["folder"]}
+                await websocket.send_text(json.dumps(status))  # the record button and REC dot follow it too
+        await websocket.send_text(json.dumps(reply))
+        return
+    recorder = state.recordings.get(device)
+    if recorder is None or recorder.walk != SCAN_WALK:
+        await websocket.send_text(json.dumps({"type": "scan", "state": "error", "error": "not scanning"}))
+        return
+    status = state.stop_recording(device, blur=False) or {}
+    await websocket.send_text(json.dumps(status))
+    frames = int(status.get("frames", 0))
+    if frames < SCAN_MIN_FRAMES or state.on_scan is None:
+        state._blur_later(recorder.root)
+        await websocket.send_text(json.dumps({"type": "scan", "state": "too_short", "frames": frames}))
+        return
+    minutes = state.on_scan(device, recorder.root, frames)
+    await websocket.send_text(json.dumps({"type": "scan", "state": "building", "minutes": round(minutes)}))
+    await websocket.close(TRY_AGAIN_LATER, "building the room: try again in a few minutes")
 
 
 async def _start_recording(state: IngestState, device: str, session_id: Any, walk: Any = None) -> dict[str, Any]:

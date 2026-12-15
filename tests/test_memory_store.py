@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from pathlib import Path
 import time
+import uuid
 
 import numpy as np
 import pytest
@@ -300,3 +301,42 @@ async def test_live_sessions_remember_when_their_phone_was_here(store: MemorySto
     assert live[root][:2] == ("p", 2) and 0 <= live[root][2] < 5
     await store.drop_live_session(root)
     assert await store.live_sessions() == {}
+
+
+async def test_a_room_scan_s_sessions_sightings_and_objects(store: MemoryStore) -> None:
+    """docs/57: the scan's sessions are found by prefix; its sightings by source; a new scan detaches the sessions
+    that joined the old one, and forgets the home world's catalogue objects but not the ones a person taught."""
+    from basir.memory.store import CatalogueObject
+
+    now = time.time()
+    pose = [float(v) for v in np.eye(4).reshape(-1)]
+    kf = await store.insert(
+        NewKeyframe("p", "scan_p_1", now, 1.0, b"\xff\xd8", 640, 480, _unit(1), pose=pose, up=[0, 1, 0], world="home")
+    )
+    await store.insert(NewKeyframe("p", "phone_p_2", now, 1.0, b"\xff\xd8", 640, 480, _unit(2), pose=pose))
+    shift = np.eye(4)
+    shift[0, 3] = 2.0
+    await store.join_world("phone_p_2", "p", "home", [0.0, 1.0, 0.0], shift)
+    assert await store.world_sessions("home", "scan_") == ["scan_p_1"]
+    await store.add_sighting("scan_p_1", "p", "keys", [0.0, 0.0, 2.0], 0.8, now - 86400, kf.id, None, "scan")
+    await store.add_sighting("phone_p_2", "p", "keys", [1.0, 0.0, 0.0], 0.7, now)
+    got = await store.remembered(["keys"], None, None, source="scan")
+    assert [(r.session, r.world, r.source) for r in got] == [("scan_p_1", "home", "scan")]
+    ids = [i for i, _, _ in await store.session_sightings("scan_p_1")]
+    assert len(ids) == 1
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    for name, taught in ((a, None), (b, "phone_p_2")):
+        await store.save_object(
+            CatalogueObject(
+                name, "home", "keys", (0.0, 0.0, 2.0), now, now, 1, None, (1, 2, 3, 4), 0.8, None, None, taught
+            )
+        )
+    async with store._pool.connection() as conn:  # taught objects are written by the teach flow (docs/42)
+        await conn.execute("UPDATE objects SET taught_session = 'phone_p_2' WHERE id = %s", (b,))
+    assert await store.clear_world_objects("home") == 1
+    assert [o.id for o in await store.objects(world="home")] == [b]
+    assert await store.detach_world("home", "scan_") == ["phone_p_2"]
+    assert (await store.session_frame("phone_p_2")).world == "phone_p_2"
+    assert (await store.session_frame("scan_p_1")).world == "home"
+    assert await store.delete_sightings(ids) == 1
+    assert await store.remembered(["keys"], None, None, source="scan") == []

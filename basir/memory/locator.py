@@ -224,10 +224,12 @@ class MemoryLocator:
         separate_sessions: bool = False,
         nouns: list[str] | None = None,
         remember_s: float = 0.0,
+        home_scan: bool = False,
     ) -> None:
         self.store = store
         self.nouns = nouns or []  # the catalogue's labels: what a sighting can be remembered as
         self.remember_s = remember_s  # answer from a sighting this recent before searching (0 = never)
+        self.home_scan = home_scan  # docs/57: also the room scan's objects, whatever their age
         self.perception = perception
         self.top_k = top_k
         self.det_min = det_min
@@ -418,6 +420,12 @@ class MemoryLocator:
         oldest = now - self.remember_s if since is None else max(since, now - self.remember_s)
         try:
             seen = [r for r in await fetch(labels, scope, oldest) if r.world == current.world]
+            # docs/57: the scanned room's objects belong to no phone session and never age out; after this session's
+            # own (newer) sightings, so a place seen again live wins
+            if self.home_scan:
+                known = {r.id for r in seen}
+                scanned = await fetch(labels, None, None, source="scan")
+                seen += [r for r in scanned if r.world == current.world and r.id not in known]
         except Exception as e:  # no sightings table yet, a database hiccup: search as before
             logger.warning("Reading remembered sightings failed: %r", e)
             return None

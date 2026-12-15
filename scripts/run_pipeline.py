@@ -8,6 +8,7 @@ pipeline run, so both show in the Console's Pipelines tab.
     python scripts/run_pipeline.py phase0 --datasets fr1/desk --wait
     python scripts/run_pipeline.py colour_only                     # TUM desk + room and the newest phone recording
     python scripts/run_pipeline.py map_rebuild [--phone <folder>]  # VGGT map of a walk (GPU must be free; docs/54)
+    python scripts/run_pipeline.py map_rebuild --phone <folder> --home  # ... and keep it as the home room (docs/57)
 """
 
 from __future__ import annotations
@@ -110,6 +111,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--voxel", type=float, default=0.02, help="Point cloud: voxel size in metres; 0 = off.")
     parser.add_argument("--replay-stride", type=int, default=1, help="Replay: use every Nth frame.")
     parser.add_argument("--max-frames", type=int, default=None)
+    parser.add_argument(
+        "--home", action="store_true", help="map_rebuild: store the rebuilt walk as the home room (docs/57)"
+    )
     parser.add_argument("--wait", action="store_true", help="Wait for the result; exit 1 if the pipeline fails.")
     args = parser.parse_args(argv)
     if args.pipeline == "colour_only":
@@ -142,11 +146,13 @@ def map_rebuild(args: argparse.Namespace) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     try:
-        results = run_locally(RebuildParams(recording=args.phone))
+        results = run_locally(RebuildParams(recording=args.phone, home=args.home))
     except GateFailed as e:
         print(f"FAILED    {e}")
         return 1
     print(json.dumps(results.get("report", {})))
+    if "home" in results:
+        print(json.dumps(results["home"]))
     print(f"PASS      run {results['parent_run_id']}")
     return 0
 

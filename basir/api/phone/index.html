@@ -154,6 +154,7 @@
     #calibration .row { display: flex; gap: 10px; align-items: center; }
     #cal-distance { width: 6em; min-height: 48px; font-size: 20px; padding: 0 10px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg); color: inherit; direction: ltr; }
     /* docs/40: the guided test walk's step card, over the camera under the top bar; tap it for the next step */
+    #scan-done { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(120px + env(safe-area-inset-bottom)); z-index: 30; width: auto; min-height: 56px; padding: 0 28px; font-size: 20px; pointer-events: auto; }
     #walk-card { position: fixed; left: 10px; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 30; background: rgba(15,23,42,.88); color: #fff;
                  border-radius: 16px; padding: 14px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
     #walk-card .count { font-size: 14px; opacity: .75; }
@@ -274,6 +275,7 @@
       </div>
       <p class="sr-only" id="guide-sr" aria-live="assertive"></p>
       <button id="guide-stop" data-i18n="stop-guide">Stop guiding</button>
+      <button id="scan-done" class="primary" hidden data-i18n="scan-done">Done scanning</button>
     </section>
     <section id="walk-card" hidden role="region" aria-label="Guided test walk">
       <div class="count" id="walk-count" aria-live="polite"></div>
@@ -310,6 +312,12 @@
       <button id="cue-try" data-i18n="cue-try">Try the cues</button>
       <p class="muted" id="cue-help" data-i18n="cue-help"></p>
       <p class="muted" id="cue-now" aria-live="polite"></p>
+    </section>
+    <section id="scan-settings">
+      <h3 data-i18n="scan">Scan the room</h3>
+      <p class="muted" data-i18n="scan-help">Walk slowly around the whole room once, looking at every wall, then tap Done. The laptop builds a clean 3D room from it (about 10 minutes) and finds things in it from then on.</p>
+      <button class="primary" id="scan-start" data-i18n="scan-start">Start scanning</button>
+      <p class="muted" id="scan-status" aria-live="polite"></p>
     </section>
     <section id="walk-settings">
       <h3 data-i18n="walk">Guided test walk</h3>
@@ -361,6 +369,7 @@
   <script src="/phone/phone.js"></script>
   <script type="module" src="/phone/ask.js"></script>
   <script type="module" src="/phone/walk.js"></script>
+  <script type="module" src="/phone/scan.js"></script>
   <script type="module" src="/phone/people.js"></script>
 </body>
 </html>
