@@ -62,6 +62,16 @@ logger = logging.getLogger("basir.ingest")
 
 POLICY_VIOLATION = 1008  # WebSocket close codes
 TRY_AGAIN_LATER = 1013
+BUILDING_REASON = "building the room: try again when it is ready"  # the phone shows the build's progress on this
+
+
+def rebuilding(websocket: WebSocket) -> bool:
+    """True while the GPU is lent to a map or room build. The flag lives on the Console app: a phone's socket is on
+    the phone app, whose state points to the Console (docs/57: the first scan's phone was let back in mid-build)."""
+    owner = getattr(websocket.app.state, "console", websocket.app)
+    return bool(getattr(owner.state, "rebuilding", False))
+
+
 SCAN_WALK = "scan"  # the recording's walk name for a room scan (session.json), docs/57
 SCAN_MIN_FRAMES = 60  # fewer and the room cannot be built: say so and build nothing
 REPLACED = 4001  # a newer, authenticated connection from the same phone took over
@@ -338,8 +348,8 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
     if state is None:
         await websocket.close(TRY_AGAIN_LATER, "server is starting")
         return
-    if getattr(websocket.app.state, "rebuilding", False):  # the GPU is lent to the map rebuild (docs/54)
-        await websocket.close(TRY_AGAIN_LATER, "the map is being rebuilt: try again in a few minutes")
+    if rebuilding(websocket):  # the GPU is lent to the map rebuild (docs/54)
+        await websocket.close(TRY_AGAIN_LATER, BUILDING_REASON)
         return
     verified = getattr(websocket.app.state, "require_token", False)
     if verified and not await _authenticate(websocket, state, device_id):
@@ -711,6 +721,11 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         )
         return
     device, kind = session.device, body.get("type")
+    if kind in ("scan", "record") and body.get("on") and rebuilding(websocket):  # docs/57: nothing over a build
+        why = "the room is being built: wait until it ends"
+        reply_type = "scan" if kind == "scan" else "recording"
+        await websocket.send_text(json.dumps({"type": reply_type, "state": "error", "on": False, "error": why}))
+        return
     if kind == "status":
         keys = ("battery", "charging", "pressure", "fps_target", "mode", "skipped", "rotation_source", "sensors")
         session.client_status = {k: body[k] for k in keys if k in body} | {"at": time.time()}
@@ -915,7 +930,7 @@ async def _scan(websocket: WebSocket, state: IngestState, device: str, on: bool)
             await websocket.send_text(json.dumps({"type": "scan", "state": "too_short", "frames": frames}))
             return
         await websocket.send_text(json.dumps({"type": "scan", "state": "building", "minutes": round(minutes)}))
-        await websocket.close(TRY_AGAIN_LATER, "building the room: try again in a few minutes")
+        await websocket.close(TRY_AGAIN_LATER, BUILDING_REASON)
 
 
 async def _start_recording(state: IngestState, device: str, session_id: Any, walk: Any = None) -> dict[str, Any]:

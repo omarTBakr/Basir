@@ -186,6 +186,11 @@ async def store_home(
     sightings = await store.session_sightings(session)
     drop = single_views(sightings)
     await store.delete_sightings(drop)
+    # the catalogue's own objects: one seen from a single home keyframe is dropped too (taught ones never are)
+    found = [o for o in await store.objects(world=world, limit=100_000) if o.id in objects]
+    once = [o.id for o in found if o.sightings < MIN_VIEWS and o.taught_session is None]
+    await store.delete_objects(once)
+    objects -= set(once)
     for previous in old:
         await store.delete_session(previous)
     report = HomeReport(

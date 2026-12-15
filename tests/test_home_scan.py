@@ -131,10 +131,14 @@ class HomeStore:
         self.sightings.append((len(self.sightings) + 1, session, label, (xyz[0], xyz[1], xyz[2])))
 
     async def objects(self, **_: Any) -> list[Any]:
-        return []
+        return list(self.saved)
+
+    async def delete_objects(self, ids: list[str]) -> int:
+        self.saved = [o for o in self.saved if o.id not in ids]
+        return len(ids)
 
     async def save_object(self, obj: Any) -> None:
-        self.saved.append(obj)
+        self.saved = [o for o in self.saved if o.id != obj.id] + [obj]
 
     async def mark_catalogued(self, kid: str) -> None:
         pass
@@ -213,6 +217,7 @@ def test_a_rebuilt_scan_becomes_the_home_room(tmp_path: Path) -> None:
     assert report.replaced == ["scan_phone_old"] and store.deleted == ["scan_phone_old"]
     assert report.detached == ["phone_p_1"] and store.sessions["phone_p_1"] == "phone_p_1"  # the old origin is gone
     assert store.objects_cleared == 1
+    assert report.objects == 1 and [o.label for o in store.saved] == ["cup"]  # the one-view chair is no object
 
 
 # --- joining it ---------------------------------------------------------------------------------------------------
@@ -392,3 +397,43 @@ def test_a_scan_whose_phone_left_is_built_unless_it_comes_back(
         time.sleep(0.3)
     time.sleep(0.9)  # left for good: built after the grace
     assert len(built) == 1 and built[0][0] == "scan-d" and built[0][2] == 4
+
+
+# --- phone and laptop in step during a build (docs/57) ------------------------------------------------------------
+
+
+def test_a_phone_on_the_phone_port_is_refused_while_the_room_is_built(client: TestClient) -> None:
+    """The first live scan's phone reconnected mid-build: the flag was read from the phone app, not the Console."""
+    from starlette.websockets import WebSocketDisconnect
+
+    from basir.api.ingest import create_ingest_app
+
+    client.app.state.rebuilding = True  # type: ignore[attr-defined]
+    try:
+        phone = TestClient(create_ingest_app(client.app), base_url="http://192.168.1.20:18001")  # type: ignore[arg-type]
+        late = "ws://192.168.1.20:18001/ws/stream/late-phone"  # a LAN host header, as a real phone sends
+        with phone, pytest.raises(WebSocketDisconnect) as refused, phone.websocket_connect(late):
+            pass
+        assert refused.value.code == 1013 and "building" in refused.value.reason
+    finally:
+        client.app.state.rebuilding = False  # type: ignore[attr-defined]
+
+
+def test_scanning_or_recording_is_refused_while_the_room_is_built(client: TestClient) -> None:
+    with client.websocket_connect("/ws/stream/busy-a") as ws:
+        client.app.state.rebuilding = True  # type: ignore[attr-defined]
+        try:
+            ws.send_text(json.dumps({"type": "scan", "on": True}))
+            assert "being built" in _until(ws, "scan", "error")["error"]
+            ws.send_text(json.dumps({"type": "record", "on": True}))
+            assert "being built" in _until(ws, "recording")["error"]
+        finally:
+            client.app.state.rebuilding = False  # type: ignore[attr-defined]
+
+
+def test_the_done_button_is_not_inside_the_guidance_panel() -> None:
+    html = (Path(__file__).resolve().parent.parent / "basir/api/phone/index.html").read_text()
+    guide = html[
+        html.index('<section id="guide-arrows"') : html.index("</section>", html.index('<section id="guide-arrows"'))
+    ]
+    assert 'id="scan-done"' in html and 'id="scan-done"' not in guide

@@ -236,7 +236,7 @@ def test_the_console_rebuilds_only_with_no_phone_and_refuses_phones_meanwhile(
     assert state.rebuilding
     with pytest.raises(WebSocketDisconnect) as refused, client.websocket_connect("/ws/stream/phone-2"):
         pass
-    assert refused.value.code == 1013 and "rebuilt" in refused.value.reason
+    assert refused.value.code == 1013 and "building" in refused.value.reason
     assert "already rebuilding" in client.post("/api/pipelines/map_rebuild/run").text
     assert "Rebuild the newest walk" in client.get("/partials/pipelines").text
     client.portal.call(release.set)  # type: ignore[union-attr]

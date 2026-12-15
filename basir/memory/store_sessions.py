@@ -243,6 +243,18 @@ class SessionStore(StoreBase):
             done = await conn.execute("DELETE FROM object_sightings WHERE id = ANY(%s)", (list(ids),))
         return int(done.rowcount or 0)
 
+    async def delete_objects(self, ids: Sequence[str]) -> int:
+        """Remove catalogue objects by id, with their thumbnails (not their sightings)."""
+        if not ids:
+            return 0
+        async with self._pool.connection() as conn:
+            gone = await (
+                await conn.execute("DELETE FROM objects WHERE id = ANY(%s::uuid[]) RETURNING thumb_path", (list(ids),))
+            ).fetchall()
+        for (rel,) in gone:
+            self._unlink(rel)
+        return len(gone)
+
     async def clear_world_objects(self, world: str) -> int:
         """Forget the catalogue objects of a world (not the ones a person taught); their thumbnails too."""
         async with self._pool.connection() as conn:

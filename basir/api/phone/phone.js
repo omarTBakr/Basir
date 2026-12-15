@@ -180,6 +180,11 @@
   }
 
   async function ready() {
+    // docs/57: a room build has the laptop's GPU: show its progress, not the Start buttons, until it ends
+    try {
+      const b = await (await fetch("/build", { cache: "no-store" })).json();
+      if (b.state === "running") return building(b.line);
+    } catch (e) { /* an older laptop: no /build */ }
     show("ready");
     $("s-ask").hidden = false;  // asking works once paired, streaming or not (phone/ask.js)
     let ar = false;
@@ -232,6 +237,7 @@
           store.del("basir-token");
           return fail("The laptop no longer knows this phone, or its token expired. Tap Try again to pair it again.");
         }
+        if (e.code === 1013 && /building/.test(e.reason || "")) { stop(); return building(t("scan-building-title")); }  // docs/57
         if (e.code === 4001) { stop(); return fail("This phone connected again from another tab or page, which took over the stream."); }
         if (!streaming()) { stop(); return fail(`The connection closed (${e.code}). Tap Try again.`); }
         reconnect();  // Wi-Fi dropped or the laptop restarted: keep the camera running and retry
