@@ -54,7 +54,7 @@ class Estimated:
 
     pose: np.ndarray
     segment: str
-    up: np.ndarray
+    up: np.ndarray  # up in the camera's own axes (x right, y down, z forward): gravity measured by the phone
 
 
 @dataclass
@@ -102,12 +102,46 @@ class Rebuilt:
     mesh: Any = None  # docs/57: the solid room (open3d TriangleMesh), None when not made
 
 
+def read_gravity(root: Path) -> dict[float, np.ndarray]:
+    """timestamp -> the phone's measured up in camera axes (imu.txt's gravity columns; empty if absent or zero)."""
+    path = root / "imu.txt"
+    out: dict[float, np.ndarray] = {}
+    if not path.exists():
+        return out
+    for line in path.read_text().splitlines():
+        if line.startswith("#") or not line.strip():
+            continue
+        v = line.split()
+        g = np.array([float(x) for x in v[1:4]])
+        if np.linalg.norm(g) > 1e-6:
+            out[float(v[0])] = g / np.linalg.norm(g)
+    return out
+
+
 def read_estimated(root: Path) -> dict[float, Estimated]:
-    """timestamp -> the tracker's pose, segment and camera-frame up (estimated.txt; empty if the file is absent)."""
+    """timestamp -> the tracker's pose, segment and camera-frame up (estimated.txt; empty if the file is absent).
+
+    estimated.txt's last three columns are the up of the tracker's *world* (docs/38), not the camera's: they match
+    the camera's only until the world changes (a session that joined the +Y-up home world writes 0 1 0 for every
+    frame). The camera's own up is the phone's gravity in imu.txt; without it, the world's up turned into the
+    camera by the tracker's pose."""
     path = root / "estimated.txt"
     out: dict[float, Estimated] = {}
     if not path.exists():
         return out
+    gravity = read_gravity(root)
+    for line in path.read_text().splitlines():
+        if line.startswith("#") or not line.strip():
+            continue
+        v = line.split()
+        t = float(v[0])
+        pose = np.array([float(x) for x in v[2:18]]).reshape(4, 4)
+        world_up = np.array([float(x) for x in v[-3:]])
+        up = gravity.get(t)
+        if up is None:
+            up = pose[:3, :3].T @ world_up
+        out[t] = Estimated(pose, v[1], up)
+    return out
     for line in path.read_text().splitlines():
         if line.startswith("#") or not line.strip():
             continue

@@ -395,3 +395,22 @@ def test_only_frames_that_turned_or_moved_enough_are_rebuilt_the_sharpest_of_eac
     assert sum(i % 4 == 2 for i in ids[1:-2]) >= len(ids[1:-2]) - 1  # each run is stood for by its sharp frame
     assert 25 in ids  # a new tracking segment always starts a frame
     assert select_frames(frames, {}) == frames  # nothing to judge by: all frames
+
+
+def test_the_cameras_up_is_the_phones_gravity_not_the_worlds_up(tmp_path: Path) -> None:
+    """estimated.txt's up is the tracker world's: once a session joins the +Y-up home world it reads 0 1 0 for every
+    frame (the 16:46 scan: 598 of 658 frames), which tilted the rebuilt room. imu.txt has the camera's own."""
+    from basir.rebuild.walk import read_estimated
+
+    pose = np.eye(4)
+    pose[:3, :3] = rot_x(30)  # the camera pitched in the world
+    flat = " ".join(f"{v:.6f}" for v in pose.ravel())
+    (tmp_path / "estimated.txt").write_text(
+        "# header\n"
+        f"1.000000 s.h {flat} 60 60 32 24 64 48 0.00000 1.00000 0.00000\n"
+        f"2.000000 s.h {flat} 60 60 32 24 64 48 0.00000 1.00000 0.00000\n"
+    )
+    (tmp_path / "imu.txt").write_text("# header\n1.000000 0.0 -0.8 -0.6 0 0 0 1 0 0 0\n")
+    est = read_estimated(tmp_path)
+    assert np.allclose(est[1.0].up, [0.0, -0.8, -0.6])  # the phone's gravity, in camera axes
+    assert np.allclose(est[2.0].up, rot_x(30).T @ [0.0, 1.0, 0.0])  # no imu line: the world's up turned into the camera
