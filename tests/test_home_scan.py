@@ -299,7 +299,8 @@ def test_the_build_s_progress_is_weighed_by_stage_and_told_in_one_line(tmp_path:
     halfway = percent_of("vggt", 5, 10, True)
     assert percent_of("depth", 10, 10, True) < halfway < percent_of("vggt", 10, 10, True)
     assert percent_of("objects", 4, 4, True) == pytest.approx(1.0)
-    assert percent_of("fuse", 1, 1, False) == pytest.approx(1.0)  # no home stages in a plain rebuild
+    assert percent_of("mesh", 1, 1, False) == pytest.approx(1.0)  # no home stages in a plain rebuild
+    assert percent_of("fuse", 1, 1, False) < percent_of("mesh", 1, 2, False)  # the solid room after the cloud
     path = tmp_path / "rebuild" / "progress.json"
     progress = Progress(path, "phone_p_1", home=True)
     progress.started -= 120  # two minutes in
@@ -324,7 +325,7 @@ def test_the_console_banner_follows_the_build(client: TestClient, monkeypatch: p
         progress = Progress(client.app.state.settings.outputs_dir / PROGRESS_FILE, "phone_p_1", True)  # type: ignore[attr-defined]
         progress.step("objects", 3, 10)
         await release.wait()
-        progress.passed("The room is ready: 12 views and 3 things found in it.")
+        progress.passed("The room is ready: 12 views and 3 things found in it.", {"run_id": "ab" * 16})
         return 0
 
     monkeypatch.setattr(GpuHandover, "run", run)
@@ -344,7 +345,22 @@ def test_the_console_banner_follows_the_build(client: TestClient, monkeypatch: p
     client.portal.call(release.set)  # type: ignore[union-attr]
     task = client.app.state.map_rebuild_task  # type: ignore[attr-defined]
     client.portal.call(lambda: asyncio.wait_for(asyncio.shield(task), 5))  # type: ignore[union-attr]
-    assert "The room is ready: 12 views" in client.get("/partials/build").text
+    done = client.get("/partials/build").text
+    assert "The room is ready: 12 views" in done and f'href="/map?run={"ab" * 16}"' in done  # Open the room in 3D
+
+
+def test_a_saved_room_s_mesh_is_served_as_is(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from basir.api import mapping
+
+    monkeypatch.setattr(mapping, "_load_run_mesh", lambda uri, run_id: b"ply\nformat binary_little_endian 1.0\n")
+    assert client.get(f"/api/map/runs/{'ab' * 16}/mesh").content.startswith(b"ply")
+    assert client.get("/api/map/runs/not-a-run/mesh").status_code == 404
+
+    def missing(uri: str, run_id: str) -> bytes:
+        raise FileNotFoundError("no mesh.ply")
+
+    monkeypatch.setattr(mapping, "_load_run_mesh", missing)
+    assert client.get(f"/api/map/runs/{'cd' * 16}/mesh").status_code == 404
 
 
 # --- every end of a scan builds (docs/57) --------------------------------------------------------------------------

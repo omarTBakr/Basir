@@ -198,6 +198,7 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                         "metres_per_unit": report.metres_per_unit,
                         "join_scale_min": report.join_scale_min,
                         "join_scale_max": report.join_scale_max,
+                        "triangles": report.triangles,
                     }
                     if report.gravity_spread_deg is not None:
                         metrics["gravity_spread_deg"] = report.gravity_spread_deg
@@ -220,7 +221,8 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                         raise GateFailed("; ".join(missed))
         succeeded = True
         results.pop("rebuilt", None)
-        progress.passed(_finished(results, workflow_id), results.get("home") or results.get("report"))
+        shown = dict(results.get("home") or results.get("report") or {}, run_id=parent)  # the banner opens the run
+        progress.passed(_finished(results, workflow_id), shown)
     except Exception as e:
         progress.failed(str(e) or type(e).__name__)
         raise

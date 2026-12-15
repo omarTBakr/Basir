@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Any
@@ -656,6 +657,10 @@ def _check_device(device_id: str) -> None:
         raise HTTPException(404, "invalid device id")
 
 
+MESH_FILE = "mesh.ply"  # the rebuild's solid room next to its cloud (docs/57)
+RUN_ID = re.compile(r"[0-9a-f]{32}")
+
+
 @router.websocket("/ws/map/{device_id}")
 async def map_socket(websocket: WebSocket, device_id: str) -> None:
     """Send the whole map, then new voxels and stats as keyframes are fused."""
@@ -747,6 +752,31 @@ async def map_run_cloud(request: Request, run_id: str) -> Response:
     return Response(body, media_type="application/octet-stream")
 
 
+@router.get("/api/map/runs/{run_id}/mesh")
+async def map_run_mesh(request: Request, run_id: str) -> Response:
+    """A saved run's solid room (docs/57): its `mesh.ply` as is (binary PLY with vertex colours), for PLYLoader."""
+    if not RUN_ID.fullmatch(run_id):
+        raise HTTPException(404, "invalid run id")
+    try:
+        body = await asyncio.to_thread(_load_run_mesh, request.app.state.settings.mlflow_uri, run_id)
+    except (FileNotFoundError, OSError) as e:
+        raise HTTPException(404, f"run {run_id} has no solid room") from e
+    return Response(body, media_type="application/octet-stream")
+
+
+def _load_run_mesh(tracking_uri: str, run_id: str) -> bytes:
+    import mlflow
+
+    with tempfile.TemporaryDirectory(prefix="basir-mesh-") as tmp:
+        try:
+            local = mlflow.artifacts.download_artifacts(
+                run_id=run_id, artifact_path=MESH_FILE, tracking_uri=tracking_uri, dst_path=tmp
+            )
+        except Exception as e:  # mlflow raises its own errors for a missing artifact
+            raise FileNotFoundError(str(e)) from e
+        return Path(local).read_bytes()
+
+
 def _list_cloud_runs(tracking_uri: str) -> list[dict[str, Any]]:
     from mlflow.tracking import MlflowClient
 
@@ -766,6 +796,7 @@ def _list_cloud_runs(tracking_uri: str) -> list[dict[str, Any]]:
             or r.data.metrics.get("voxels")
             or r.data.metrics.get("points"),
             "up": _up_tag(r.data.tags.get("basir.up")),
+            "triangles": int(r.data.metrics.get("triangles") or 0),  # docs/57: a solid room to open (mesh.ply)
         }
         for r in runs
         # a pipeline's steps carry no cloud (its parent run does), nor does a run that failed or is still going
@@ -787,7 +818,8 @@ def _load_run_cloud(tracking_uri: str, run_id: str) -> bytes:
     import open3d as o3d
 
     client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
-    ply = next((a.path for a in client.list_artifacts(run_id) if a.path.endswith(".ply")), None)
+    plies = [a.path for a in client.list_artifacts(run_id) if a.path.endswith(".ply") and a.path != MESH_FILE]
+    ply = plies[0] if plies else None
     if ply is None:
         raise FileNotFoundError(f"run {run_id} has no .ply artifact")
     with tempfile.TemporaryDirectory(prefix="basir-cloud-") as tmp:  # deleted once read, so nothing leaks

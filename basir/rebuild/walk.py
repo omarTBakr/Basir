@@ -76,6 +76,7 @@ class RebuildReport:
     violations: float
     peak_gib: float = 0.0
     segments: list[SegmentOffset] = field(default_factory=list)
+    triangles: int = 0  # docs/57: the solid room's mesh (0 = none)
 
 
 @dataclass
@@ -89,6 +90,7 @@ class Rebuilt:
     # the intrinsics for that size
     depths: list[np.ndarray] = field(default_factory=list)
     intrinsics: list[np.ndarray] = field(default_factory=list)
+    mesh: Any = None  # docs/57: the solid room (open3d TriangleMesh), None when not made
 
 
 def read_estimated(root: Path) -> dict[float, Estimated]:
@@ -179,6 +181,7 @@ def rebuild_frames(
     chunk: int = 24,
     overlap: int = 8,
     progress: Callable[[str, int, int], None] | None = None,
+    make_mesh: bool = True,
 ) -> Rebuilt:
     """The walk's frames through the model in chunks, joined, in metres, upright, fused and scored; `progress`
     (stage, done, total) after each chunk (docs/57)."""
@@ -214,6 +217,12 @@ def rebuild_frames(
         poses.append(upright @ p)
         depths.append(np.where(conf >= np.quantile(conf, DROP_UNSURE), depth * metres, 0.0).astype(np.float32))
     xyz, rgb = fuse(depths, joined.intrinsics, poses, rgbs)
+    mesh = None
+    if make_mesh:  # docs/57: the solid room, straight from the posed depth maps (TSDF)
+        from basir.rebuild.mesh import tsdf_mesh
+
+        step("mesh", 0, len(depths))
+        mesh = tsdf_mesh(depths, joined.intrinsics, poses, rgbs, lambda done, total: step("mesh", done, total))
     checks = [(d, k, p) for d, k, p in zip(depths, joined.intrinsics, poses, strict=True)][::CHECK_EVERY]
     timestamps = [f.timestamp for f in frames]
     report = RebuildReport(
@@ -230,7 +239,10 @@ def rebuild_frames(
         violations=round(free_space_violations(xyz, checks), 4),
         segments=segment_offsets(timestamps, poses, estimated),
     )
-    return Rebuilt(report, timestamps, poses, xyz, rgb, [d.astype(np.float16) for d in depths], list(joined.intrinsics))
+    if mesh is not None:
+        report.triangles = len(mesh.triangles)
+    half = [d.astype(np.float16) for d in depths]
+    return Rebuilt(report, timestamps, poses, xyz, rgb, half, list(joined.intrinsics), mesh)
 
 
 def rebuild_recording(
@@ -270,4 +282,8 @@ def write_outputs(rebuilt: Rebuilt, folder: Path) -> dict[str, Path]:
     ]
     poses.write_text("\n".join(lines) + "\n")
     report.write_text(json.dumps(asdict(rebuilt.report), indent=2))
-    return {"ply": ply, "poses": poses, "report": report}
+    files = {"ply": ply, "poses": poses, "report": report}
+    if rebuilt.mesh is not None and len(rebuilt.mesh.triangles):  # docs/57: the solid room next to the cloud
+        files["mesh"] = folder / "mesh.ply"
+        o3d.io.write_triangle_mesh(files["mesh"], rebuilt.mesh, write_ascii=False, compressed=False)
+    return files

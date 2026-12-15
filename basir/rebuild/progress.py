@@ -20,7 +20,8 @@ STAGES: tuple[tuple[str, str, float], ...] = (
     ("start", "Starting: pausing the language model, loading the walk", 0.04),
     ("depth", "Measuring depth in the walk's frames", 0.14),
     ("vggt", "Building the 3D room", 0.52),
-    ("fuse", "Joining the pieces and checking the room", 0.06),
+    ("fuse", "Joining the pieces and checking the room", 0.04),
+    ("mesh", "Making the solid room", 0.06),
     ("keyframes", "Storing the room's views", 0.07),
     ("objects", "Finding the things in the room", 0.17),
 )

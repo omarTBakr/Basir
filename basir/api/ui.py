@@ -231,7 +231,9 @@ def build_progress(app: Any, now: float | None = None) -> dict[str, Any] | None:
             why = str(task.exception())
         line = describe({"state": "failed", "message": why or "see outputs/rebuild/last.log", "home": True})
         return {"state": "failed", "percent": float(snap["percent"]) if snap else 0.0, "line": line}
-    return {"state": "passed", "percent": 1.0, "line": describe(snap) if snap else "Finished building."}
+    run_id = str((snap or {}).get("result", {}).get("run_id") or "")
+    line = describe(snap) if snap else "Finished building."
+    return {"state": "passed", "percent": 1.0, "line": line, "run_id": run_id}
 
 
 def map_rebuild_status(app: Any) -> str:
