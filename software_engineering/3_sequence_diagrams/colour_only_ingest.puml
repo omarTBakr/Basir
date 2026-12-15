@@ -13,8 +13,8 @@ participant "_fan_out\nmap · memory · pose · guidance" as fan
 participant "MapManager" as maps
 database "MemoryStore" as db
 
-phone -> phone : capture every 1/fps from the last capture's start;\nup to 2 JPEG encodes in flight (two canvases), sent in order
-phone -> ingest : JPEG + gravity (camera-frame up from devicemotion), no depth, no pose
+phone -> phone : capture every 1/fps from the last capture's start;\nup to 2 JPEG encodes in flight on the encoder worker\n(OffscreenCanvas; else two canvases on the page), sent in order
+phone -> ingest : JPEG + gravity, rotation, accel (camera axes, gravity removed),\ncapture timestamp; no depth, no pose
 ingest -> ingest : latest.publish, recorder, bus.put (live inference unchanged)
 ingest -> est : offer(frame)  (latest wins, never blocks)
 loop at most ESTIMATE_HZ (10): every frame is tracked
@@ -34,7 +34,7 @@ loop at most ESTIMATE_HZ (10): every frame is tracked
   trk --> est : Track(pose | None, segment, lost, merged)
   alt chained segments (ESTIMATE_CHAIN_SEGMENTS, default)
     opt first frame of a new segment
-      est -> est : now = anchor[before] · last pose there, turned by\ncamera_turn(rotation then, rotation now) (gyroscope),\nelse level(now, gravity, up); anchor[new] = now · pose⁻¹\n(the position is still a guess: the phone may have walked)
+      est -> est : now = anchor[before] · last pose there, turned by\ncamera_turn(rotation then, rotation now) (gyroscope),\nelse level(now, gravity, up); anchor[new] = now · pose⁻¹\nmoved by GapMotion: walking speed at the drop + accel over the gap\n(forgotten over 1 s, at most 1 m; still a guess until a merge)
     end
     opt merged = (newer segment, T_into_newer)
       est -> est : anchor[newer] = anchor[into] · T (measured);\nthe two segments join one group (anchored → plain directions)
@@ -53,7 +53,7 @@ loop at most ESTIMATE_HZ (10): every frame is tracked
   end
   est -> est : GravityUp[session when chained, else segment].add(pose, gravity)\nup = mean of R_world_cam·gravity, frozen when the 20-reading mean\nholds within 4° (or after 60 readings)
   alt pose is None (lost)
-    est -> est : count lost; hold the frame back; lost_since = now\n(lost ≥ 1.5 s: current_pose() is None, no stale directions)
+    est -> est : count lost; hold the frame back; lost_since = now;\nGapMotion.lost(t, accel turned into session axes)\n(lost ≥ 1.5 s: current_pose() is None, no stale directions)
     est -> maps : tracking(device, {lost, segment, segments, merges}) on a change
   else segment joined home
     est -> fan : header(pose = T_home_session @ pose, world = home, estimated)\nmemory session = <segment>.h

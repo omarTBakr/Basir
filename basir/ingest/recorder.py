@@ -10,8 +10,9 @@
         associations.txt         frames with depth: t rgb t depth
         associations_with_gt.txt frames with depth and a pose: t rgb t depth t tx ty tz qx qy qz qw
         t_wall.txt               every frame: t <server wall-clock receipt time>
-        imu.txt                  frames with phone sensors: t gx gy gz qx qy qz qw (gravity in camera axes and
-                                 the gyroscope's rotation quaternion, "-" for a missing one; docs/32)
+        imu.txt                  frames with phone sensors: t gx gy gz qx qy qz qw ax ay az (gravity in camera
+                                 axes, the gyroscope's rotation quaternion and the acceleration without gravity,
+                                 "-" for a missing one; docs/32, docs/55)
         estimated.txt            colour-only frames: the server's estimate, t segment T_world_cam(16) fx fy cx cy
                                  w h up (docs/38)
         guide.jsonl              every guidance event sent to the phone, one JSON object a line (docs/38)
@@ -72,6 +73,7 @@ class RecordedFrame:
     depth_meta: dict[str, float] | None  # width, height, scale (metres per unit)
     gravity: list[float] | None = None  # up in camera axes, from the phone's accelerometer
     rotation: list[float] | None = None  # the phone's gyroscope orientation, quaternion x y z w
+    accel: list[float] | None = None  # m/s^2 without gravity, camera axes, mean since the last frame (docs/55)
 
 
 def new_session_id(device: str, started: float | None = None) -> str:
@@ -237,10 +239,11 @@ class SessionRecorder:
         rgb = f"rgb/{t}.jpg"
         (self.root / rgb).write_bytes(frame.jpeg)
         lines = {"rgb": f"{t} {rgb}", "t_wall": f"{t} {frame.received_wall:.6f}"}
-        if frame.gravity is not None or frame.rotation is not None:
+        if frame.gravity is not None or frame.rotation is not None or frame.accel is not None:
             g = " ".join(f"{v:.5f}" for v in frame.gravity) if frame.gravity is not None else "- - -"
             q = " ".join(f"{v:.6f}" for v in frame.rotation) if frame.rotation is not None else "- - - -"
-            lines["imu"] = f"{t} {g} {q}"
+            a = " ".join(f"{v:.4f}" for v in frame.accel) if frame.accel is not None else "- - -"
+            lines["imu"] = f"{t} {g} {q} {a}"
         pose = pose_line(frame.timestamp, frame.pose) if frame.pose is not None else None
         if pose is not None:
             lines["groundtruth"] = pose
@@ -268,7 +271,8 @@ class SessionRecorder:
             "associations": "# t_rgb rgb t_depth depth",
             "associations_with_gt": "# t_rgb rgb t_depth depth t_gt tx ty tz qx qy qz qw",
             "t_wall": "# timestamp server_wall_clock_receipt",
-            "imu": "# timestamp gravity_x gravity_y gravity_z (camera axes) rotation_qx qy qz qw (gyroscope)",
+            "imu": "# timestamp gravity_x gravity_y gravity_z (camera axes) rotation_qx qy qz qw (gyroscope)"
+            " accel_x accel_y accel_z (m/s^2, no gravity)",
             "estimated": "# colour-only estimate: t segment T_world_cam(16, row-major) fx fy cx cy w h up_x y z",
         }
         for name, header in headers.items():

@@ -448,6 +448,7 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                         header.depth,
                         header.gravity,
                         header.rotation,
+                        header.accel,
                     )
                 )
             if needs_estimate(frame) and state.estimate is not None:
@@ -683,6 +684,7 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             "fps_target",
             "fps_sent",
             "encode_ms",
+            "encoder",
             "mode",
             "skipped",
             "rotation_source",
@@ -710,12 +712,14 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             stats = estimator.stats()
             received, located = estimator.rates()
             logger.info(
-                "Phone %s status: %s fps target, %s sent (JPEG %s ms), %s received, %s located, %s frames skipped on"
-                " the phone, rotation from %s; tracker segment %s, lost for %.1f s, new anchors turned by %s",
+                "Phone %s status: %s fps target, %s sent (JPEG %s ms on the %s), %s received, %s located,"
+                " %s frames skipped on the phone, rotation from %s; tracker segment %s, lost for %.1f s,"
+                " new anchors turned by %s",
                 device,
                 body.get("fps_target"),
                 body.get("fps_sent"),
                 body.get("encode_ms"),
+                body.get("encoder", "page"),
                 received,
                 located,
                 body.get("skipped"),

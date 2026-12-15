@@ -59,6 +59,31 @@ is measured over the longest run without a restart, which was 62 % of the walk b
 it; tracking every frame with every frame's depth gives the same 0.41 m, so it is the longer run's drift, not the
 rationing.
 
+## The second walk: the phone's JPEG, and how far it moved while lost
+
+The next realme walk (13:04–13:06, 303 frames) restarted twice in two minutes, not 12 times in three and a half:
+3 segments, 1 merged, and the merge moved its segment 0.27 m (the first walk's merges: 0.33–1.04 m). The laptop
+located almost every frame it got. The phone was now the limit: it sent 1–5.5 frames a second, because its JPEG
+encode took 337–2,321 ms, slower as the walk went on. Chrome on Android encodes `canvas.toBlob` in the page's idle
+time, and the camera preview keeps the page busy. The gyroscope and gravity both worked ("rotation from sensor").
+
+- **The JPEG on a thread of its own** (`basir/api/phone/encoder.js`): the frame is taken with
+  `createImageBitmap(video)` at its stream size, handed to a worker, drawn on an `OffscreenCanvas` and encoded
+  with `convertToBlob`. Where there is no `OffscreenCanvas`, or the worker fails 3 times or takes over 3 s, the
+  page encodes as before. The status says which (`encoder`: `worker` or `page`), and so does the log line.
+- **The capture time** is the frame's `timestamp` now, not the time it was sent after its encode, so its turn and
+  acceleration belong to the moment of the picture.
+- **How far the phone moved while lost** (`GapMotion` in `basir/estimate/imu.py`). A new segment used to start
+  where the phone last had a pose, turned by the gyroscope. Now the guess also moves it on: from the walking speed
+  at the drop (the tracked positions of the last second, at most 2 m/s), followed by the phone's acceleration over
+  the gap. That acceleration is the new `accel` field: the mean of `devicemotion`'s `acceleration`, gravity removed,
+  in camera axes, since the last frame. The laptop turns it into the session's axes with the last tracked pose and
+  the gyroscope's turn since. Speed is forgotten over a second (`FORGET_S`), because a phone accelerometer's bias
+  builds up within seconds, and the guess is capped at 1 m (`MAX_GAP_M`).
+- **Checked on every merge**: the merge's log line says how far the guess was off and how far holding the last
+  position would have been (`anchor_errors` in the estimator's stats), so the next walks show whether the guess
+  helps. Recordings keep `accel` as three more columns of `imu.txt`.
+
 ## Settings
 
 | Setting | Default | Meaning |

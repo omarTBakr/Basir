@@ -20,6 +20,8 @@ Phone -> server, one binary WebSocket message per frame:
                                          # device (screen) axes (x right, y up, z out of the screen) in a reference
                                          # frame of the phone's choosing (optional; only differences between two
                                          # frames are used: how far it turned while tracking was lost, docs/32)
+        "accel": [x, y, z] | null,       # mean acceleration since the last frame, m/s^2 without gravity, in camera
+                                         # axes (optional; how far the phone moved while tracking was lost, docs/55)
         "world": "tum-freiburg1" | null, # name of the pose's world frame, when several sessions share one
                                          # (optional; absent = this connection's own world, as in WebXR)
         "intrinsics": {"fx", "fy", "cx", "cy", "width", "height"} | null,  # of the colour image (optional)
@@ -80,6 +82,7 @@ class FrameHeader:
     world: str | None = None
     gravity: list[float] | None = None  # up in the camera frame, from the phone's accelerometer
     rotation: list[float] | None = None  # unit quaternion [x, y, z, w], device (screen) axes in the phone's reference
+    accel: list[float] | None = None  # m/s^2 without gravity, camera axes, mean since the last frame (docs/55)
     estimated: bool = False  # set by the server (never read from a phone): depth and pose come from basir.estimate
     # set by the server: "camera" (tracked) or "gyro" (a tracking drop bridged by the gyroscope, docs/39: guidance
     # only, never mapped or remembered)
@@ -234,9 +237,25 @@ def _validate(raw: Any, max_side: int = MAX_IMAGE_SIDE) -> FrameHeader:
         world=world,
         gravity=gravity,
         rotation=_quaternion(raw.get("rotation")),
+        accel=_acceleration(raw.get("accel")),
         camera=camera,
         enrol=enrol and camera == "front",
     )
+
+
+MAX_ACCEL = 50.0  # m/s^2: about 5 g, more than a hand-held phone does
+
+
+def _acceleration(value: Any) -> list[float] | None:
+    """An optional acceleration as 3 numbers, each within MAX_ACCEL (zero is fine: the phone held still)."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) != 3:
+        raise ProtocolError("'accel' must be 3 numbers")
+    a = [_number(v, "accel") for v in value]
+    if any(abs(v) > MAX_ACCEL for v in a):
+        raise ProtocolError(f"'accel' must be within {MAX_ACCEL:g} m/s^2")
+    return a
 
 
 def _quaternion(value: Any) -> list[float] | None:
