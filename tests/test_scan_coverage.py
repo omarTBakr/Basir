@@ -83,3 +83,24 @@ def test_without_motion_sensors_it_still_says_something() -> None:
     for i in range(40):
         c.look(i * 0.1, None, None)
     assert c.hint(4.0)["key"] == "no_sensors" and len(c.hint(4.0)["sectors"]) == SECTORS
+
+
+def test_a_heading_a_hair_below_zero_lands_in_the_first_sector(monkeypatch: object) -> None:
+    """-1e-15 % 360 == 360.0 in floating point: that once raised IndexError and dropped the phone's stream."""
+    import math
+
+    import basir.scan.coverage as coverage
+
+    class Degrees:
+        def __getattr__(self, name: str) -> object:
+            return getattr(math, name)
+
+        @staticmethod
+        def degrees(x: float) -> float:
+            return -1e-15 if abs(x) < 1e-9 else math.degrees(x)
+
+    monkeypatch.setattr(coverage, "math", Degrees())  # type: ignore[attr-defined]
+    c = ScanCoverage()
+    c.look(0.0, *sensors(0))
+    c.look(1.0, *sensors(0))
+    assert c.sectors[0] and sum(c.sectors) == 1
