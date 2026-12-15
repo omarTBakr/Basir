@@ -73,16 +73,33 @@ time, and the camera preview keeps the page busy. The gyroscope and gravity both
   page encodes as before. The status says which (`encoder`: `worker` or `page`), and so does the log line.
 - **The capture time** is the frame's `timestamp` now, not the time it was sent after its encode, so its turn and
   acceleration belong to the moment of the picture.
-- **How far the phone moved while lost** (`GapMotion` in `basir/estimate/imu.py`). A new segment used to start
-  where the phone last had a pose, turned by the gyroscope. Now the guess also moves it on: from the walking speed
+- **How far the phone moved while lost** (`GapMotion` in `basir/estimate/imu.py`). A new segment starts where the
+  phone last had a pose, turned by the gyroscope. A guess of how far it moved is computed: from the walking speed
   at the drop (the tracked positions of the last second, at most 2 m/s), followed by the phone's acceleration over
   the gap. That acceleration is the new `accel` field: the mean of `devicemotion`'s `acceleration`, gravity removed,
   in camera axes, since the last frame. The laptop turns it into the session's axes with the last tracked pose and
   the gyroscope's turn since. Speed is forgotten over a second (`FORGET_S`), because a phone accelerometer's bias
   builds up within seconds, and the guess is capped at 1 m (`MAX_GAP_M`).
-- **Checked on every merge**: the merge's log line says how far the guess was off and how far holding the last
-  position would have been (`anchor_errors` in the estimator's stats), so the next walks show whether the guess
-  helps. Recordings keep `accel` as three more columns of `imu.txt`.
+- **Checked on every merge**: the merge's log line says how far holding the last position was off and how far the
+  guess would have been (`anchor_errors` in the estimator's stats: `(guess, held)`). Recordings keep `accel` as
+  three more columns of `imu.txt`.
+
+## The third walk: the guess is only measured, and the map shows every point again
+
+The 13:28–13:33 walk sent 8–10 frames a second (JPEG 94–159 ms on the worker) and located 7–9 of them; tracking
+restarted 4 times in about three and a half minutes. Two things made its map look worse:
+
+- **The guess of how far the phone moved was wrong.** Applied, it put all 4 new segments 0.82–1.00 m on, at or near
+  its cap; the one merge found it 2.26 m off, where holding the last position would have been 1.44 m off. The last
+  tracked poses before a drop are the ones going wrong, so the walking speed taken from them is unreliable, and a
+  phone's acceleration over 0.3–1 s is too noisy. The guess is now logged at every chain ("the gap guess, not
+  applied, would move it …") and checked at every merge, but not applied. Recorded walks keep `accel`, so it can be
+  tuned offline.
+- **The live map hid 91 % of its points.** The page was reloaded at 13:29, a new connection is a new world, and that
+  world's map was built with `MAP_MIN_OBS` (2): only the session's first map showed what a single keyframe saw.
+  Estimated depth rarely hits a 2 cm voxel twice, so the viewer showed 107 k of the 1.2 M voxels the server held.
+  `MapSession.estimated` now marks a colour-only phone once, and every map of it (shown, background, the
+  segments' parts, after a reconnect or a reset) shows single hits.
 
 ## Settings
 

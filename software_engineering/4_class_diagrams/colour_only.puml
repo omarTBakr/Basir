@@ -89,7 +89,7 @@ package basir.api.estimate {
     +process(frame): QueuedFrame | None
     +stats(): dict
     +anchored(session_a, session_b): bool
-    -_anchor(track, rotation, gravity, up, header): turned by the gyroscope, moved by GapMotion
+    -_anchor(track, rotation, gravity, up, header): turned by the gyroscope; GapMotion's guess logged
     -_gap(header): acceleration into session axes
     -_exact(newer, into, T): measured on a merge
   }
@@ -127,7 +127,7 @@ package basir.spatial {
 }
 ColourOnlyEstimator --> FeatureTracker
 ColourOnlyEstimator --> DepthBudget : which frames wait for depth
-ColourOnlyEstimator --> GapMotion : how far the phone moved while lost
+ColourOnlyEstimator --> GapMotion : how far it moved while lost (measured only)
 ColourOnlyEstimator --> GravityUp : one per segment
 ColourOnlyEstimator ..> imu : a new segment's turn
 ColourOnlyEstimator ..> cal

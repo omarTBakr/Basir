@@ -275,6 +275,40 @@ def test_a_new_session_starts_the_phones_live_map_again(tmp_path: Path, toy_fram
     asyncio.run(scenario())
 
 
+def test_a_colour_only_phone_that_reconnects_still_sees_every_keyframe_s_points(
+    tmp_path: Path, toy_frames: list[RecordedFrame]
+) -> None:
+    """docs/55: after a page reload (a new world) the 2026-12-15 13:28 walk's map showed 107 k of 1.2 M voxels: the
+    new world's map was built with MAP_MIN_OBS (2), and estimated depth rarely hits a voxel twice."""
+    from dataclasses import replace
+
+    async def scenario() -> None:
+        maps = manager(tmp_path, map_keyframe_m=0.0, map_keyframe_deg=0.0)
+
+        async def fused(n: int) -> None:
+            for _ in range(200):
+                if maps.sessions["phone"].keyframes == n and maps.sessions["phone"].pending is None:
+                    return
+                await asyncio.sleep(0.01)
+            raise AssertionError("not fused")
+
+        frames = [replace(queued(f, "phone"), header=replace(f.header, estimated=True)) for f in toy_frames]
+        maps.submit(frames[0], "phone_phone_1")
+        await fused(1)
+        maps.submit(frames[1], "phone_phone_1")
+        await fused(2)
+        maps.submit(frames[0], "phone_phone_2")  # the phone reconnected: a new world
+        await fused(1)
+        session = maps.sessions["phone"]
+        assert session.world == "phone_phone_2" and session.vmap.min_obs == 1
+        assert session.vmap.shown_count() == len(session.vmap) > 0
+        await maps.reset("phone")
+        assert maps.sessions["phone"].vmap.min_obs == 1  # a reset keeps it: still a colour-only phone
+        await maps.stop()
+
+    asyncio.run(scenario())
+
+
 def test_depth_edges_are_left_out_of_the_map() -> None:
     depth = np.full((20, 20), 1.0)
     depth[:, 10:] = 3.0  # a table edge in front of a wall: pixels at the step would smear between the two
