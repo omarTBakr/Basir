@@ -225,13 +225,27 @@ def test_distinct_candidates_by_box_and_by_place() -> None:
 # --- the locator -----------------------------------------------------------------------------
 
 
-async def test_a_plain_question_keeps_the_phase_3_path(tmp_path: Path) -> None:
+async def test_a_plain_question_keeps_the_phase_3_path_and_is_checked(tmp_path: Path) -> None:
+    """docs/52: a plain "where is the mug?" keeps one box per frame, and the picture check confirms it."""
     store = Store(tmp_path, {"f": _frame(RED, BLUE)})
     perception = Perception(MUGS)
-    judge = Judge(Verdict("pick", 1))
+    judge = Judge(Verdict("pick", 0))
     result = await MemoryLocator(store, perception, reranker=judge).find("mug", phrase_en="mug")
     assert result.sightings[0].box == RIGHT and len(result.sightings) == 1
-    assert judge.seen == [] and result.checked == "" and perception.texts == ["mug"]
+    assert judge.seen == [(1, "mug")] and result.checked == "confirmed" and perception.texts == ["mug"]
+
+
+async def test_a_plain_answer_the_check_rejects_is_said_as_unsure(tmp_path: Path) -> None:
+    store = Store(tmp_path, {"f": _frame(RED, BLUE)})
+    result = await MemoryLocator(store, Perception(MUGS), reranker=Judge(Verdict("none"))).find("mug", phrase_en="mug")
+    assert result.status == "found" and result.checked == "unsure" and "not sure" in result.message
+
+
+async def test_a_pick_out_of_range_keeps_the_scored_order(tmp_path: Path) -> None:
+    store = Store(tmp_path, {"f": _frame(RED, BLUE)})
+    judge = Judge(Verdict("pick", 3))
+    result = await MemoryLocator(store, Perception(MUGS), reranker=judge).find("mug", phrase_en="mug")
+    assert result.sightings[0].box == RIGHT and result.checked == ""
 
 
 async def test_a_colour_picks_the_second_box_of_a_frame(tmp_path: Path) -> None:
@@ -287,14 +301,15 @@ async def test_a_failed_check_keeps_the_scored_order(tmp_path: Path) -> None:
     assert result.sightings[0].box == LEFT and result.checked == ""
 
 
-async def test_one_candidate_needs_no_check(tmp_path: Path) -> None:
+async def test_one_described_candidate_is_still_confirmed(tmp_path: Path) -> None:
+    """The close-call check skips a lone candidate; docs/52 then still confirms it before it is said."""
     store = Store(tmp_path, {"f": _frame(RED, BLUE)})
     judge = Judge(Verdict("pick", 0))
     one = {"mug": [{"box": LEFT, "score": 0.7}]}
-    await MemoryLocator(store, Perception(one), reranker=judge).find(
+    result = await MemoryLocator(store, Perception(one), reranker=judge).find(
         "mug", phrase_en="mug", describe=Description(("red",))
     )
-    assert judge.seen == []
+    assert judge.seen == [(1, "red mug")] and result.checked == "confirmed"
 
 
 # --- the picture check client ----------------------------------------------------------------
