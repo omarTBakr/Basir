@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title basir.rebuild: the after-walk map rebuild and the room scan (as built, docs/54, docs/57)
+title basir.rebuild and basir.scan: the after-walk rebuild, the solid room and the room scan (as built, docs/54, docs/57)
 
 package "basir.rebuild.geometry" {
   class ChunkResult <<dataclass>> {
@@ -10,6 +10,11 @@ package "basir.rebuild.geometry" {
   class Joined <<dataclass>> {
     poses, depths, confidence, intrinsics
     join_scales : list[float]
+  }
+  class ChunkJoiner {
+    poses · depths · confidence · intrinsics
+    add(chunk) : list[int] (newly placed)
+    joined() : Joined
   }
   class "geometry (functions)" as geo {
     chunk_starts(n, chunk, overlap)
@@ -41,18 +46,50 @@ package "basir.rebuild.walk" {
     metres_per_unit · join_scale_min/max
     gravity_spread_deg · points · violations
     segments : list[SegmentOffset]
+    triangles
   }
   class Rebuilt <<dataclass>> {
     report · timestamps · poses · xyz · rgb
     depths · intrinsics (per frame, for the home)
+    mesh (open3d TriangleMesh)
+  }
+  class BuildPreview {
+    add(frames)
+    cloud() : (xyz, rgb) metres, upright, 5 cm
   }
   class "walk (functions)" as walkfn {
     rebuild_recording(root, model, settings)
-    rebuild_frames(name, frames, reference, model, estimated)
+    rebuild_frames(name, frames, reference, model, estimated, progress, preview)
     read_estimated(root)
     reference_depths(frames, root, settings)
     fuse(...) · segment_offsets(...)
-    write_outputs(rebuilt, folder)
+    write_outputs(rebuilt, folder) : cloud.ply, mesh.ply
+    thinned(xyz, rgb)
+  }
+}
+
+package "basir.rebuild.mesh" {
+  class "tsdf_mesh(depths, intrinsics, poses, rgbs)" as tsdf {
+    VoxelBlockGrid 2 cm, truncation 8 cm
+    marching cubes · small pieces dropped
+    ≤ 400k triangles
+  }
+}
+
+package "basir.rebuild.progress" {
+  class Progress {
+    step(stage, done, total)
+    preview(xyz, rgb) : preview.npz, revision
+    passed(message, result) · failed(message)
+  }
+}
+
+package "basir.scan.coverage" {
+  class ScanCoverage {
+    sectors[12] · floor · ceiling · cells
+    look(t, rotation, gravity)
+    tracked(t, position | None, up)
+    hint() : scan_hint (key, say, turn_deg, covered, ready)
   }
 }
 
@@ -119,6 +156,10 @@ GpuHandover --> runner
 VggtModel --> ensure
 VggtModel ..> ChunkResult : returns
 walkfn --> geo
+walkfn --> ChunkJoiner
+walkfn --> BuildPreview
+walkfn --> tsdf : solid room
+runloc --> Progress
 walkfn ..> VggtModel : model callable
 walkfn ..> Rebuilt : returns
 Rebuilt *-- RebuildReport

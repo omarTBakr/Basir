@@ -50,6 +50,7 @@ from basir.guidance.reacquire import LiveFrame, Target
 from basir.guidance.session import Trust, TrustLevel
 from basir.ingest.recorder import RecordedFrame, SessionRecorder, new_session_id, valid_session_id
 from basir.ingest.walks import WALK_NAME, clean_mark, load_walks
+from basir.scan.coverage import ScanCoverage
 from basir.spatial.directions import POSE_MAX_AGE_S, CurrentPose
 from basir.spatial.walked import Trail
 
@@ -62,6 +63,17 @@ logger = logging.getLogger("basir.ingest")
 
 POLICY_VIOLATION = 1008  # WebSocket close codes
 TRY_AGAIN_LATER = 1013
+BUILDING_REASON = "building the room: try again when it is ready"  # the phone shows the build's progress on this
+
+
+def rebuilding(websocket: WebSocket) -> bool:
+    """True while the GPU is lent to a map or room build. The flag lives on the Console app: a phone's socket is on
+    the phone app, whose state points to the Console (docs/57: the first scan's phone was let back in mid-build)."""
+    owner = getattr(websocket.app.state, "console", websocket.app)
+    return bool(getattr(owner.state, "rebuilding", False))
+
+
+HINT_EVERY_S = 1.0  # docs/57: the scan hint is reconsidered this often (sent only when it changed)
 SCAN_WALK = "scan"  # the recording's walk name for a room scan (session.json), docs/57
 SCAN_MIN_FRAMES = 60  # fewer and the room cannot be built: say so and build nothing
 REPLACED = 4001  # a newer, authenticated connection from the same phone took over
@@ -105,6 +117,7 @@ class IngestState:
     on_scan: Callable[[str, Path, int], float] | None = None
     scan_grace_s: float = 60.0  # a scan whose phone left is built if it does not come back within this
     scan_waits: dict[str, asyncio.Task[Any]] = field(default_factory=dict)  # by device
+    coverage: dict[str, ScanCoverage] = field(default_factory=dict)  # docs/57: a scanning phone's guidance, by device
 
     def end_scan(self, device: str, root: Path, frames: int) -> tuple[str, float]:
         """A room scan ended (Done, Stop, or its phone gone): build the room, or say it is too short (docs/57)."""
@@ -346,8 +359,8 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
     if state is None:
         await websocket.close(TRY_AGAIN_LATER, "server is starting")
         return
-    if getattr(websocket.app.state, "rebuilding", False):  # the GPU is lent to the map rebuild (docs/54)
-        await websocket.close(TRY_AGAIN_LATER, "the map is being rebuilt: try again in a few minutes")
+    if rebuilding(websocket):  # the GPU is lent to the map rebuild (docs/54)
+        await websocket.close(TRY_AGAIN_LATER, BUILDING_REASON)
         return
     verified = getattr(websocket.app.state, "require_token", False)
     if verified and not await _authenticate(websocket, state, device_id):
@@ -447,6 +460,7 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     estimator: ColourOnlyEstimator | None = None
     estimator_task: asyncio.Task[None] | None = None
     origins = OriginSessions(memory_session)  # an AR restart (new origin) gets its own memory session
+    hint_at, last_hint = 0.0, None
     try:
         while True:
             message = await websocket.receive()
@@ -496,6 +510,19 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                         header.accel,
                     )
                 )
+            if (coverage := state.coverage.get(device)) is not None:  # docs/57: where to point next while scanning
+                if recorder is None or recorder.walk != SCAN_WALK:
+                    state.coverage.pop(device, None)
+                else:
+                    coverage.look(header.timestamp, header.rotation, header.gravity)
+                    if estimator is not None and estimator.lost_since is not None:
+                        coverage.tracked(header.timestamp, None)
+                    if header.timestamp - hint_at >= HINT_EVERY_S:
+                        hint_at = header.timestamp
+                        hint = coverage.hint(header.timestamp)
+                        if hint != last_hint:
+                            last_hint = hint
+                            await websocket.send_text(json.dumps(hint))
             if needs_estimate(frame) and state.estimate is not None:
                 if estimator is None:
                     sink = functools.partial(_fan_out, state)
@@ -628,6 +655,8 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
         )
         if not gyro:
             state.trails.setdefault(frame.device, Trail()).add(world, session, state.poses[frame.device].pose[:3, 3])
+            if header.estimated and (coverage := state.coverage.get(frame.device)) is not None:
+                coverage.tracked(header.timestamp, state.poses[frame.device].pose[:3, 3], header.up)
         if (recorder := state.recordings.get(frame.device)) is not None and header.estimated and not gyro:
             recorder.estimated(header.timestamp, session, header.pose, header.intrinsics, header.up)
         if state.guidance is not None:
@@ -723,6 +752,18 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         )
         return
     device, kind = session.device, body.get("type")
+    if kind in ("scan", "record") and body.get("on") and rebuilding(websocket):  # docs/57: nothing over a build
+        why = "the room is being built: wait until it ends"
+        reply_type = "scan" if kind == "scan" else "recording"
+        await websocket.send_text(json.dumps({"type": reply_type, "state": "error", "on": False, "error": why}))
+        return
+    unmeasured = not getattr(state.estimators.get(device), "calibrated", True)
+    if kind in ("scan", "record") and body.get("on") and unmeasured:  # docs/57: calibrate once, first
+        reply_type = "scan" if kind == "scan" else "recording"
+        why = "calibrate this phone's distance first (once per phone)"
+        reply = {"type": reply_type, "state": "error", "on": False, "error": why, "calibrate": True}
+        await websocket.send_text(json.dumps(reply))
+        return
     if kind == "status":
         keys = (
             "battery",
@@ -830,9 +871,10 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             owner = getattr(websocket.app.state, "console", websocket.app)
             if (scales := getattr(owner.state, "depth_scales", None)) is not None:
                 scale = scales.get(device)
-        await websocket.send_text(
-            json.dumps({"type": "calibration", "ok": scale is not None, "scale": scale, "why": ""})
-        )
+        # docs/57: `required` = this phone must calibrate before anything it streams is kept
+        required = estimator is not None and not estimator.calibrated
+        reply = {"type": "calibration", "ok": scale is not None, "scale": scale, "why": "", "required": required}
+        await websocket.send_text(json.dumps(reply))
     elif kind == "record_status":
         recorder = state.recordings.get(device)
         await websocket.send_text(json.dumps(recorder.status() if recorder else {"type": "recording", "on": False}))
@@ -935,6 +977,7 @@ async def _scan(websocket: WebSocket, state: IngestState, device: str, on: bool)
             reply = {"type": "scan", "state": "error", "error": status["error"]} if status.get("error") else {}
             if not reply:
                 reply = {"type": "scan", "state": "scanning", "folder": status["folder"]}
+                state.coverage.setdefault(device, ScanCoverage())  # kept when a scan resumes after a drop
                 await websocket.send_text(json.dumps(status))  # the record button and REC dot follow it too
         await websocket.send_text(json.dumps(reply))
         return
@@ -951,7 +994,7 @@ async def _scan(websocket: WebSocket, state: IngestState, device: str, on: bool)
             await websocket.send_text(json.dumps({"type": "scan", "state": "too_short", "frames": frames}))
             return
         await websocket.send_text(json.dumps({"type": "scan", "state": "building", "minutes": round(minutes)}))
-        await websocket.close(TRY_AGAIN_LATER, "building the room: try again in a few minutes")
+        await websocket.close(TRY_AGAIN_LATER, BUILDING_REASON)
 
 
 async def _start_recording(state: IngestState, device: str, session_id: Any, walk: Any = None) -> dict[str, Any]:

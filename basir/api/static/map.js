@@ -53,6 +53,36 @@ cameraMarker.visible = false;
 world.add(cameraMarker);
 let trailPoints = [];
 
+// The solid room (docs/57): a saved rebuild's mesh.ply, lit; the points stay underneath for the Points view
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404048, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+sun.position.set(2, 5, 3);
+scene.add(sun);
+let solid = null;
+const savedMeshes = new Map();  // run id -> its triangles (0 = cloud only)
+function clearSolid() {
+  if (!solid) return;
+  world.remove(solid); solid.geometry.dispose(); solid.material.dispose(); solid = null;
+}
+function showSolid() {
+  const on = !!solid && $("view").value === "solid";
+  if (solid) solid.visible = on;
+  points.visible = !on;
+}
+async function openMesh(runId) {
+  const response = await fetch(`/api/map/runs/${encodeURIComponent(runId)}/mesh`);
+  if (!response.ok || $("run").value !== runId) return 0;
+  const g = new PLYLoader().parse(await response.arrayBuffer());
+  const c = g.attributes.color;
+  if (c) for (let i = 0; i < c.array.length; i++) c.array[i] = SRGB[Math.round(c.array[i] * 255)];  // sRGB → linear
+  if (!g.attributes.normal) g.computeVertexNormals();
+  clearSolid();
+  solid = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: !!c, roughness: 0.9, metalness: 0, side: THREE.DoubleSide }));
+  world.add(solid);
+  showSolid();
+  return g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+}
+
 // Found objects (Ask answers): a sphere, a label drawn on a canvas, and a line from the phone. Fade after 5 min.
 const MARKER_TTL_MS = 5 * 60 * 1000;
 const markers = new THREE.Group();
@@ -267,18 +297,56 @@ function openLive(keep = false) {
 }
 
 async function openRun(runId) {
-  closeSocket(); autoFrame = true; clearPoints();
+  closeSocket(); autoFrame = true; clearPoints(); clearSolid(); showSolid();
   serverUp = savedUps.get(runId) || null; applyUp();  // a run's own up (rebuilt maps: +Y); else auto falls back to z
   if (!runId) return;
   hud.textContent = "Loading saved run…";
   const response = await fetch(`/api/map/runs/${encodeURIComponent(runId)}/cloud`);
   if (!response.ok) { hud.textContent = `Could not load the run (${response.status})`; return; }
   append(...unpack(await response.arrayBuffer()));
-  hud.textContent = `saved run · ${$("run").selectedOptions[0].textContent} · ${count.toLocaleString()} points`;
+  const name = $("run").selectedOptions[0].textContent;
+  hud.textContent = `saved run · ${name} · ${count.toLocaleString()} points`;
+  $("view").disabled = !savedMeshes.get(runId);
+  if (savedMeshes.get(runId)) {
+    hud.textContent += " · loading the solid room…";
+    const triangles = await openMesh(runId);
+    hud.textContent = `saved run · ${name} · ${triangles ? `${Math.round(triangles).toLocaleString()} triangles` : `${count.toLocaleString()} points`}`;
+  }
+}
+
+// The room while it is built (docs/57): the build's preview cloud, reloaded when its revision changes; the view
+// stays where the user put it. When the build passes, its saved run (solid room) opens.
+let buildTimer = null, buildRevision = -1;
+function stopBuilding() { clearInterval(buildTimer); buildTimer = null; }
+async function pollBuilding() {
+  if (source !== "building") return stopBuilding();
+  let b = {};
+  try { b = await (await fetch("/api/rebuild/progress")).json(); } catch (e) { return; }
+  if (!b.state) { hud.textContent = "No room is being built. Scan one from the phone (Settings → Scan the room)."; return; }
+  const pct = Math.round((b.percent || 0) * 100);
+  if (b.preview && b.preview !== buildRevision) {
+    const r = await fetch("/api/rebuild/preview");
+    if (r.ok && source === "building") {
+      buildRevision = b.preview;
+      clearCloud();
+      append(...unpack(await r.arrayBuffer()));
+    }
+  }
+  hud.textContent = `building · ${pct} % · ${b.line}${count ? ` · ${count.toLocaleString()} points so far` : ""}`;
+  if (b.state === "passed" && b.run_id) { stopBuilding(); openRunFromLink(b.run_id); }
+  if (b.state === "failed") stopBuilding();
+}
+function openBuilding() {
+  closeSocket(); stopBuilding(); autoFrame = true; clearPoints(); clearSolid(); showSolid();
+  serverUp = [0, 1, 0]; applyUp();  // the build's room is upright (+Y), like its saved run
+  buildRevision = -1;
+  hud.textContent = "Looking for a build…";
+  pollBuilding();
+  buildTimer = setInterval(pollBuilding, 3000);
 }
 
 function openFile(file) {
-  closeSocket(); autoFrame = true; clearPoints(); serverUp = null; applyUp();
+  closeSocket(); autoFrame = true; clearPoints(); clearSolid(); showSolid(); serverUp = null; applyUp();
   const reader = new FileReader();
   reader.onload = () => {
     const g = new PLYLoader().parse(reader.result);
@@ -314,16 +382,21 @@ async function refreshDevices() {
 
 async function refreshRuns() {
   const runs = await (await fetch("/api/map/runs")).json();
-  savedUps.clear();
+  savedUps.clear(); savedMeshes.clear();
   for (const r of runs) if (Array.isArray(r.up) && r.up.length === 3) savedUps.set(String(r.run_id), r.up.map(Number));
+  for (const r of runs) savedMeshes.set(String(r.run_id), Number(r.triangles) || 0);
   fillSelect($("run"), [{ value: "", label: "–" }, ...runs.map((r) =>
-    ({ value: String(r.run_id), label: `${r.name}${r.points ? ` · ${Math.round(r.points).toLocaleString()} pts` : ""}` }))], "–");
+    ({ value: String(r.run_id), label: `${r.name}${r.triangles ? " · solid" : r.points ? ` · ${Math.round(r.points).toLocaleString()} pts` : ""}` }))], "–");
+  return runs;
 }
 
 function setSource(next) {
   source = next;
   document.querySelectorAll("#source button").forEach((b) => b.classList.toggle("on", b.dataset.source === next));
   $("reset").disabled = $("save").disabled = next !== "live";
+  if (next !== "run") { clearSolid(); showSolid(); }
+  if (next !== "building") stopBuilding();
+  if (next === "building") openBuilding();
   if (next === "live") openLive();
   if (next === "run") { closeSocket(); clearPoints(); hud.textContent = "Pick a saved run on the right."; refreshRuns(); }
   if (next === "file") $("file").click();
@@ -343,6 +416,8 @@ $("save").addEventListener("click", async () => {
   $("save").disabled = false;
 });
 $("psize").addEventListener("input", setPointSize);
+$("view").addEventListener("change", () => { store("basir-map-view", $("view").value); showSolid(); });
+$("view").value = store("basir-map-view") === "points" ? "points" : "solid";
 $("cmode").addEventListener("change", recolour);
 $("up").addEventListener("change", () => { applyUp(); recolour(); });
 $("trail").addEventListener("change", () => { trail.visible = cameraMarker.visible = $("trail").checked; });
@@ -433,4 +508,12 @@ renderer.setAnimationLoop(() => {
 });
 refreshDevices();
 setInterval(refreshDevices, 4000);
-setSource("live");
+async function openRunFromLink(runId) {  // /map?run=<id>: the build banner's "Open the room" (docs/57)
+  setSource("run");
+  const runs = await refreshRuns();
+  if (!runs.some((r) => String(r.run_id) === runId)) { hud.textContent = "That run is not in the list yet: pick it on the right."; return; }
+  $("run").value = runId;
+  openRun(runId);
+}
+if (params.get("run")) openRunFromLink(params.get("run"));
+else setSource(params.get("source") === "building" ? "building" : "live");

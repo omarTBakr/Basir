@@ -81,14 +81,21 @@ class Joined:
     join_scales: list[float]  # each chunk's scale against the walk so far (1 = no drift)
 
 
-def join_chunks(n: int, chunks: Sequence[ChunkResult]) -> Joined:
-    """Chain the chunks: each later chunk is moved (similarity) onto the depth points of the frames it shares."""
-    poses: list[np.ndarray | None] = [None] * n
-    depths: list[np.ndarray | None] = [None] * n
-    confidence: list[np.ndarray | None] = [None] * n
-    intrinsics: list[np.ndarray | None] = [None] * n
-    scales: list[float] = []
-    for chunk in chunks:
+class ChunkJoiner:
+    """Chain the chunks as they come out of the model (docs/57: the room can be shown while it is built): each later
+    chunk is moved (similarity) onto the depth points of the frames it shares with the walk so far."""
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.poses: list[np.ndarray | None] = [None] * n
+        self.depths: list[np.ndarray | None] = [None] * n
+        self.confidence: list[np.ndarray | None] = [None] * n
+        self.intrinsics: list[np.ndarray | None] = [None] * n
+        self.scales: list[float] = []
+
+    def add(self, chunk: ChunkResult) -> list[int]:
+        """Place the chunk; returns the frames it placed for the first time."""
+        poses, depths, confidence, intrinsics = self.poses, self.depths, self.confidence, self.intrinsics
         shared = [j for j, i in enumerate(chunk.frames) if poses[i] is not None]
         scale, rotation, shift = 1.0, np.eye(3), np.zeros(3)
         if shared:
@@ -105,7 +112,8 @@ def join_chunks(n: int, chunks: Sequence[ChunkResult]) -> Joined:
                 src.append(unproject(chunk.depths[j], chunk.intrinsics[j], chunk.poses[j], mask))
                 dst.append(unproject(depths[i], intrinsics[i], poses[i], mask))  # type: ignore[arg-type]
             scale, rotation, shift = umeyama(np.concatenate(src), np.concatenate(dst))
-        scales.append(scale)
+        self.scales.append(scale)
+        placed = []
         for j, i in enumerate(chunk.frames):
             if poses[i] is not None:
                 continue
@@ -114,10 +122,22 @@ def join_chunks(n: int, chunks: Sequence[ChunkResult]) -> Joined:
             pose[:3, 3] = scale * rotation @ chunk.poses[j][:3, 3] + shift
             poses[i], depths[i] = pose, chunk.depths[j] * scale
             confidence[i], intrinsics[i] = chunk.confidence[j], chunk.intrinsics[j]
-    missing = [i for i, p in enumerate(poses) if p is None]
-    if missing:
-        raise ValueError(f"frames {missing[:5]} are in no chunk")
-    return Joined(poses, depths, confidence, intrinsics, scales)  # type: ignore[arg-type]
+            placed.append(i)
+        return placed
+
+    def joined(self) -> Joined:
+        missing = [i for i, p in enumerate(self.poses) if p is None]
+        if missing:
+            raise ValueError(f"frames {missing[:5]} are in no chunk")
+        return Joined(self.poses, self.depths, self.confidence, self.intrinsics, self.scales)  # type: ignore[arg-type]
+
+
+def join_chunks(n: int, chunks: Sequence[ChunkResult]) -> Joined:
+    """Chain the chunks: each later chunk is moved (similarity) onto the depth points of the frames it shares."""
+    joiner = ChunkJoiner(n)
+    for chunk in chunks:
+        joiner.add(chunk)
+    return joiner.joined()
 
 
 def metric_scale(depths: Sequence[np.ndarray], reference: Sequence[np.ndarray], far_m: float = 3.5) -> float:

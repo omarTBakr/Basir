@@ -52,6 +52,16 @@ def current_step(state: IngestState, streaming: bool) -> int:
     return 3 if visit[0] in state.pairing.approved_addresses or state.tokens.devices() else 2
 
 
+def _scales(request: Request) -> dict[str, dict[str, Any]]:
+    """Each phone's saved depth scale, with when it was measured as a datetime (docs/57)."""
+    scales = getattr(request.app.state, "depth_scales", None)
+    out: dict[str, dict[str, Any]] = {}
+    for device, entry in (scales.all() if scales is not None else {}).items():
+        at = entry.get("at")
+        out[device] = dict(entry) | {"when": datetime.fromtimestamp(at, UTC) if isinstance(at, int | float) else None}
+    return out
+
+
 def _context(request: Request) -> dict[str, Any]:
     state: IngestState = request.app.state.ingest
     live = live_stats(request)
@@ -65,7 +75,7 @@ def _context(request: Request) -> dict[str, Any]:
         "requests": [r.public() for r in state.pairing.pending()],
         "step": current_step(state, bool(live["devices"])),
         "phone_url": phone_url(request),
-        "scales": scales.all() if (scales := getattr(request.app.state, "depth_scales", None)) else {},
+        "scales": _scales(request),
     }
 
 
@@ -91,6 +101,19 @@ async def recordings(request: Request) -> dict[str, Any]:
         "recording": [r.status() for r in state.recordings.values()],
         "recordings": list_recordings(state.datasets_dir) if state.datasets_dir else [],
     }
+
+
+@router.get("/api/scan/{device_id}/hint")
+async def scan_hint(request: Request, device_id: str) -> dict[str, Any]:
+    """Where a scanning device should point or go next (docs/57), the same JSON the phone gets: a robot turns by
+    `turn_deg` (+ right) and walks when `key` is "walk". 404 when that device is not scanning."""
+    if not valid_device_id(device_id):
+        raise HTTPException(404, "invalid device id")
+    coverage = request.app.state.ingest.coverage.get(device_id)
+    if coverage is None:
+        raise HTTPException(404, f"{device_id} is not scanning")
+    hint: dict[str, Any] = coverage.hint()
+    return hint
 
 
 @router.get("/partials/devices")
@@ -123,6 +146,18 @@ async def pair(request: Request, device: str = Form(...)) -> HTMLResponse:
     token = state.tokens.create(device)
     context = _context(request) | {"new_device": device, "new_token": token}
     return templates.TemplateResponse(request, "partials/devices.html", context)
+
+
+@router.post("/api/devices/{device_id}/calibration/forget")
+async def forget_calibration(request: Request, device_id: str) -> HTMLResponse:
+    """The phone measures its distance again: on its next stream, or now if it streams (docs/57)."""
+    if not valid_device_id(device_id):
+        raise HTTPException(404, "invalid device id")
+    if (scales := getattr(request.app.state, "depth_scales", None)) is not None:
+        scales.forget(device_id)
+    if (estimator := request.app.state.ingest.estimators.get(device_id)) is not None:
+        estimator.calibrated = False  # its frames are held until it measures again
+    return templates.TemplateResponse(request, "partials/devices.html", _context(request))
 
 
 @router.post("/api/devices/{device_id}/revoke")

@@ -1,12 +1,13 @@
 @startuml
 !include ../_style.iuml
-title The room scan: walk once, rebuild, keep it as the home room (as built, docs/57)
+title The room scan: calibrate once, walk with hints, watch the room built solid, keep it as home (as built, docs/57)
 autonumber "<b>0"
 
 actor User as user
 participant "Phone\n(scan.js)" as phone
 participant "Stream socket\n(ingest._scan)" as ingest
 participant "SessionRecorder\n(walk = scan)" as rec
+participant "ScanCoverage" as cov
 participant "app._build_home →\nui.start_map_rebuild" as start
 participant "GpuHandover" as hand
 participant "run_pipeline.py map_rebuild\n(home option)" as run
@@ -16,7 +17,14 @@ participant "Catalogue\n(source = scan)" as cat
 database "Postgres\n(keyframes, object_sightings,\nobjects, memory_sessions)" as db
 participant "Relocaliser\n(claim = false)" as reloc
 participant "MemoryLocator" as loc
+participant "Console 3D map\n(Building view)" as map
 
+opt this phone has no saved depth scale (first time)
+  phone -> ingest : calibration_status
+  ingest --> phone : calibration · required (nothing it streams is kept)
+  user -> phone : full-screen card: 2 m from a wall → Measure
+  ingest -> ingest : scale saved in depth_scales.json (device id)
+end
 user -> phone : Settings → Scan the room → Start scanning
 phone -> phone : start the camera if it is off; close Settings
 phone -> ingest : {"type": "scan", "on": true}
@@ -24,6 +32,11 @@ ingest -> rec : start recording
 ingest --> phone : scan · scanning (Done button shown)
 user -> phone : walks slowly around the room
 phone -> rec : frames (camera + gyro + gravity)
+loop once a second
+  ingest -> cov : gyro rotation, gravity, tracked position
+  cov --> phone : scan_hint: slow down / turn back / turn left or right /\nfloor / ceiling / walk in / tap Done (+ coverage ring)
+end
+note right of cov : a robot asks GET /api/scan/{device}/hint\nfor the same JSON
 user -> phone : Done scanning (or Stop)
 phone -> ingest : {"type": "scan", "on": false}
 note over ingest : a phone gone for 60 s mid-scan\nends the scan the same way (scan_left)
@@ -40,7 +53,12 @@ else
   hand -> hand : stop Gemma and the GPU worker
   hand -> run : subprocess
   run -> run : progress.json at every step\n(the Console banner and the phone's bar read it)
-  run -> vggt : chunks of 24 frames → poses, metric depth
+  loop every chunk of 24 frames
+    run -> vggt : frames → poses, depth
+    run -> run : ChunkJoiner places it; preview.npz (room so far)
+    map -> run : GET /api/rebuild/progress, /api/rebuild/preview
+  end
+  run -> run : fuse the cloud; TSDF → marching cubes → mesh.ply (solid room)
   run -> run : gate: free-space violations ≤ 25 %
   run -> home : rebuilt walk + its frames
   home -> db : one keyframe per 0.3 m / 15°: pose, depth, SigLIP 2,\nsession scan_<device>_<time>, world home
@@ -55,6 +73,7 @@ else
   hand -> hand : start Gemma and the worker again
   start -> start : rebuilding = false; blur the scan's faces
   phone -> start : GET /build → "The room is ready: N views, M things"
+  map -> map : opens the saved run: Solid surface / Points
 end
 == later: any session ==
 phone -> reloc : colour-only frames

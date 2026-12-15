@@ -494,6 +494,28 @@ def test_calibration_finds_the_scale_and_applies_it_to_later_depth() -> None:
     assert scale_from([0.4, 1.0, 1.02, 1.05, 0.98, 1.01, 1.03, 3.0], 1.0)[0] == pytest.approx(1 / 1.015, rel=0.02)
 
 
+def test_an_uncalibrated_phone_is_tracked_but_nothing_is_kept_until_it_measures() -> None:
+    """docs/57: calibration is required once per phone; until then its frames are not passed on."""
+    got: list[tuple[QueuedFrame, str]] = []
+    est = make_estimator([Track(np.eye(4), 0, True, False)] * 14, got)
+    est.calibrated = False
+    image = texture(7, 160, 120)
+
+    async def scenario() -> tuple[float | None, str]:
+        assert await est.process(frame(0, image)) is not None and got == [] and est.held == 1
+        measuring = asyncio.create_task(est.calibrate(1.2))
+        await asyncio.sleep(0)
+        for i in range(1, 9):
+            await est.process(frame(i, image))
+        return await measuring
+
+    scale, _ = asyncio.run(scenario())
+    assert scale is not None and est.calibrated and est.stats()["calibrated"]
+    kept = len(got)
+    asyncio.run(est.process(frame(20, image)))
+    assert len(got) == kept + 1  # measured: kept from now on
+
+
 def test_depth_scales_are_kept_per_phone(tmp_path) -> None:  # type: ignore[no-untyped-def]
     from basir.estimate.calibration import DepthScales
 
@@ -501,6 +523,7 @@ def test_depth_scales_are_kept_per_phone(tmp_path) -> None:  # type: ignore[no-u
     assert scales.get("realme") is None
     scales.set("realme", 0.86, 2.0)
     assert DepthScales(tmp_path / "depth_scales.json").get("realme") == pytest.approx(0.86)
+    assert scales.forget("realme") and scales.get("realme") is None and not scales.forget("realme")  # docs/57
 
 
 def test_a_hand_held_phone_s_jittery_gravity_still_settles() -> None:

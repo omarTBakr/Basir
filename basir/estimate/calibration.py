@@ -14,6 +14,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from typing import Any
 
 import numpy as np
 
@@ -74,12 +75,24 @@ class DepthScales:
         with self._lock:
             data = self._load()
             data[device] = {"scale": round(scale, 4), "distance_m": distance_m, "at": time.time()}
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w") as f:
-                    json.dump(data, f, indent=2)
-                os.replace(name, self.path)
-            except BaseException:
-                Path(name).unlink(missing_ok=True)
-                raise
+            self._write(data)
+
+    def forget(self, device: str) -> bool:
+        """Drop a phone's scale: it is asked to calibrate again on its next stream (docs/57)."""
+        with self._lock:
+            data = self._load()
+            if data.pop(device, None) is None:
+                return False
+            self._write(data)
+            return True
+
+    def _write(self, data: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=2)
+            os.replace(name, self.path)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise

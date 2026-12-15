@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from basir.api.dag import NODE_H, NODE_W, status_class
@@ -220,7 +220,8 @@ def build_progress(app: Any, now: float | None = None) -> dict[str, Any] | None:
         if snap is None:
             return {"state": "running", "percent": 0.0, "line": "Building: pausing the language model to free the GPU…"}
         snap = dict(snap, state="running") if snap.get("state") != "running" else snap
-        return {"state": "running", "percent": float(snap["percent"]), "line": describe(snap, now)}
+        shown = {"state": "running", "percent": float(snap["percent"]), "line": describe(snap, now)}
+        return shown | {"preview": int(snap.get("preview", 0))}
     ended = float(getattr(app.state, "map_rebuild_ended", 0.0)) or now
     if now - ended > BUILD_SHOWN_S:
         return None
@@ -231,12 +232,43 @@ def build_progress(app: Any, now: float | None = None) -> dict[str, Any] | None:
             why = str(task.exception())
         line = describe({"state": "failed", "message": why or "see outputs/rebuild/last.log", "home": True})
         return {"state": "failed", "percent": float(snap["percent"]) if snap else 0.0, "line": line}
-    return {"state": "passed", "percent": 1.0, "line": describe(snap) if snap else "Finished building."}
+    run_id = str((snap or {}).get("result", {}).get("run_id") or "")
+    line = describe(snap) if snap else "Finished building."
+    return {
+        "state": "passed",
+        "percent": 1.0,
+        "line": line,
+        "run_id": run_id,
+        "preview": int(snap.get("preview", 0)) if snap else 0,
+    }
 
 
 def map_rebuild_status(app: Any) -> str:
     shown = build_progress(app)
     return shown["line"] if shown else ""
+
+
+@router.get("/api/rebuild/progress")
+async def build_progress_json(request: Request) -> dict[str, Any]:
+    """The build as JSON for the 3D map's Building view (docs/57): {} when there is none."""
+    return build_progress(request.app) or {}
+
+
+@router.get("/api/rebuild/preview")
+async def build_preview(request: Request) -> Response:
+    """The room built so far (docs/57) as one binary points message, like a saved run's cloud."""
+    from basir.api.rgbd import pack_points
+    from basir.rebuild.progress import PREVIEW_FILE
+
+    path = request.app.state.settings.outputs_dir / PREVIEW_FILE
+    import numpy as np
+
+    try:
+        with np.load(path) as data:
+            body = pack_points(data["xyz"], data["rgb"])
+    except (FileNotFoundError, OSError, KeyError, ValueError) as e:
+        raise HTTPException(404, "nothing built yet") from e
+    return Response(body, media_type="application/octet-stream")
 
 
 @router.get("/partials/build", include_in_schema=False)

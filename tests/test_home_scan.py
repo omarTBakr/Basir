@@ -131,10 +131,14 @@ class HomeStore:
         self.sightings.append((len(self.sightings) + 1, session, label, (xyz[0], xyz[1], xyz[2])))
 
     async def objects(self, **_: Any) -> list[Any]:
-        return []
+        return list(self.saved)
+
+    async def delete_objects(self, ids: list[str]) -> int:
+        self.saved = [o for o in self.saved if o.id not in ids]
+        return len(ids)
 
     async def save_object(self, obj: Any) -> None:
-        self.saved.append(obj)
+        self.saved = [o for o in self.saved if o.id != obj.id] + [obj]
 
     async def mark_catalogued(self, kid: str) -> None:
         pass
@@ -213,6 +217,7 @@ def test_a_rebuilt_scan_becomes_the_home_room(tmp_path: Path) -> None:
     assert report.replaced == ["scan_phone_old"] and store.deleted == ["scan_phone_old"]
     assert report.detached == ["phone_p_1"] and store.sessions["phone_p_1"] == "phone_p_1"  # the old origin is gone
     assert store.objects_cleared == 1
+    assert report.objects == 1 and [o.label for o in store.saved] == ["cup"]  # the one-view chair is no object
 
 
 # --- joining it ---------------------------------------------------------------------------------------------------
@@ -271,6 +276,28 @@ def test_a_scan_records_and_done_starts_the_room_build(client: TestClient, monke
     assert json.loads((built[0][1] / "session.json").read_text())["walk"] == "scan"
 
 
+def test_a_scanning_phone_is_told_where_to_point_next(client: TestClient) -> None:
+    """docs/57: the phone's gyroscope and gravity give its heading; the hint arrives over the stream socket and a
+    robot can ask the Console for the same thing."""
+    from tests.test_scan_coverage import sensors
+
+    client.app.state.ingest.on_scan = lambda *a: 1.0  # type: ignore[attr-defined]
+    _, jpeg = cv2.imencode(".jpg", np.full((48, 64, 3), 120, np.uint8))
+    with client.websocket_connect("/ws/stream/scan-h") as ws:
+        ws.send_text(json.dumps({"type": "scan", "on": True}))
+        _until(ws, "scan", "scanning")
+        for i in range(25):  # 2.4 s turning 0 -> 72 degrees to the left
+            rotation, gravity = sensors(3.0 * i)
+            header = FrameHeader(seq=i, timestamp=10.0 + i * 0.1, rotation=rotation, gravity=gravity)
+            ws.send_bytes(encode_frame(header, jpeg.tobytes()))
+        hint = _until(ws, "scan_hint")
+        assert hint["key"] in ("turn", "hold", "start") and len(hint["sectors"]) == 12
+        robot = client.get("/api/scan/scan-h/hint").json()
+        assert robot["type"] == "scan_hint" and sum(robot["sectors"]) >= 2
+        ws.send_text(json.dumps({"type": "scan", "on": False}))
+    assert client.get("/api/scan/nobody/hint").status_code == 404
+
+
 def test_a_scan_too_short_builds_nothing(client: TestClient) -> None:
     built: list[Any] = []
     client.app.state.ingest.on_scan = lambda *a: built.append(a) or 1.0  # type: ignore[attr-defined]
@@ -294,7 +321,8 @@ def test_the_build_s_progress_is_weighed_by_stage_and_told_in_one_line(tmp_path:
     halfway = percent_of("vggt", 5, 10, True)
     assert percent_of("depth", 10, 10, True) < halfway < percent_of("vggt", 10, 10, True)
     assert percent_of("objects", 4, 4, True) == pytest.approx(1.0)
-    assert percent_of("fuse", 1, 1, False) == pytest.approx(1.0)  # no home stages in a plain rebuild
+    assert percent_of("mesh", 1, 1, False) == pytest.approx(1.0)  # no home stages in a plain rebuild
+    assert percent_of("fuse", 1, 1, False) < percent_of("mesh", 1, 2, False)  # the solid room after the cloud
     path = tmp_path / "rebuild" / "progress.json"
     progress = Progress(path, "phone_p_1", home=True)
     progress.started -= 120  # two minutes in
@@ -318,8 +346,9 @@ def test_the_console_banner_follows_the_build(client: TestClient, monkeypatch: p
     async def run(self: GpuHandover, command: list[str]) -> int:
         progress = Progress(client.app.state.settings.outputs_dir / PROGRESS_FILE, "phone_p_1", True)  # type: ignore[attr-defined]
         progress.step("objects", 3, 10)
+        progress.preview(np.zeros((5, 3)), np.full((5, 3), 200))  # docs/57: the room so far
         await release.wait()
-        progress.passed("The room is ready: 12 views and 3 things found in it.")
+        progress.passed("The room is ready: 12 views and 3 things found in it.", {"run_id": "ab" * 16})
         return 0
 
     monkeypatch.setattr(GpuHandover, "run", run)
@@ -332,6 +361,10 @@ def test_the_console_banner_follows_the_build(client: TestClient, monkeypatch: p
             break
         time.sleep(0.05)
     assert "<progress" in banner and "(3 of 10)" in banner and "Finding the things" in banner
+    assert 'href="/map?source=building"' in banner  # Watch it build
+    shown = client.get("/api/rebuild/progress").json()
+    assert shown["state"] == "running" and shown["preview"] == 1
+    assert len(client.get("/api/rebuild/preview").content) > 5 * 15  # 5 points: xyz float32 + rgb
     from basir.api.ingest import create_ingest_app
 
     with TestClient(create_ingest_app(client.app), base_url="http://192.168.1.20:18001") as phone:  # type: ignore[arg-type]
@@ -339,7 +372,22 @@ def test_the_console_banner_follows_the_build(client: TestClient, monkeypatch: p
     client.portal.call(release.set)  # type: ignore[union-attr]
     task = client.app.state.map_rebuild_task  # type: ignore[attr-defined]
     client.portal.call(lambda: asyncio.wait_for(asyncio.shield(task), 5))  # type: ignore[union-attr]
-    assert "The room is ready: 12 views" in client.get("/partials/build").text
+    done = client.get("/partials/build").text
+    assert "The room is ready: 12 views" in done and f'href="/map?run={"ab" * 16}"' in done  # Open the room in 3D
+
+
+def test_a_saved_room_s_mesh_is_served_as_is(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from basir.api import mapping
+
+    monkeypatch.setattr(mapping, "_load_run_mesh", lambda uri, run_id: b"ply\nformat binary_little_endian 1.0\n")
+    assert client.get(f"/api/map/runs/{'ab' * 16}/mesh").content.startswith(b"ply")
+    assert client.get("/api/map/runs/not-a-run/mesh").status_code == 404
+
+    def missing(uri: str, run_id: str) -> bytes:
+        raise FileNotFoundError("no mesh.ply")
+
+    monkeypatch.setattr(mapping, "_load_run_mesh", missing)
+    assert client.get(f"/api/map/runs/{'cd' * 16}/mesh").status_code == 404
 
 
 # --- every end of a scan builds (docs/57) --------------------------------------------------------------------------
@@ -392,3 +440,71 @@ def test_a_scan_whose_phone_left_is_built_unless_it_comes_back(
         time.sleep(0.3)
     time.sleep(0.9)  # left for good: built after the grace
     assert len(built) == 1 and built[0][0] == "scan-d" and built[0][2] == 4
+
+
+# --- phone and laptop in step during a build (docs/57) ------------------------------------------------------------
+
+
+def test_a_phone_on_the_phone_port_is_refused_while_the_room_is_built(client: TestClient) -> None:
+    """The first live scan's phone reconnected mid-build: the flag was read from the phone app, not the Console."""
+    from starlette.websockets import WebSocketDisconnect
+
+    from basir.api.ingest import create_ingest_app
+
+    client.app.state.rebuilding = True  # type: ignore[attr-defined]
+    try:
+        phone = TestClient(create_ingest_app(client.app), base_url="http://192.168.1.20:18001")  # type: ignore[arg-type]
+        late = "ws://192.168.1.20:18001/ws/stream/late-phone"  # a LAN host header, as a real phone sends
+        with phone, pytest.raises(WebSocketDisconnect) as refused, phone.websocket_connect(late):
+            pass
+        assert refused.value.code == 1013 and "building" in refused.value.reason
+    finally:
+        client.app.state.rebuilding = False  # type: ignore[attr-defined]
+
+
+def test_scanning_or_recording_is_refused_while_the_room_is_built(client: TestClient) -> None:
+    with client.websocket_connect("/ws/stream/busy-a") as ws:
+        client.app.state.rebuilding = True  # type: ignore[attr-defined]
+        try:
+            ws.send_text(json.dumps({"type": "scan", "on": True}))
+            assert "being built" in _until(ws, "scan", "error")["error"]
+            ws.send_text(json.dumps({"type": "record", "on": True}))
+            assert "being built" in _until(ws, "recording")["error"]
+        finally:
+            client.app.state.rebuilding = False  # type: ignore[attr-defined]
+
+
+def test_the_done_button_is_not_inside_the_guidance_panel() -> None:
+    html = (Path(__file__).resolve().parent.parent / "basir/api/phone/index.html").read_text()
+    guide = html[
+        html.index('<section id="guide-arrows"') : html.index("</section>", html.index('<section id="guide-arrows"'))
+    ]
+    assert 'id="scan-done"' in html and 'id="scan-done"' not in guide
+
+
+# --- calibration first, once per phone (docs/57) ------------------------------------------------------------------
+
+
+def test_an_uncalibrated_phone_must_measure_before_scanning(client: TestClient) -> None:
+    from types import SimpleNamespace
+
+    state = client.app.state.ingest  # type: ignore[attr-defined]
+    with client.websocket_connect("/ws/stream/cal-a") as ws:
+        ws.send_bytes(_frame(0))
+        time.sleep(0.2)
+        state.estimators["cal-a"] = SimpleNamespace(calibrated=False, depth_scale=1.0)
+        try:
+            ws.send_text(json.dumps({"type": "scan", "on": True}))
+            refused = _until(ws, "scan", "error")
+            assert refused["calibrate"] and "calibrate" in refused["error"]
+            ws.send_text(json.dumps({"type": "calibration_status"}))
+            assert _until(ws, "calibration")["required"] is True
+        finally:
+            state.estimators.pop("cal-a", None)
+
+
+def test_the_console_can_make_a_phone_calibrate_again(client: TestClient) -> None:
+    scales = client.app.state.depth_scales  # type: ignore[attr-defined]
+    scales.set("cal-b", 1.25, 2.0)
+    page = client.post("/api/devices/cal-b/calibration/forget").text
+    assert scales.get("cal-b") is None and "Paired" in page

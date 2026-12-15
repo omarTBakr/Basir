@@ -186,6 +186,11 @@ class Settings(BaseModel):
         description="With SEPARATE_SESSIONS off: colour-only sessions join this world by relocalisation (the first one"
         " claims it); '' = off",
     )
+    require_calibration: bool = Field(
+        default=True,
+        description="A colour-only phone must measure its depth scale once (Calibrate distance) before anything it"
+        " streams is kept; the scale is saved per phone, so it is asked only once (docs/57)",
+    )
     home_from_scan: bool = Field(
         default=True,
         description="Once a room has been scanned (docs/57), colour-only sessions join it by relocalisation even with"

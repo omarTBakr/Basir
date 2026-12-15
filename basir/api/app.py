@@ -94,7 +94,9 @@ def _colour_only_estimator(
     hfov_deg: float,
     scales: DepthScales,
     chain: bool = True,
+    require_calibration: bool = False,
 ) -> ColourOnlyEstimator:
+    saved = scales.get(device)
     return ColourOnlyEstimator(
         device,
         session,
@@ -104,10 +106,11 @@ def _colour_only_estimator(
         depth_width=depth_width,
         hfov_deg=hfov_deg,
         relocalise=relocalise,
-        depth_scale=scales.get(device) or 1.0,
+        depth_scale=saved or 1.0,
         on_calibrated=lambda d, scale, distance: scales.set(d, scale, distance),
         chain=chain,
         ration_depth=True,  # docs/55: track every frame, depth only for the frames the tracker keeps
+        calibrated=saved is not None or not require_calibration,  # docs/57: measured once per phone, then kept
     )
 
 
@@ -185,6 +188,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 hfov_deg=settings.estimate_hfov_deg,
                 scales=app.state.depth_scales,
                 chain=settings.estimate_chain_segments,
+                require_calibration=settings.require_calibration,
             )
         catalogue = None
         if memory is not None and settings.catalogue:

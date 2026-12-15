@@ -23,13 +23,15 @@ import numpy as np
 from basir.core.geometry import depth_to_points, transform_points
 from basir.core.types import Frame
 from basir.rebuild.geometry import (
+    MIN_DEPTH_M,
+    ChunkJoiner,
     ChunkResult,
     chunk_starts,
     free_space_violations,
     gravity_rotation,
-    join_chunks,
     metric_scale,
     umeyama,
+    unproject,
 )
 from basir.spatial.live_map import VoxelMap
 
@@ -76,6 +78,7 @@ class RebuildReport:
     violations: float
     peak_gib: float = 0.0
     segments: list[SegmentOffset] = field(default_factory=list)
+    triangles: int = 0  # docs/57: the solid room's mesh (0 = none)
 
 
 @dataclass
@@ -89,6 +92,7 @@ class Rebuilt:
     # the intrinsics for that size
     depths: list[np.ndarray] = field(default_factory=list)
     intrinsics: list[np.ndarray] = field(default_factory=list)
+    mesh: Any = None  # docs/57: the solid room (open3d TriangleMesh), None when not made
 
 
 def read_estimated(root: Path) -> dict[float, Estimated]:
@@ -128,6 +132,67 @@ def fuse(
         colour = cv2.resize(rgb, (d.shape[1], d.shape[0]), interpolation=cv2.INTER_AREA)[rows, cols]
         vmap.insert(transform_points(pose, points), colour)
     return vmap.points()
+
+
+PREVIEW_VOXEL_M = 0.05
+PREVIEW_MAX_POINTS = 400_000
+PREVIEW_EVERY_S = 10.0  # the Console reloads the preview when it changes: not more often than this
+PREVIEW_STRIDE = 6  # one depth pixel in this many per row and column
+
+
+class BuildPreview:
+    """The room as far as it is built (docs/57): each newly placed frame's confident depth as points in model units,
+    turned into metres and upright with what is known so far (the final fit can still shift it a little)."""
+
+    def __init__(
+        self,
+        joiner: ChunkJoiner,
+        rgbs: list[np.ndarray],
+        reference: list[np.ndarray],
+        ups: list[np.ndarray] | None,
+    ) -> None:
+        self.joiner, self.rgbs, self.reference, self.ups = joiner, rgbs, reference, ups
+        self.xyz: list[np.ndarray] = []
+        self.rgb: list[np.ndarray] = []
+        self.ratios: list[float] = []
+        self.placed: list[int] = []
+
+    def add(self, frames: list[int]) -> None:
+        j = self.joiner
+        for i in frames:
+            depth, conf, k, pose = j.depths[i], j.confidence[i], j.intrinsics[i], j.poses[i]
+            assert depth is not None and conf is not None and k is not None and pose is not None
+            ref = cv2.resize(self.reference[i], (depth.shape[1], depth.shape[0]), interpolation=cv2.INTER_NEAREST)
+            ok = (ref > MIN_DEPTH_M) & (ref < FAR_M) & (depth > 0)
+            if ok.sum() > 100:
+                self.ratios.append(float(np.median(ref[ok] / depth[ok])))
+            mask = (conf >= np.quantile(conf, DROP_UNSURE)) & (depth > 0)
+            grid = np.zeros_like(mask)
+            grid[::PREVIEW_STRIDE, ::PREVIEW_STRIDE] = True
+            mask &= grid
+            colour = cv2.resize(self.rgbs[i], (depth.shape[1], depth.shape[0]), interpolation=cv2.INTER_AREA)
+            self.xyz.append(unproject(depth, k, pose, mask).astype(np.float32))
+            self.rgb.append(colour[mask])
+            self.placed.append(i)
+
+    def cloud(self) -> tuple[np.ndarray, np.ndarray]:
+        """(xyz metres +Y up, rgb uint8) voxel-thinned; empty before any frame has depth to compare."""
+        if not self.xyz or not self.ratios:
+            return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint8)
+        xyz = np.concatenate(self.xyz) * float(np.median(self.ratios))
+        if self.ups is not None:
+            poses = [self.joiner.poses[i] for i in self.placed]
+            turn, _ = gravity_rotation(poses, [self.ups[i] for i in self.placed])  # type: ignore[arg-type]
+            xyz = xyz @ turn.T
+        return thinned(xyz, np.concatenate(self.rgb))
+
+
+def thinned(xyz: np.ndarray, rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """One point per 5 cm cell, at most PREVIEW_MAX_POINTS: light enough to send to the browser every few seconds."""
+    _, first = np.unique(np.floor(xyz / PREVIEW_VOXEL_M).astype(np.int64), axis=0, return_index=True)
+    if len(first) > PREVIEW_MAX_POINTS:
+        first = np.random.default_rng(0).choice(first, PREVIEW_MAX_POINTS, replace=False)
+    return xyz[first].astype(np.float32), rgb[first].astype(np.uint8)
 
 
 def segment_offsets(
@@ -179,23 +244,33 @@ def rebuild_frames(
     chunk: int = 24,
     overlap: int = 8,
     progress: Callable[[str, int, int], None] | None = None,
+    make_mesh: bool = True,
+    preview: Callable[[np.ndarray, np.ndarray], None] | None = None,
 ) -> Rebuilt:
     """The walk's frames through the model in chunks, joined, in metres, upright, fused and scored; `progress`
-    (stage, done, total) after each chunk (docs/57)."""
+    (stage, done, total) after each chunk, `preview` (xyz, rgb) of the room so far every few seconds (docs/57)."""
     step = progress or (lambda stage, done, total: None)
     estimated = estimated or {}
     started = time.monotonic()
     rgbs = [f.rgb for f in frames]
-    chunks = []
+    joiner = ChunkJoiner(len(frames))
+    all_ups = [estimated[f.timestamp].up for f in frames if f.timestamp in estimated]
+    shown = BuildPreview(joiner, rgbs, reference, all_ups if len(all_ups) == len(frames) else None)
+    last_preview = time.monotonic()
     starts = chunk_starts(len(frames), chunk, overlap)
     step("vggt", 0, len(starts))
     for n, s in enumerate(starts):
         idx = list(range(s, min(len(frames), s + chunk)))
-        chunks.append(model([rgbs[i] for i in idx], idx))
+        placed = joiner.add(model([rgbs[i] for i in idx], idx))
         logger.info("Chunk %d/%d: frames %d-%d", n + 1, len(starts), idx[0], idx[-1])
+        if preview is not None:
+            shown.add(placed)
+            if time.monotonic() - last_preview >= PREVIEW_EVERY_S or n == len(starts) - 1:
+                preview(*shown.cloud())
+                last_preview = time.monotonic()
         step("vggt", n + 1, len(starts))
     step("fuse", 0, 1)
-    joined = join_chunks(len(frames), chunks)
+    joined = joiner.joined()
     sized = [
         cv2.resize(ref, (d.shape[1], d.shape[0]), interpolation=cv2.INTER_NEAREST)
         for ref, d in zip(reference, joined.depths, strict=True)
@@ -214,6 +289,14 @@ def rebuild_frames(
         poses.append(upright @ p)
         depths.append(np.where(conf >= np.quantile(conf, DROP_UNSURE), depth * metres, 0.0).astype(np.float32))
     xyz, rgb = fuse(depths, joined.intrinsics, poses, rgbs)
+    if preview is not None and len(xyz):
+        preview(*thinned(xyz, rgb))  # the finished cloud replaces the rough one while the solid room is made
+    mesh = None
+    if make_mesh:  # docs/57: the solid room, straight from the posed depth maps (TSDF)
+        from basir.rebuild.mesh import tsdf_mesh
+
+        step("mesh", 0, len(depths))
+        mesh = tsdf_mesh(depths, joined.intrinsics, poses, rgbs, lambda done, total: step("mesh", done, total))
     checks = [(d, k, p) for d, k, p in zip(depths, joined.intrinsics, poses, strict=True)][::CHECK_EVERY]
     timestamps = [f.timestamp for f in frames]
     report = RebuildReport(
@@ -230,7 +313,10 @@ def rebuild_frames(
         violations=round(free_space_violations(xyz, checks), 4),
         segments=segment_offsets(timestamps, poses, estimated),
     )
-    return Rebuilt(report, timestamps, poses, xyz, rgb, [d.astype(np.float16) for d in depths], list(joined.intrinsics))
+    if mesh is not None:
+        report.triangles = len(mesh.triangles)
+    half = [d.astype(np.float16) for d in depths]
+    return Rebuilt(report, timestamps, poses, xyz, rgb, half, list(joined.intrinsics), mesh)
 
 
 def rebuild_recording(
@@ -240,6 +326,7 @@ def rebuild_recording(
     chunk: int = 24,
     overlap: int = 8,
     progress: Callable[[str, int, int], None] | None = None,
+    preview: Callable[[np.ndarray, np.ndarray], None] | None = None,
 ) -> Rebuilt:
     """A datasets/phone_* recording: the frames its tracker posed (all frames if it has no estimate)."""
     from basir.estimate.offline import load_frames
@@ -251,7 +338,7 @@ def rebuild_recording(
     if len(frames) < 2:
         raise ValueError(f"{root.name} has fewer than 2 frames to rebuild")
     reference = reference_depths(frames, root, settings, progress)
-    return rebuild_frames(root.name, frames, reference, model, estimated, chunk, overlap, progress)
+    return rebuild_frames(root.name, frames, reference, model, estimated, chunk, overlap, progress, preview=preview)
 
 
 def write_outputs(rebuilt: Rebuilt, folder: Path) -> dict[str, Path]:
@@ -270,4 +357,8 @@ def write_outputs(rebuilt: Rebuilt, folder: Path) -> dict[str, Path]:
     ]
     poses.write_text("\n".join(lines) + "\n")
     report.write_text(json.dumps(asdict(rebuilt.report), indent=2))
-    return {"ply": ply, "poses": poses, "report": report}
+    files = {"ply": ply, "poses": poses, "report": report}
+    if rebuilt.mesh is not None and len(rebuilt.mesh.triangles):  # docs/57: the solid room next to the cloud
+        files["mesh"] = folder / "mesh.ply"
+        o3d.io.write_triangle_mesh(files["mesh"], rebuilt.mesh, write_ascii=False, compressed=False)
+    return files

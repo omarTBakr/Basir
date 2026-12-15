@@ -83,7 +83,9 @@
     if (["hearing", "thinking", "speaking"].includes(askState)) pendingSay = text;  // said when Basir is done
     else sayNow(text);
   }
-  window.BasirWarn = { warnAloud, BUZZ };
+  // said without a buzz, after Basir's own voice (the scan's hints, docs/57)
+  const say = (text) => { if (["hearing", "thinking", "speaking"].includes(askState)) pendingSay = text; else sayNow(text); };
+  window.BasirWarn = { warnAloud, BUZZ, say };
 
   // ---- battery and CPU load (Chrome on Android) ----------------------------------------
   let battery = null, pressure = null, saidLow = false, saidHot = false;
@@ -183,6 +185,11 @@
   }
 
   async function ready() {
+    // docs/57: a room build has the laptop's GPU: show its progress, not the Start buttons, until it ends
+    try {
+      const b = await (await fetch("/build", { cache: "no-store" })).json();
+      if (b.state === "running") return building(b.line);
+    } catch (e) { /* an older laptop: no /build */ }
     show("ready");
     $("s-ask").hidden = false;  // asking works once paired, streaming or not (phone/ask.js)
     let ar = false;
@@ -223,7 +230,7 @@
         if (m.type === "owner" || m.type === "owner_enrolled") onOwner(m);
         if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
         // the guided walk (phone/walk.js) and the People sheet (phone/people.js) listen to their own replies
-        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply", "scan"].includes(m.type)) {
+        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply", "scan", "scan_hint"].includes(m.type)) {
           window.dispatchEvent(new CustomEvent("basir-stream-message", { detail: m }));
         }
       };
@@ -235,6 +242,7 @@
           store.del("basir-token");
           return fail("The laptop no longer knows this phone, or its token expired. Tap Try again to pair it again.");
         }
+        if (e.code === 1013 && /building/.test(e.reason || "")) { stop(); return building(t("scan-building-title")); }  // docs/57
         if (e.code === 4001) { stop(); return fail("This phone connected again from another tab or page, which took over the stream."); }
         if (!streaming()) { stop(); return fail(`The connection closed (${e.code}). Tap Try again.`); }
         reconnect();  // Wi-Fi dropped or the laptop restarted: keep the camera running and retry
@@ -312,6 +320,9 @@
     setStreamText(statusLine());
     placeSettings(true);
     $("overlay").classList.toggle("camera", kind === "camera");
+    if (kind === "camera") {  // docs/57: is this phone calibrated? (the laptop knows once its first frame arrived)
+      for (const ms of [1500, 4000]) setTimeout(() => { if (ws && ws.readyState === 1 && mode === "camera") ws.send(JSON.stringify({ type: "calibration_status" })); }, ms);
+    }
     setTimeout(startFront, 1500);  // docs/42: once the back camera runs
     $("overlay-flip").hidden = kind !== "camera";  // docs/43: AR owns the back camera
     $("overlay").hidden = false;
@@ -326,7 +337,21 @@
     $("cal-status").textContent = t("cal-busy");
     ws.send(JSON.stringify({ type: "calibrate", distance_m: distance }));
   });
+  // docs/57: a phone never calibrated must measure once before anything it streams is kept: the calibration
+  // section moves onto a full-screen card (no skip) and back into Settings once the scale is saved
+  function requireCalibration(on) {
+    const card = $("cal-required"), section = $("calibration");
+    if (on) { $("cal-required-slot").appendChild(section); section.hidden = false; card.hidden = false; $("cal-distance").focus(); }
+    else if (!card.hidden) { $("calibration-home").after(section); section.hidden = mode !== "camera"; card.hidden = true; }
+  }
+  window.BasirCalibration = { require: () => requireCalibration(true), needed: () => !$("cal-required").hidden };
   function onCalibration(m) {
+    if (m.required) { requireCalibration(true); return; }
+    if (m.ok && m.scale && !$("cal-required").hidden) {
+      requireCalibration(false);
+      $("cal-status").textContent = t("cal-saved");
+      sayNow(t("cal-saved"));
+    }
     $("cal-measure").disabled = false;
     if (m.ok && m.scale) {
       const was = m.was !== undefined && m.was !== null ? ` (${t("cal-was")} ${Number(m.was).toFixed(2)})` : "";
@@ -1026,6 +1051,7 @@
   }
 
   function stop() {
+    requireCalibration(false);
     const socket = ws; ws = null;
     if (socket) {
       // docs/57: Stop during a room scan ends the scan, which builds the room, like Done

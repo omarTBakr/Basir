@@ -15,10 +15,57 @@ const CAMERA_WAIT_MS = 15000, REPLY_WAIT_MS = 5000;
 
 let scanning = false, starting = false, replyTimer = null;
 
+// ---- where to point next (docs/57): {"type": "scan_hint", key, turn_deg (+ right), covered, ready, sectors, yaw,
+// floor} from the laptop once a second when it changes; shown on a card, the arrow turned by turn_deg, said aloud
+// when the advice changes (at most every SAY_EVERY_MS) ----
+const SAY_EVERY_MS = 4000, SVG = "http://www.w3.org/2000/svg";
+let lastSaid = "", saidAt = 0;
+const SLICE = (() => {  // a 30-degree slice of a ring centred on "up", turned into place per sector
+  const a0 = -15 * Math.PI / 180, a1 = 15 * Math.PI / 180, r0 = 26, r1 = 46;
+  const p = (r, a) => `${(r * Math.sin(a)).toFixed(2)},${(-r * Math.cos(a)).toFixed(2)}`;
+  return `M${p(r0, a0)} L${p(r1, a0)} A${r1},${r1} 0 0 1 ${p(r1, a1)} L${p(r0, a1)} A${r0},${r0} 0 0 0 ${p(r0, a0)} Z`;
+})();
+function drawRing(m) {
+  const g = $("scan-sectors");
+  if (!g.childElementCount) for (let i = 0; i < 12; i++) { const s = document.createElementNS(SVG, "path"); s.setAttribute("d", SLICE); g.appendChild(s); }
+  // sector i spans 30i..30i+30 degrees counter-clockwise from the first heading; the ring is drawn with the way the
+  // camera looks now at the top, so a slice to the left of the top is to the user's left
+  const yaw = Number(m.yaw) || 0;
+  [...g.children].forEach((s, i) => {
+    s.classList.toggle("seen", !!(m.sectors || [])[i]);
+    s.setAttribute("transform", `rotate(${(yaw - (i * 30 + 15)).toFixed(1)})`);
+  });
+  $("scan-floor").classList.toggle("seen", !!m.floor);
+  const arrow = $("scan-arrow");
+  arrow.classList.toggle("none", m.turn_deg == null);
+  if (m.turn_deg != null) arrow.style.transform = `rotate(${Math.max(-180, Math.min(180, m.turn_deg))}deg)`;
+}
+function hintText(m) {
+  if (m.key === "turn") return t(m.turn_deg > 0 ? "scan-hint-turn-right" : "scan-hint-turn-left");
+  const key = `scan-hint-${m.key}`, text = t(key);
+  return text === key ? m.say : text;
+}
+function onHint(m) {
+  if (!scanning) return;
+  $("scan-hint").hidden = false;
+  drawRing(m);
+  const text = hintText(m);
+  $("scan-hint-text").textContent = text;
+  $("scan-covered").textContent = `${Math.round((m.covered || 0) * 100)} % ${t("scan-covered")}`;
+  $("scan-done").classList.toggle("ready", !!m.ready);
+  if (text !== lastSaid && Date.now() - saidAt >= SAY_EVERY_MS && window.BasirWarn?.say) {
+    lastSaid = text; saidAt = Date.now();
+    window.BasirWarn.say(text);
+    if (m.key === "slow" || m.key === "lost") vibrate([120, 60, 120]);
+  }
+}
+function hideHint() { $("scan-hint").hidden = true; $("scan-done").classList.remove("ready"); lastSaid = ""; }
+
 function status(text) { $("scan-status").textContent = text || ""; }
 function show() {
   $("scan-start").disabled = scanning || starting;
   $("scan-done").hidden = !scanning;
+  if (!scanning) hideHint();
 }
 
 async function streamReady() {  // the camera streaming and the laptop's socket open
@@ -52,6 +99,7 @@ $("scan-done").addEventListener("click", () => {
 
 window.addEventListener("basir-stream-message", (ev) => {
   const m = ev.detail;
+  if (m.type === "scan_hint") return onHint(m);
   if (m.type !== "scan") return;
   clearTimeout(replyTimer);
   if (m.state === "scanning") {
@@ -62,7 +110,11 @@ window.addEventListener("basir-stream-message", (ev) => {
     const text = `${t("scan-building")} ${m.minutes || 10} ${t("minutes")}.`;
     status(text);
     stream()?.building(text);
-  } else { scanning = false; status(m.state === "too_short" ? t("scan-too-short") : (m.error || t("scan-too-short"))); }
+  } else {
+    scanning = false;
+    status(m.state === "too_short" ? t("scan-too-short") : (m.error || t("scan-too-short")));
+    if (m.calibrate && window.BasirCalibration) { $("close-settings").click(); window.BasirCalibration.require(); }  // docs/57
+  }
   show();
 });
 window.addEventListener("basir-stream", (ev) => { if (!ev.detail.on) { scanning = false; show(); } });
