@@ -276,6 +276,28 @@ def test_a_scan_records_and_done_starts_the_room_build(client: TestClient, monke
     assert json.loads((built[0][1] / "session.json").read_text())["walk"] == "scan"
 
 
+def test_a_scanning_phone_is_told_where_to_point_next(client: TestClient) -> None:
+    """docs/57: the phone's gyroscope and gravity give its heading; the hint arrives over the stream socket and a
+    robot can ask the Console for the same thing."""
+    from tests.test_scan_coverage import sensors
+
+    client.app.state.ingest.on_scan = lambda *a: 1.0  # type: ignore[attr-defined]
+    _, jpeg = cv2.imencode(".jpg", np.full((48, 64, 3), 120, np.uint8))
+    with client.websocket_connect("/ws/stream/scan-h") as ws:
+        ws.send_text(json.dumps({"type": "scan", "on": True}))
+        _until(ws, "scan", "scanning")
+        for i in range(25):  # 2.4 s turning 0 -> 72 degrees to the left
+            rotation, gravity = sensors(3.0 * i)
+            header = FrameHeader(seq=i, timestamp=10.0 + i * 0.1, rotation=rotation, gravity=gravity)
+            ws.send_bytes(encode_frame(header, jpeg.tobytes()))
+        hint = _until(ws, "scan_hint")
+        assert hint["key"] in ("turn", "hold", "start") and len(hint["sectors"]) == 12
+        robot = client.get("/api/scan/scan-h/hint").json()
+        assert robot["type"] == "scan_hint" and sum(robot["sectors"]) >= 2
+        ws.send_text(json.dumps({"type": "scan", "on": False}))
+    assert client.get("/api/scan/nobody/hint").status_code == 404
+
+
 def test_a_scan_too_short_builds_nothing(client: TestClient) -> None:
     built: list[Any] = []
     client.app.state.ingest.on_scan = lambda *a: built.append(a) or 1.0  # type: ignore[attr-defined]

@@ -103,6 +103,19 @@ async def recordings(request: Request) -> dict[str, Any]:
     }
 
 
+@router.get("/api/scan/{device_id}/hint")
+async def scan_hint(request: Request, device_id: str) -> dict[str, Any]:
+    """Where a scanning device should point or go next (docs/57), the same JSON the phone gets: a robot turns by
+    `turn_deg` (+ right) and walks when `key` is "walk". 404 when that device is not scanning."""
+    if not valid_device_id(device_id):
+        raise HTTPException(404, "invalid device id")
+    coverage = request.app.state.ingest.coverage.get(device_id)
+    if coverage is None:
+        raise HTTPException(404, f"{device_id} is not scanning")
+    hint: dict[str, Any] = coverage.hint()
+    return hint
+
+
 @router.get("/partials/devices")
 async def devices_partial(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "partials/devices.html", _context(request))

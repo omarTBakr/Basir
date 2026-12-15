@@ -80,7 +80,9 @@
     if (["hearing", "thinking", "speaking"].includes(askState)) pendingSay = text;  // said when Basir is done
     else sayNow(text);
   }
-  window.BasirWarn = { warnAloud, BUZZ };
+  // said without a buzz, after Basir's own voice (the scan's hints, docs/57)
+  const say = (text) => { if (["hearing", "thinking", "speaking"].includes(askState)) pendingSay = text; else sayNow(text); };
+  window.BasirWarn = { warnAloud, BUZZ, say };
 
   // ---- battery and CPU load (Chrome on Android) ----------------------------------------
   let battery = null, pressure = null, saidLow = false, saidHot = false;
@@ -225,7 +227,7 @@
         if (m.type === "owner" || m.type === "owner_enrolled") onOwner(m);
         if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
         // the guided walk (phone/walk.js) and the People sheet (phone/people.js) listen to their own replies
-        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply", "scan"].includes(m.type)) {
+        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply", "scan", "scan_hint"].includes(m.type)) {
           window.dispatchEvent(new CustomEvent("basir-stream-message", { detail: m }));
         }
       };

@@ -50,6 +50,7 @@ from basir.guidance.reacquire import LiveFrame, Target
 from basir.guidance.session import Trust, TrustLevel
 from basir.ingest.recorder import RecordedFrame, SessionRecorder, new_session_id, valid_session_id
 from basir.ingest.walks import WALK_NAME, clean_mark, load_walks
+from basir.scan.coverage import ScanCoverage
 from basir.spatial.directions import POSE_MAX_AGE_S, CurrentPose
 from basir.spatial.walked import Trail
 
@@ -72,6 +73,7 @@ def rebuilding(websocket: WebSocket) -> bool:
     return bool(getattr(owner.state, "rebuilding", False))
 
 
+HINT_EVERY_S = 1.0  # docs/57: the scan hint is reconsidered this often (sent only when it changed)
 SCAN_WALK = "scan"  # the recording's walk name for a room scan (session.json), docs/57
 SCAN_MIN_FRAMES = 60  # fewer and the room cannot be built: say so and build nothing
 REPLACED = 4001  # a newer, authenticated connection from the same phone took over
@@ -114,6 +116,7 @@ class IngestState:
     on_scan: Callable[[str, Path, int], float] | None = None
     scan_grace_s: float = 60.0  # a scan whose phone left is built if it does not come back within this
     scan_waits: dict[str, asyncio.Task[Any]] = field(default_factory=dict)  # by device
+    coverage: dict[str, ScanCoverage] = field(default_factory=dict)  # docs/57: a scanning phone's guidance, by device
 
     def end_scan(self, device: str, root: Path, frames: int) -> tuple[str, float]:
         """A room scan ended (Done, Stop, or its phone gone): build the room, or say it is too short (docs/57)."""
@@ -449,6 +452,7 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     estimator: ColourOnlyEstimator | None = None
     estimator_task: asyncio.Task[None] | None = None
     origins = OriginSessions(memory_session)  # an AR restart (new origin) gets its own memory session
+    hint_at, last_hint = 0.0, None
     try:
         while True:
             message = await websocket.receive()
@@ -497,6 +501,19 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                         header.rotation,
                     )
                 )
+            if (coverage := state.coverage.get(device)) is not None:  # docs/57: where to point next while scanning
+                if recorder is None or recorder.walk != SCAN_WALK:
+                    state.coverage.pop(device, None)
+                else:
+                    coverage.look(header.timestamp, header.rotation, header.gravity)
+                    if estimator is not None and estimator.lost_since is not None:
+                        coverage.tracked(header.timestamp, None)
+                    if header.timestamp - hint_at >= HINT_EVERY_S:
+                        hint_at = header.timestamp
+                        hint = coverage.hint(header.timestamp)
+                        if hint != last_hint:
+                            last_hint = hint
+                            await websocket.send_text(json.dumps(hint))
             if needs_estimate(frame) and state.estimate is not None:
                 if estimator is None:
                     sink = functools.partial(_fan_out, state)
@@ -626,6 +643,8 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
         )
         if not gyro:
             state.trails.setdefault(frame.device, Trail()).add(world, session, state.poses[frame.device].pose[:3, 3])
+            if header.estimated and (coverage := state.coverage.get(frame.device)) is not None:
+                coverage.tracked(header.timestamp, state.poses[frame.device].pose[:3, 3], header.up)
         if (recorder := state.recordings.get(frame.device)) is not None and header.estimated and not gyro:
             recorder.estimated(header.timestamp, session, header.pose, header.intrinsics, header.up)
         if state.guidance is not None:
@@ -922,6 +941,7 @@ async def _scan(websocket: WebSocket, state: IngestState, device: str, on: bool)
             reply = {"type": "scan", "state": "error", "error": status["error"]} if status.get("error") else {}
             if not reply:
                 reply = {"type": "scan", "state": "scanning", "folder": status["folder"]}
+                state.coverage.setdefault(device, ScanCoverage())  # kept when a scan resumes after a drop
                 await websocket.send_text(json.dumps(status))  # the record button and REC dot follow it too
         await websocket.send_text(json.dumps(reply))
         return
