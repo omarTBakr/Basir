@@ -25,7 +25,7 @@ from basir.api.framebus import QueuedFrame
 from basir.api.rgbd import decode_depth
 from basir.core.geometry import WEBXR_UP
 from basir.core.priority import GUIDANCE, WORKER_CALLER
-from basir.guidance.reacquire import LiveFrame, Perception, Reacquirer, Target, Tracker
+from basir.guidance.reacquire import LOOKS_MIN, LiveFrame, Looks, Perception, Reacquirer, Target, Tracker
 from basir.guidance.session import GuidanceSession, Route, Trust
 from basir.spatial.heading import Heading
 
@@ -48,6 +48,7 @@ class GuidanceOptions:
     det_min: float = 0.35
     confirm_checks: int = 2
     total_check_hz: float = 4.0  # all guided phones together; past it each one's checks slow down (docs/31)
+    looks_min: float = LOOKS_MIN  # docs/56: a box this much like the stored picture is the object
 
     @classmethod
     def from_settings(cls, settings: Any) -> GuidanceOptions:
@@ -60,6 +61,7 @@ class GuidanceOptions:
             track_s=settings.guidance_track_s,
             det_min=settings.locate_det_min,
             total_check_hz=settings.guidance_total_check_hz,
+            looks_min=settings.guidance_looks_min,
         )
 
 
@@ -107,8 +109,10 @@ class GuidanceManager:
         options: GuidanceOptions | None = None,
         route_for: Callable[[str], Route | None] | None = None,
         trust_for: Callable[[str], Trust | None] | None = None,
+        looks: Looks | None = None,
     ) -> None:
         self.perception = perception
+        self.looks = looks  # docs/56: a target's stored picture, embedded (None: the 3D check only)
         self.options = options or GuidanceOptions()
         self.active: dict[str, _Active] = {}
         self.route_for = route_for  # device -> floor-path planner on its map (docs/32), or plain directions
@@ -129,7 +133,7 @@ class GuidanceManager:
         session = GuidanceSession(
             phrase,
             targets,
-            Reacquirer(self.perception, o.found_m, o.det_min),
+            Reacquirer(self.perception, o.found_m, o.det_min, looks=self.looks, looks_min=o.looks_min),
             Tracker(self.perception),
             lang=lang,
             check_every_s=1 / o.check_hz,

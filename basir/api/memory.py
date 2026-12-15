@@ -1,11 +1,12 @@
 """Routes for the keyframe memory.
 
 Shared with the phone listener (phone_router):
-- `GET /memory/sighting.jpg?k&b&p&e&s`: the keyframe where an object was found, with its SAM 2 mask
-  and box drawn. The URL is signed (HMAC, expires after `SIGHTING_TTL_S`) by the Ask session, so a
-  phone can show it without a token in the URL and nobody can enumerate keyframes. Signing the URL
-  starts rendering the mask in the background (SAM 2 loads on its first use, ~10 s), so the image
-  is usually ready by the time the phone fetches it, while the answer is being spoken.
+- `GET /memory/sighting.jpg?k&b&p&e&s[&c=1]`: the keyframe where an object was found, with its SAM 2 mask
+  and box drawn; `c=1` zooms in on the object (the box plus 40 % around it, docs/56). The URL is signed
+  (HMAC, expires after `SIGHTING_TTL_S`) by the Ask session, so a phone can show it without a token in
+  the URL and nobody can enumerate keyframes. Signing the URL starts rendering the mask in the background
+  (SAM 2 loads on its first use, ~10 s), so the image is usually ready by the time the phone fetches it,
+  while the answer is being spoken.
 
 Console only (router):
 - `GET /api/memory`: status, keyframe count and recent sessions.
@@ -31,7 +32,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from basir.ask.tools import Sighting
 from basir.core.priority import QUESTION, WORKER_CALLER
-from basir.memory.models import mask_overlay
+from basir.memory.models import mask_overlay, zoom_crop
 
 logger = logging.getLogger("basir.api.memory")
 
@@ -145,7 +146,7 @@ def _console(request: Request) -> Any:
 
 
 @phone_router.get("/memory/sighting.jpg", include_in_schema=False)
-async def sighting_image(request: Request, k: str, b: str, p: str, e: int, s: str) -> Response:
+async def sighting_image(request: Request, k: str, b: str, p: str, e: int, s: str, c: int = 0) -> Response:
     app = _console(request)
     links: SightingLinks = app.state.sighting_links
     if not links.verify(k, b, p, e, s):
@@ -155,6 +156,13 @@ async def sighting_image(request: Request, k: str, b: str, p: str, e: int, s: st
     if links.renderer is None:
         raise HTTPException(503, "the keyframe memory is off")
     jpeg = await links.image(k, b, p)
+    if c:  # the zoomed view: the same signed picture, only less of it (docs/56)
+        try:
+            box = [float(v) for v in b.split(",")]
+        except ValueError as err:
+            raise HTTPException(400, "bad box") from err
+        if len(box) == 4:
+            jpeg = await asyncio.to_thread(zoom_crop, jpeg, box)
     return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 

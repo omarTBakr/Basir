@@ -472,7 +472,9 @@ class AskSession:
         if best.directions:
             event["directions"], event["direction"] = best.directions, best.direction
         if self.sighting_url is not None and best.keyframe_id:  # an object sighting may have no keyframe picture
-            event["image"] = self.sighting_url(best, result.phrase)
+            full = self.sighting_url(best, result.phrase)
+            # docs/56: the phone shows the object zoomed in; the whole keyframe is a tap away
+            event["image"], event["image_full"] = f"{full}&c=1", full
         if self.on_sighting is not None:
             try:
                 self.on_sighting(best, result.phrase)

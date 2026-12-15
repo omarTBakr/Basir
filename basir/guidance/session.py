@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+import logging
 import time
 from typing import Any, Literal
 
@@ -44,6 +45,8 @@ Route = Callable[[np.ndarray, Target, tuple[float, float, float]], list[np.ndarr
 TrustLevel = Literal["sure", "rough"]  # never "lost" (docs/39): the gyroscope carries the pose through drops
 # (target, frame) -> how far the frame's pose can be trusted relative to the target's sighting
 Trust = Callable[[Target, LiveFrame], TrustLevel]
+
+logger = logging.getLogger("basir.guidance.session")
 
 State = Literal["guiding", "tracking", "done"]
 NEAR_M = 0.6
@@ -404,6 +407,14 @@ class GuidanceSession:
                     check = await self.reacquirer.scan(frame, target, SCAN_SCORE)
         check.seconds = time.perf_counter() - started
         self.last_check = check
+        if check.extra.get("looks") is not None:  # docs/56: how much the frame looked like the stored picture
+            logger.info(
+                "Guide check %r: %s%s, looks %.3f",
+                self.phrase,
+                check.kind,
+                " by its looks" if check.extra.get("by_looks") else "",
+                float(check.extra["looks"]),
+            )
         if check.kind != "unknown":
             self.stats.checks.append((check.kind, check.seconds))
         if check.kind == "missing" and (best := check.extra.get("best")) is not None and best["score"] >= SCAN_SCORE:
@@ -602,6 +613,7 @@ def targets_from(sightings: list[Any], phrase_en: str, world: str) -> list[Targe
             s.seen,
             getattr(s, "session", "") or "",
             np.asarray(s.seen_from, dtype=np.float64) if getattr(s, "seen_from", None) is not None else None,
+            tuple(float(v) for v in s.box) if len(getattr(s, "box", None) or []) == 4 else None,  # type: ignore[arg-type]
         )
         for s in sightings
         if s.position is not None and s.world == world

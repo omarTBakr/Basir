@@ -38,7 +38,11 @@ package basir.guidance {
   class Reacquirer {
     +found_m: float
     +det_min: float
+    +looks: Looks | None  ' docs/56
+    +looks_min = 0.85
     +check(frame, target): Check
+    +scan(frame, target, min_score): Check
+    +similarity(jpeg, boxes, target): cosines
   }
   class Tracker {
     +keep_m: float
@@ -56,6 +60,7 @@ package basir.guidance {
     phrase (English)
     xyz, world
     keyframe_id, seen
+    box  ' in its keyframe: its looks
   }
   class Check <<dataclass>> {
     kind: found | missing | unknown | tracked | lost

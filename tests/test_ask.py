@@ -195,7 +195,8 @@ async def test_a_found_object_sends_a_sighting_with_its_image() -> None:
         "seen_s_ago": 130.0,
         "device": "realme-14",
         "keyframe_id": "kf-1",
-        "image": "/memory/sighting.jpg?k=kf-1&p=keys",
+        "image": "/memory/sighting.jpg?k=kf-1&p=keys&c=1",  # docs/56: the object zoomed in
+        "image_full": "/memory/sighting.jpg?k=kf-1&p=keys",
     }
 
 

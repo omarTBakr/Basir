@@ -109,8 +109,11 @@ function setState(next) {
 }
 
 function showAnswer(text) { $("ask-answer").textContent = text; $("overlay-answer").textContent = text; }
-// Where the object was seen: the keyframe (mask + box drawn by the laptop) and how long ago.
+// Where the object was seen and how long ago: the object zoomed in (docs/56, `image`), the whole keyframe with its
+// mask and box (`image_full`) a tap away. Hidden once guidance finds it: then the live outline shows it.
+let sightingImages = null;
 function showSighting(e) {
+  sightingImages = e && e.image ? { crop: e.image, full: e.image_full || e.image } : null;
   for (const prefix of ["overlay", "ask"]) {
     const card = $(`${prefix}-sighting`);
     if (!e) { card.hidden = true; card.classList.remove("big"); continue; }
@@ -121,7 +124,12 @@ function showSighting(e) {
     card.hidden = false;
   }
 }
-for (const prefix of ["overlay", "ask"]) $(`${prefix}-sighting`).addEventListener("click", (ev) => ev.currentTarget.classList.toggle("big"));
+for (const prefix of ["overlay", "ask"]) {
+  $(`${prefix}-sighting`).addEventListener("click", (ev) => {
+    const big = ev.currentTarget.classList.toggle("big");
+    if (sightingImages) $(`${prefix}-sighting-img`).src = big ? sightingImages.full : sightingImages.crop;
+  });
+}
 
 // Directions (docs/34): while Basir guides, four soft arrows sit over the camera and only the one to move towards
 // is lit (the laptop picks it: forward, left, right or back). The voice says the rest; a short buzz marks a new
@@ -213,6 +221,7 @@ $("guide-stop").addEventListener("click", async () => {
 function guideMask(e) {
   window.BasirGuide = { ...(window.BasirGuide || {}), mask: { polygon: e.polygon || [], size: e.size, at: performance.now() } };
   $("guide-arrows").classList.add("found");
+  showSighting(null);  // docs/56: found: the live outline shows it now, not the old picture
   lightArrow(null);
   $("guide-sr").textContent = `${e.phrase}: ${t("found")}`;
 }
