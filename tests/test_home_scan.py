@@ -282,3 +282,113 @@ def test_a_scan_too_short_builds_nothing(client: TestClient) -> None:
         ws.send_text(json.dumps({"type": "scan", "on": False}))
         assert _until(ws, "scan", "too_short")["frames"] == 1
     assert built == []
+
+
+# --- the build's progress (docs/57) --------------------------------------------------------------------------------
+
+
+def test_the_build_s_progress_is_weighed_by_stage_and_told_in_one_line(tmp_path: Path) -> None:
+    from basir.rebuild.progress import Progress, describe, percent_of, read_progress
+
+    assert percent_of("start", 0, 0, True) == 0.0
+    halfway = percent_of("vggt", 5, 10, True)
+    assert percent_of("depth", 10, 10, True) < halfway < percent_of("vggt", 10, 10, True)
+    assert percent_of("objects", 4, 4, True) == pytest.approx(1.0)
+    assert percent_of("fuse", 1, 1, False) == pytest.approx(1.0)  # no home stages in a plain rebuild
+    path = tmp_path / "rebuild" / "progress.json"
+    progress = Progress(path, "phone_p_1", home=True)
+    progress.started -= 120  # two minutes in
+    progress.step("vggt", 30, 60)
+    snap = read_progress(path)
+    assert snap is not None and snap["state"] == "running" and snap["eta_s"] > 0
+    line = describe(snap)
+    assert line.startswith("Building the scanned room: ") and "(30 of 60)" in line and "left" in line
+    progress.passed("The room is ready: 40 views and 7 things found in it.")
+    assert describe(read_progress(path)) == "The room is ready: 40 views and 7 things found in it."
+    progress.failed("CUDA out of memory")
+    assert "failed: CUDA out of memory" in describe(read_progress(path))
+
+
+def test_the_console_banner_follows_the_build(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from basir.rebuild.handover import GpuHandover
+    from basir.rebuild.progress import PROGRESS_FILE, Progress
+
+    release = asyncio.Event()
+
+    async def run(self: GpuHandover, command: list[str]) -> int:
+        progress = Progress(client.app.state.settings.outputs_dir / PROGRESS_FILE, "phone_p_1", True)  # type: ignore[attr-defined]
+        progress.step("objects", 3, 10)
+        await release.wait()
+        progress.passed("The room is ready: 12 views and 3 things found in it.")
+        return 0
+
+    monkeypatch.setattr(GpuHandover, "run", run)
+    assert client.get("/partials/build").text.strip() == ""  # no build yet: no banner
+    assert "rebuilding" in client.post("/api/pipelines/map_rebuild/run").text
+    banner = ""
+    for _ in range(50):
+        banner = client.get("/partials/build").text
+        if "of 10" in banner:
+            break
+        time.sleep(0.05)
+    assert "<progress" in banner and "(3 of 10)" in banner and "Finding the things" in banner
+    from basir.api.ingest import create_ingest_app
+
+    with TestClient(create_ingest_app(client.app), base_url="http://192.168.1.20:18001") as phone:  # type: ignore[arg-type]
+        assert phone.get("/build").json()["state"] == "running"
+    client.portal.call(release.set)  # type: ignore[union-attr]
+    task = client.app.state.map_rebuild_task  # type: ignore[attr-defined]
+    client.portal.call(lambda: asyncio.wait_for(asyncio.shield(task), 5))  # type: ignore[union-attr]
+    assert "The room is ready: 12 views" in client.get("/partials/build").text
+
+
+# --- every end of a scan builds (docs/57) --------------------------------------------------------------------------
+
+
+def test_stopping_the_camera_during_a_scan_builds_too(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import basir.api.ingest as ingest
+
+    monkeypatch.setattr(ingest, "SCAN_MIN_FRAMES", 2)
+    built: list[Any] = []
+    client.app.state.ingest.on_scan = lambda *a: built.append(a) or 3.0  # type: ignore[attr-defined]
+    with client.websocket_connect("/ws/stream/scan-c") as ws:
+        ws.send_text(json.dumps({"type": "scan", "on": True}))
+        _until(ws, "scan", "scanning")
+        for i in range(3):
+            ws.send_bytes(_frame(i))
+        time.sleep(0.4)
+        ws.send_text(json.dumps({"type": "record", "on": False}))  # an older page's Stop
+        assert _until(ws, "scan", "building")["minutes"] == 3
+    assert len(built) == 1 and built[0][2] == 3
+
+
+def test_a_scan_whose_phone_left_is_built_unless_it_comes_back(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import basir.api.ingest as ingest
+
+    monkeypatch.setattr(ingest, "SCAN_MIN_FRAMES", 2)
+    state = client.app.state.ingest  # type: ignore[attr-defined]
+    built: list[Any] = []
+    state.on_scan = lambda *a: built.append(a) or 3.0
+    state.scan_grace_s = 0.5
+    with client.websocket_connect("/ws/stream/scan-d") as ws:  # leaves, comes back in time: no build
+        ws.send_text(json.dumps({"type": "scan", "on": True}))
+        _until(ws, "scan", "scanning")
+        for i in range(3):
+            ws.send_bytes(_frame(i))
+        time.sleep(0.3)
+    session = json.loads(
+        (sorted((client.app.state.settings.datasets_dir).glob("phone_scan-d_*"))[-1] / "session.json").read_text()
+    )  # type: ignore[attr-defined]
+    assert session["walk"] == "scan" and "scan-d" in state.scan_waits
+    with client.websocket_connect("/ws/stream/scan-d") as ws:
+        folder = sorted(client.app.state.settings.datasets_dir.glob("phone_scan-d_*"))[-1]  # type: ignore[attr-defined]
+        ws.send_text(json.dumps({"type": "record", "on": True, "session": folder.name, "walk": "scan"}))
+        _until(ws, "recording")
+        time.sleep(0.8)
+        assert built == []  # the grace ended while it was back: nothing built
+        ws.send_bytes(_frame(9))
+        time.sleep(0.3)
+    time.sleep(0.9)  # left for good: built after the grace
+    assert len(built) == 1 and built[0][0] == "scan-d" and built[0][2] == 4

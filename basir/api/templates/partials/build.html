@@ -1,0 +1,7 @@
+{% if build %}
+<div class="build-banner {{ build.state }}" role="status" aria-live="polite">
+  <span>{{ build.line }}</span>
+  {% if build.state == "running" %}<progress max="1" value="{{ build.percent }}">{{ (build.percent * 100) | round | int }} %</progress>
+  <span class="muted">Phones reconnect when it ends.</span>{% endif %}
+</div>
+{% endif %}

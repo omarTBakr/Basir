@@ -243,7 +243,8 @@ def test_the_console_rebuilds_only_with_no_phone_and_refuses_phones_meanwhile(
     task = state.map_rebuild_task
     client.portal.call(lambda: asyncio.wait_for(asyncio.shield(task), 5))  # type: ignore[union-attr]
     assert started[0][-1] == "map_rebuild" and not state.rebuilding
-    assert "passed" in client.get("/partials/pipelines").text
+    assert "Finished building" in client.get("/partials/pipelines").text
+    assert "Finished building" in client.get("/partials/build").text  # docs/57: the banner over every page
 
 
 def test_a_rebuilt_run_says_which_way_is_up() -> None:

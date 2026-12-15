@@ -26,6 +26,7 @@ from typing import Any
 
 from basir.pipelines.colour_only import latest_recording
 from basir.pipelines.dag import Dag, Step
+from basir.rebuild.progress import PROGRESS_FILE, Progress
 from utilities.config import get_settings
 from utilities.experiment import close_run, log_metrics, log_params, log_to_run, open_run, set_tags, start_run
 
@@ -60,7 +61,7 @@ def rebuild_dag(recording: str, home: bool = False) -> Dag:
     return Dag(tuple(steps))
 
 
-def make_home(root: Path, rebuilt: Any, settings: Any) -> dict[str, Any]:
+def make_home(root: Path, rebuilt: Any, settings: Any, progress: Any = None) -> dict[str, Any]:
     """The home step (docs/57): the rebuilt walk's keyframes and objects into the memory, as the home world."""
     import asyncio
 
@@ -88,6 +89,7 @@ def make_home(root: Path, rebuilt: Any, settings: Any) -> dict[str, Any]:
                 load_nouns(),
                 device,
                 settings.home_world,
+                progress=progress,
                 chunk=settings.catalogue_chunk,
                 min_score=settings.catalogue_min_score,
                 merge_m=settings.catalogue_merge_m,
@@ -132,6 +134,16 @@ def gate(violations: float) -> list[str]:
     )
 
 
+def _finished(results: dict[str, Any], workflow_id: str) -> str:
+    home = results.get("home")
+    if home:
+        return (
+            f"The room is ready: {home['keyframes']} views and {home['objects']} things found in it"
+            f" (3D map → Saved run {workflow_id})."
+        )
+    return f"The map is rebuilt (3D map → Saved run {workflow_id})."
+
+
 def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[str, Any]:
     """Run the steps in order in this process. Raises GateFailed when the rebuilt map misses its target."""
     from basir.rebuild.vggt import VggtModel
@@ -164,6 +176,7 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
         )
     succeeded = False
     results: dict[str, Any] = {"workflow_id": workflow_id, "parent_run_id": parent}
+    progress = Progress(settings.outputs_dir / PROGRESS_FILE, root.name, params.home)  # docs/57
     model = VggtModel(settings.rebuild_code_dir)
     try:
         for step in dag.steps:
@@ -171,7 +184,7 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                 if step.activity == "check_env":
                     results["check_env"] = check_env()
                 elif step.activity == "rebuild":
-                    rebuilt = rebuild_recording(root, model, settings, params.chunk, params.overlap)
+                    rebuilt = rebuild_recording(root, model, settings, params.chunk, params.overlap, progress.step)
                     results["rebuilt"] = rebuilt
                     rebuilt.report.peak_gib = round(model.peak_gib, 2)
                     model.unload()
@@ -194,7 +207,7 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                     results["files"] = {k: str(v) for k, v in files.items()}
                     logger.info("%s: %s", step.name, json.dumps(asdict(report)))
                 elif step.activity == "home":
-                    home = make_home(root, results.pop("rebuilt"), settings)
+                    home = make_home(root, results.pop("rebuilt"), settings, progress.step)
                     log_metrics(
                         {k: float(v) for k, v in home.items() if k in ("keyframes", "sightings", "objects", "seconds")}
                     )
@@ -207,6 +220,10 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                         raise GateFailed("; ".join(missed))
         succeeded = True
         results.pop("rebuilt", None)
+        progress.passed(_finished(results, workflow_id), results.get("home") or results.get("report"))
+    except Exception as e:
+        progress.failed(str(e) or type(e).__name__)
+        raise
     finally:
         model.unload()
         close_run(parent, failed=not succeeded, tags={"basir.status": "succeeded" if succeeded else "failed"})

@@ -131,9 +131,34 @@
   const placeSettings = (inOverlay) => (inOverlay ? $("overlay") : document.body).appendChild($("settings"));
 
   function show(id) {
-    for (const s of ["connecting", "pairing", "ready", "streaming", "error"]) $(`s-${s}`).hidden = s !== id;
+    for (const s of ["connecting", "pairing", "ready", "streaming", "error", "building"]) $(`s-${s}`).hidden = s !== id;
   }
   function fail(text) { $("error-text").textContent = text; show("error"); $("s-ask").hidden = true; }
+
+  // docs/57: while the laptop builds the scanned room, how far it is (GET /build every 3 s), then back to the camera
+  let buildTimer = null;
+  function building(text) {
+    $("building-text").textContent = text || "";
+    $("building-bar").value = 0;
+    $("building-done").hidden = true;
+    show("building"); $("s-ask").hidden = true;
+    clearInterval(buildTimer);
+    const poll = async () => {
+      try {
+        const b = await (await fetch("/build", { cache: "no-store" })).json();
+        if (b.line) $("building-text").textContent = b.line;
+        $("building-bar").value = b.percent || 0;
+        if (b.state === "passed" || b.state === "failed") {
+          clearInterval(buildTimer); buildTimer = null;
+          $("building-done").hidden = false;
+          try { navigator.vibrate?.(b.state === "passed" ? [40, 40, 120] : [80, 40, 80]); } catch (e) { /* none */ }
+          if (b.state === "passed") sayNow(t("scan-ready"));
+        }
+      } catch (e) { /* the laptop is busy: next time */ }
+    };
+    poll(); buildTimer = setInterval(poll, 3000);
+  }
+  $("building-done").addEventListener("click", () => { clearInterval(buildTimer); buildTimer = null; ready(); });
 
   // ---- pairing ------------------------------------------------------------
   async function pairFlow() {
@@ -338,6 +363,9 @@
     recording: () => recording,
     session: () => recSession,
     end(text) { stop(); fail(text); },  // docs/57: the laptop took the GPU to build the room: stop, say when to return
+    start: () => startCamera(),  // docs/57: Start scanning starts the camera itself
+    connected: () => !!ws && ws.readyState === 1,
+    building(text) { stop(); building(text); },  // docs/57: the room build's progress page
   };
 
   function message(header, jpeg, depth) {
@@ -1000,7 +1028,8 @@
   function stop() {
     const socket = ws; ws = null;
     if (socket) {
-      if (recording && socket.readyState === 1) socket.send(JSON.stringify({ type: "record", on: false }));
+      // docs/57: Stop during a room scan ends the scan, which builds the room, like Done
+      if (recording && socket.readyState === 1) socket.send(JSON.stringify(recWalk === "scan" ? { type: "scan", on: false } : { type: "record", on: false }));
       socket.close();
     }
     clearTimeout(timer); timer = null;
