@@ -115,7 +115,10 @@ def device_of(root: Path) -> str | None:
 
 
 def cached_depths(
-    frames: list[Frame], cache: Path, model: Callable[[np.ndarray, int], np.ndarray] | None = None
+    frames: list[Frame],
+    cache: Path,
+    model: Callable[[np.ndarray, int], np.ndarray] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> list[np.ndarray]:
     """Each frame's estimated depth (metres, DEPTH_WIDTH columns), from `cache` (by timestamp) or computed and added.
 
@@ -130,8 +133,10 @@ def cached_depths(
             from basir.estimate.depth import MetricDepth
 
             model = MetricDepth("cuda")
-        for f in missing:
+        for n, f in enumerate(missing):
             known[f.timestamp] = model(f.rgb, DEPTH_WIDTH).astype(np.float16)
+            if progress is not None and (n % 10 == 9 or n == len(missing) - 1):
+                progress(n + 1, len(missing))  # docs/57: the room build's progress
         stamps = sorted(known)
         cache.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(cache, stamps=np.array(stamps), depth=np.stack([known[t] for t in stamps]))

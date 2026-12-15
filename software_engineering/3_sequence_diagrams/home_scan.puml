@@ -18,13 +18,15 @@ participant "Relocaliser\n(claim = false)" as reloc
 participant "MemoryLocator" as loc
 
 user -> phone : Settings → Scan the room → Start scanning
+phone -> phone : start the camera if it is off; close Settings
 phone -> ingest : {"type": "scan", "on": true}
 ingest -> rec : start recording
 ingest --> phone : scan · scanning (Done button shown)
 user -> phone : walks slowly around the room
 phone -> rec : frames (camera + gyro + gravity)
-user -> phone : Done scanning
+user -> phone : Done scanning (or Stop)
 phone -> ingest : {"type": "scan", "on": false}
+note over ingest : a phone gone for 60 s mid-scan\nends the scan the same way (scan_left)
 ingest -> rec : stop (face blur waits for the build)
 alt fewer than 60 frames
   ingest --> phone : scan · too_short (nothing built)
@@ -33,9 +35,11 @@ else
   start -> start : rebuilding = true (phones refused)
   ingest --> phone : scan · building, minutes
   ingest -> phone : close 1013 "building the room"
+  phone -> phone : waiting page: GET /build every 3 s
   start -> hand : run(map_rebuild, recording, home)
   hand -> hand : stop Gemma and the GPU worker
   hand -> run : subprocess
+  run -> run : progress.json at every step\n(the Console banner and the phone's bar read it)
   run -> vggt : chunks of 24 frames → poses, metric depth
   run -> run : gate: free-space violations ≤ 25 %
   run -> home : rebuilt walk + its frames
@@ -50,6 +54,7 @@ else
   run --> hand : exit code
   hand -> hand : start Gemma and the worker again
   start -> start : rebuilding = false; blur the scan's faces
+  phone -> start : GET /build → "The room is ready: N views, M things"
 end
 == later: any session ==
 phone -> reloc : colour-only frames

@@ -154,6 +154,7 @@
     #calibration .row { display: flex; gap: 10px; align-items: center; }
     #cal-distance { width: 6em; min-height: 48px; font-size: 20px; padding: 0 10px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg); color: inherit; direction: ltr; }
     /* docs/40: the guided test walk's step card, over the camera under the top bar; tap it for the next step */
+    #building-bar { width: 100%; height: 14px; margin: 8px 0; }
     #scan-done { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(120px + env(safe-area-inset-bottom)); z-index: 30; width: auto; min-height: 56px; padding: 0 28px; font-size: 20px; pointer-events: auto; }
     #walk-card { position: fixed; left: 10px; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 30; background: rgba(15,23,42,.88); color: #fff;
                  border-radius: 16px; padding: 14px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
@@ -208,6 +209,14 @@
       <p id="ask-heard" class="muted" dir="auto"></p>
       <p id="ask-answer" dir="auto" aria-live="polite"></p>
       <div class="sighting" id="ask-sighting" hidden><img id="ask-sighting-img" alt="Where it was seen"><div id="ask-sighting-text" dir="auto"></div></div>
+    </section>
+
+    <section class="card" id="s-building" hidden>
+      <div class="step" data-i18n="scan-building-title">Building the room</div>
+      <p id="building-text" aria-live="polite"></p>
+      <progress id="building-bar" max="1" value="0"></progress>
+      <p class="muted" data-i18n="scan-building-help">The laptop lends its graphics card to the build, so the camera is off until it ends. You can keep this page open.</p>
+      <button class="primary" id="building-done" hidden data-i18n="scan-back">Start the camera again</button>
     </section>
 
     <section class="card" id="s-error" hidden>

@@ -40,6 +40,7 @@
     {% endfor %}
   </aside>
   <main>
+    <div id="build" hx-get="/partials/build" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>
     <div class="page-head">
       <h1>{{ title }}</h1>
       {% block actions %}{% endblock %}

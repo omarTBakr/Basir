@@ -12,10 +12,12 @@ objects in it are found and placed in that rebuilt 3D room. Later sessions only 
 
 ## The flow
 
-1. **On the phone:** Settings → **Scan the room** → **Start scanning**. The laptop records the walk as
+1. **On the phone:** Settings → **Scan the room** → **Start scanning**. This starts the camera itself if it is not
+   running yet, and closes Settings. The laptop records the walk as
    `datasets/phone_<device>_<time>` with `walk = "scan"` in `session.json`. A **Done scanning** button sits over the
    camera.
-2. **Done:**
+2. **Done** (or **Stop**, or the phone gone for more than 60 s without coming back to the scan: every end of a scan
+   builds, with nothing to press on the laptop):
    - the recording stops;
    - with fewer than 60 frames nothing is built ("too short");
    - otherwise the phone is told how long the build takes (about 2 min + 1 min per 285 frames) and the stream
@@ -40,7 +42,17 @@ objects in it are found and placed in that rebuilt 3D room. Later sessions only 
      thing seen from fewer than 2 home keyframes is deleted, because one-frame detections are where the false ones
      are.
    - **The previous scan** (its keyframes and, by cascade, its sightings) is deleted only once the new one is stored.
-5. **The scan's faces are blurred** once the worker is back ([48](48-session-privacy-and-restart.md)). The build
+5. **Progress, all the way through:**
+   - The build writes `outputs/rebuild/progress.json` at every step: depth per 10 frames, every VGGT chunk, every
+     home keyframe and every object pass (`basir/rebuild/progress.py`).
+   - The percentage weighs each stage by its share of a typical build, and the time left is the time so far scaled
+     by what is left.
+   - The Console shows it as a banner with a bar over every page (`/partials/build`, every 3 s), for example "Building
+     the scanned room: 46 %. Building the 3D room (31 of 88), about 5 minutes left." It stays 10 minutes after the
+     end with the result ("The room is ready: 40 views and 7 things found in it") or why it failed.
+   - The phone's page shows the same line and bar (`GET /build`, every 3 s) and says "The room is ready" when done,
+     with a button to start the camera again.
+6. **The scan's faces are blurred** once the worker is back ([48](48-session-privacy-and-restart.md)). The build
    reads the frames first.
 
 ## Joining it

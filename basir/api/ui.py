@@ -199,20 +199,50 @@ async def run_colour_only(request: Request) -> str:
     return "running… (it shows below in a minute or two)"
 
 
-def map_rebuild_status(app: Any) -> str:
+BUILD_SHOWN_S = 600.0  # a finished build stays on the Console banner this long (docs/57)
+
+
+def build_progress(app: Any, now: float | None = None) -> dict[str, Any] | None:
+    """The room build as the Console and the phone show it (docs/57): state, percent, one line; None = nothing to
+    show. The rebuild process writes the progress file; before it starts (Gemma being paused) and when it dies
+    without a word, the task here says what happened."""
+    from basir.rebuild.progress import PROGRESS_FILE, describe, read_progress
+
     task = getattr(app.state, "map_rebuild_task", None)
     if task is None:
-        return ""
+        return None
+    now = time.time() if now is None else now
+    started = float(getattr(app.state, "map_rebuild_started", 0.0))
+    snap = read_progress(app.state.settings.outputs_dir / PROGRESS_FILE)
+    if snap is not None and float(snap.get("started", 0)) < started - 5:
+        snap = None  # the last build's file: this one has not written yet
     if not task.done():
-        return "rebuilding… (phones wait until it ends)"
-    if task.cancelled() or task.exception() is not None:
-        return "last rebuild failed: see the server log"
-    code = task.result()
-    return (
-        "last rebuild passed: open it in the 3D map (Saved run)"
-        if code == 0
-        else "last rebuild failed: see its MLflow run"
-    )
+        if snap is None:
+            return {"state": "running", "percent": 0.0, "line": "Building: pausing the language model to free the GPU…"}
+        snap = dict(snap, state="running") if snap.get("state") != "running" else snap
+        return {"state": "running", "percent": float(snap["percent"]), "line": describe(snap, now)}
+    ended = float(getattr(app.state, "map_rebuild_ended", 0.0)) or now
+    if now - ended > BUILD_SHOWN_S:
+        return None
+    failed = task.cancelled() or task.exception() is not None or task.result() != 0
+    if failed:
+        why = snap.get("message") if snap is not None and snap.get("state") == "failed" else ""
+        if not why and not task.cancelled() and task.exception() is not None:
+            why = str(task.exception())
+        line = describe({"state": "failed", "message": why or "see outputs/rebuild/last.log", "home": True})
+        return {"state": "failed", "percent": float(snap["percent"]) if snap else 0.0, "line": line}
+    return {"state": "passed", "percent": 1.0, "line": describe(snap) if snap else "Finished building."}
+
+
+def map_rebuild_status(app: Any) -> str:
+    shown = build_progress(app)
+    return shown["line"] if shown else ""
+
+
+@router.get("/partials/build", include_in_schema=False)
+async def build_partial(request: Request) -> HTMLResponse:
+    """The banner over every Console page while the room is built (docs/57), polled every few seconds."""
+    return templates.TemplateResponse(request, "partials/build.html", {"build": build_progress(request.app)})
 
 
 PHONES_GONE_S = 30.0  # a scan's phone closes its socket within this; the rebuild never starts under a phone
@@ -241,6 +271,7 @@ def start_map_rebuild(app: Any, recording: Path | None = None, home: bool = Fals
         command.append("--home")
 
     async def rebuild() -> int:
+        app.state.map_rebuild_started = time.time()
         try:
             waited = 0.0
             while app.state.ingest.devices.sessions and waited < PHONES_GONE_S:
@@ -251,6 +282,7 @@ def start_map_rebuild(app: Any, recording: Path | None = None, home: bool = Fals
             return await handover.run(command)
         finally:
             app.state.rebuilding = False
+            app.state.map_rebuild_ended = time.time()
 
     app.state.rebuilding = True  # before the task starts: no phone slips in between
     app.state.map_rebuild_task = asyncio.create_task(rebuild())

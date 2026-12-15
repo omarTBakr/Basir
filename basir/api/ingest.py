@@ -62,6 +62,8 @@ logger = logging.getLogger("basir.ingest")
 
 POLICY_VIOLATION = 1008  # WebSocket close codes
 TRY_AGAIN_LATER = 1013
+SCAN_WALK = "scan"  # the recording's walk name for a room scan (session.json), docs/57
+SCAN_MIN_FRAMES = 60  # fewer and the room cannot be built: say so and build nothing
 REPLACED = 4001  # a newer, authenticated connection from the same phone took over
 TAKEOVER_TIMEOUT_S = 5.0
 AUTH_TIMEOUT_S = 10.0  # a LAN client must send its auth message this soon after connecting
@@ -100,6 +102,32 @@ class IngestState:
     blurring: set[asyncio.Task[Any]] = field(default_factory=set)
     # docs/57: (device, recording folder, frames) -> minutes the room build takes; starts it once the phone is gone
     on_scan: Callable[[str, Path, int], float] | None = None
+    scan_grace_s: float = 60.0  # a scan whose phone left is built if it does not come back within this
+    scan_waits: dict[str, asyncio.Task[Any]] = field(default_factory=dict)  # by device
+
+    def end_scan(self, device: str, root: Path, frames: int) -> tuple[str, float]:
+        """A room scan ended (Done, Stop, or its phone gone): build the room, or say it is too short (docs/57)."""
+        if frames < SCAN_MIN_FRAMES or self.on_scan is None:
+            logger.info("Room scan of %s: %d frames, too short to build", device, frames)
+            self._blur_later(root)
+            return "too_short", 0.0
+        logger.info("Room scan of %s ended with %d frames: building the room", device, frames)
+        return "building", self.on_scan(device, root, frames)
+
+    def scan_left(self, device: str, root: Path, frames: int) -> None:
+        """The scanning phone disconnected: build its scan unless it resumes within `scan_grace_s`."""
+
+        async def wait() -> None:
+            await asyncio.sleep(self.scan_grace_s)
+            self.scan_waits.pop(device, None)
+            current = self.recordings.get(device)
+            if current is not None and current.root == root:
+                return  # it came back and goes on scanning
+            self.end_scan(device, root, frames)
+
+        if (old := self.scan_waits.pop(device, None)) is not None:
+            old.cancel()
+        self.scan_waits[device] = asyncio.create_task(wait())
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
         """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`, or
@@ -218,6 +246,13 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
         if state is not None and request.client:
             state.pairing.seen(request.client.host)
         return FileResponse(PHONE_PAGE / "index.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/build")
+    def build_status() -> dict[str, Any]:
+        """The room build's progress for the phone's waiting page (docs/57): no token, it says nothing private."""
+        from basir.api.ui import build_progress
+
+        return build_progress(console) or {"state": "none", "percent": 0.0, "line": ""}
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -339,8 +374,12 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
         state.maps.disconnected(device_id)  # map evicted after MAP_IDLE_TTL_S
         if state.lifetime is not None:  # the session ends unless the phone is back within the grace period
             state.lifetime.disconnected(device_id)
-        if (stopped := state.stop_recording(device_id)) is not None:  # the phone resumes it on reconnect
+        scan = state.recordings.get(device_id)
+        scan_root = scan.root if scan is not None and scan.walk == SCAN_WALK else None
+        if (stopped := state.stop_recording(device_id, blur=scan_root is None)) is not None:  # resumed on reconnect
             logger.info("Recording %s paused at %d frames (disconnected)", device_id, stopped["frames"])
+            if scan_root is not None:  # docs/57: built if the phone does not come back to it
+                state.scan_left(device_id, scan_root, int(stopped["frames"]))
         session.closed.set()
         with suppress(KeyError):
             QUEUE_DEPTH.remove(device_id)
@@ -705,6 +744,8 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
                 stats["lost_for_s"],
                 stats["turns"],
             )
+    elif kind == "record" and not body.get("on") and getattr(state.recordings.get(device), "walk", None) == SCAN_WALK:
+        await _scan(websocket, state, device, False)  # docs/57: stopping a room scan ends it: the room is built
     elif kind == "record":
         if body.get("on"):
             reply = await _start_recording(state, device, body.get("session"), body.get("walk"))
@@ -845,10 +886,6 @@ async def _calibrate(
         state.calibrations.pop(device, None)
 
 
-SCAN_WALK = "scan"  # the recording's walk name for a room scan (session.json), docs/57
-SCAN_MIN_FRAMES = 60  # fewer and the room cannot be built: say so and build nothing
-
-
 async def _scan(websocket: WebSocket, state: IngestState, device: str, on: bool) -> None:
     """The room scan (docs/57): a recording named "scan"; when it ends, the room is built from it."""
     if on:
@@ -870,18 +907,20 @@ async def _scan(websocket: WebSocket, state: IngestState, device: str, on: bool)
         await websocket.send_text(json.dumps({"type": "scan", "state": "error", "error": "not scanning"}))
         return
     status = state.stop_recording(device, blur=False) or {}
-    await websocket.send_text(json.dumps(status))
     frames = int(status.get("frames", 0))
-    if frames < SCAN_MIN_FRAMES or state.on_scan is None:
-        state._blur_later(recorder.root)
-        await websocket.send_text(json.dumps({"type": "scan", "state": "too_short", "frames": frames}))
-        return
-    minutes = state.on_scan(device, recorder.root, frames)
-    await websocket.send_text(json.dumps({"type": "scan", "state": "building", "minutes": round(minutes)}))
-    await websocket.close(TRY_AGAIN_LATER, "building the room: try again in a few minutes")
+    outcome, minutes = state.end_scan(device, recorder.root, frames)  # before any send: the phone may be closing
+    with suppress(Exception):  # Stop closes the phone's socket right after its message
+        await websocket.send_text(json.dumps(status))
+        if outcome == "too_short":
+            await websocket.send_text(json.dumps({"type": "scan", "state": "too_short", "frames": frames}))
+            return
+        await websocket.send_text(json.dumps({"type": "scan", "state": "building", "minutes": round(minutes)}))
+        await websocket.close(TRY_AGAIN_LATER, "building the room: try again in a few minutes")
 
 
 async def _start_recording(state: IngestState, device: str, session_id: Any, walk: Any = None) -> dict[str, Any]:
+    if (waiting := state.scan_waits.pop(device, None)) is not None:  # docs/57: the scanning phone is back
+        waiting.cancel()
     if (current := state.recordings.get(device)) is not None:
         return current.status()
     if state.datasets_dir is None:

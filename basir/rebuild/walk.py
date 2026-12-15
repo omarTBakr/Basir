@@ -152,7 +152,9 @@ def segment_offsets(
     return out
 
 
-def reference_depths(frames: list[Frame], root: Path, settings: Any) -> list[np.ndarray]:
+def reference_depths(
+    frames: list[Frame], root: Path, settings: Any, progress: Callable[[str, int, int], None] | None = None
+) -> list[np.ndarray]:
     """Metric depth of each frame: the phone's own when it has a depth sensor, else Depth Anything V2 (cached under
     outputs/depth_cache/) times the phone's calibrated depth scale."""
     if all(f.depth is not None for f in frames):
@@ -163,7 +165,8 @@ def reference_depths(frames: list[Frame], root: Path, settings: Any) -> list[np.
     device = device_of(root)
     scales = DepthScales(settings.devices_file.with_name("depth_scales.json"))
     scale = (scales.get(device) if device else None) or 1.0
-    depths = cached_depths(frames, settings.outputs_dir / "depth_cache" / f"{root.name}.npz")
+    tick = (lambda done, total: progress("depth", done, total)) if progress is not None else None
+    depths = cached_depths(frames, settings.outputs_dir / "depth_cache" / f"{root.name}.npz", progress=tick)
     return [d * scale for d in depths]
 
 
@@ -175,17 +178,23 @@ def rebuild_frames(
     estimated: dict[float, Estimated] | None = None,
     chunk: int = 24,
     overlap: int = 8,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> Rebuilt:
-    """The walk's frames through the model in chunks, joined, in metres, upright, fused and scored."""
+    """The walk's frames through the model in chunks, joined, in metres, upright, fused and scored; `progress`
+    (stage, done, total) after each chunk (docs/57)."""
+    step = progress or (lambda stage, done, total: None)
     estimated = estimated or {}
     started = time.monotonic()
     rgbs = [f.rgb for f in frames]
     chunks = []
     starts = chunk_starts(len(frames), chunk, overlap)
+    step("vggt", 0, len(starts))
     for n, s in enumerate(starts):
         idx = list(range(s, min(len(frames), s + chunk)))
         chunks.append(model([rgbs[i] for i in idx], idx))
         logger.info("Chunk %d/%d: frames %d-%d", n + 1, len(starts), idx[0], idx[-1])
+        step("vggt", n + 1, len(starts))
+    step("fuse", 0, 1)
     joined = join_chunks(len(frames), chunks)
     sized = [
         cv2.resize(ref, (d.shape[1], d.shape[0]), interpolation=cv2.INTER_NEAREST)
@@ -224,7 +233,14 @@ def rebuild_frames(
     return Rebuilt(report, timestamps, poses, xyz, rgb, [d.astype(np.float16) for d in depths], list(joined.intrinsics))
 
 
-def rebuild_recording(root: Path, model: Model, settings: Any, chunk: int = 24, overlap: int = 8) -> Rebuilt:
+def rebuild_recording(
+    root: Path,
+    model: Model,
+    settings: Any,
+    chunk: int = 24,
+    overlap: int = 8,
+    progress: Callable[[str, int, int], None] | None = None,
+) -> Rebuilt:
     """A datasets/phone_* recording: the frames its tracker posed (all frames if it has no estimate)."""
     from basir.estimate.offline import load_frames
 
@@ -234,8 +250,8 @@ def rebuild_recording(root: Path, model: Model, settings: Any, chunk: int = 24, 
         frames = [f for f in frames if f.timestamp in estimated]
     if len(frames) < 2:
         raise ValueError(f"{root.name} has fewer than 2 frames to rebuild")
-    reference = reference_depths(frames, root, settings)
-    return rebuild_frames(root.name, frames, reference, model, estimated, chunk, overlap)
+    reference = reference_depths(frames, root, settings, progress)
+    return rebuild_frames(root.name, frames, reference, model, estimated, chunk, overlap, progress)
 
 
 def write_outputs(rebuilt: Rebuilt, folder: Path) -> dict[str, Path]:

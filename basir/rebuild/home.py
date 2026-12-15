@@ -16,7 +16,7 @@ This runs in the rebuild's own process while the GPU worker is stopped, so it lo
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 import logging
 import time
@@ -136,6 +136,7 @@ async def store_home(
     device: str,
     world: str,
     started: float | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
     **catalogue_options: Any,
 ) -> HomeReport:
     """The rebuilt walk as the new home room: keyframes, then the objects in them, then the old scan removed."""
@@ -146,9 +147,11 @@ async def store_home(
     started = started or time.time()
     session = f"{SCAN_PREFIX}{device}_{time.strftime('%Y%m%d-%H%M%S', time.localtime(started))}"
     old = [s for s in await store.world_sessions(world, SCAN_PREFIX) if s != session]
+    step = progress or (lambda stage, done, total: None)
     kept = home_frames(rebuilt.poses)
     inserted = []
     for n, i in enumerate(kept):
+        step("keyframes", n, len(kept))
         jpeg, depth_png, intrinsics = await asyncio.to_thread(
             keyframe_files, frames[i].rgb, np.asarray(rebuilt.depths[i], np.float32), rebuilt.intrinsics[i]
         )
@@ -176,8 +179,10 @@ async def store_home(
     await store.clear_world_objects(world)  # the catalogue of the old room: this scan's objects replace it
     catalogue = Catalogue(store, perception, nouns, source="scan", **catalogue_options)  # chunk, min_score, merge_m
     objects: set[str] = set()
-    for kf in inserted:
+    for n, kf in enumerate(inserted):
+        step("objects", n, len(inserted))
         objects |= {o.id for o in await catalogue.scan(kf)}
+    step("objects", len(inserted), len(inserted))
     sightings = await store.session_sightings(session)
     drop = single_views(sightings)
     await store.delete_sightings(drop)
