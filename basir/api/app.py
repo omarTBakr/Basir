@@ -208,6 +208,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 GuidanceOptions.from_settings(settings),
                 route_for=routes.route_for,
                 trust_for=app.state.ingest.trust_for,
+                looks=_stored_looks(memory),
             )
             guidance.on_outcome = GuidanceOutcomes(memory.store, app.state.ingest, load_nouns())
             guidance.on_event = app.state.ingest.record_guide
@@ -337,3 +338,18 @@ def _mark_sighting(ingest: IngestState, sighting: Sighting, phrase: str) -> None
     for device, pose in list(ingest.poses.items()):
         if pose.world == sighting.world:
             ingest.maps.add_marker(device, phrase, sighting.position, sighting.seen)
+
+
+def _stored_looks(memory: Any) -> Any:
+    """docs/56: a guidance target's stored picture (its box in its keyframe, a little around it), embedded."""
+    from basir.memory.models import zoom_crop
+
+    async def looks(target: Any) -> Any:
+        keyframe = await memory.store.get(target.keyframe_id)
+        if keyframe is None or target.box is None:
+            return None
+        jpeg = await asyncio.to_thread(memory.store.path(keyframe).read_bytes)
+        crop = await asyncio.to_thread(zoom_crop, jpeg, list(target.box), 0.1, 32)
+        return (await memory.perception.embed_images([crop]))[0]
+
+    return looks

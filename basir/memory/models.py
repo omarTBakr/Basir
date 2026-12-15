@@ -359,6 +359,31 @@ class PerceptionModel:
         return float(self.torch.cuda.memory_allocated()) / 1e9
 
 
+CROP_MARGIN = 0.4  # docs/56: the zoomed picture shows the box plus this share of its size on every side
+CROP_MIN_SIDE = 256  # pixels of the original frame, so a small object still shows what is around it
+
+
+def zoom_crop(jpeg: bytes, box: list[float], margin: float = CROP_MARGIN, min_side: int = CROP_MIN_SIDE) -> bytes:
+    """The part of a picture around `box` (x0, y0, x1, y1 in its pixels), square-ish, at least `min_side` wide and
+    tall where the picture allows, as a JPEG: the guide shows the object itself, not the whole keyframe (docs/56)."""
+    bgr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("undecodable JPEG")
+    h, w = bgr.shape[:2]
+    x0, y0, x1, y1 = (float(v) for v in box)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    side_w = max((x1 - x0) * (1 + 2 * margin), min_side)
+    side_h = max((y1 - y0) * (1 + 2 * margin), min_side)
+    side_w, side_h = min(side_w, w), min(side_h, h)
+    left = round(min(max(cx - side_w / 2, 0), w - side_w))
+    top = round(min(max(cy - side_h / 2, 0), h - side_h))
+    crop = bgr[top : top + round(side_h), left : left + round(side_w)]
+    ok, out = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if not ok:
+        raise ValueError("could not encode the crop")
+    return out.tobytes()
+
+
 def mask_overlay(jpeg: bytes, box: list[float] | None, mask_png: bytes | None, label: str = "") -> bytes:
     """The keyframe with the mask tinted and the box drawn, as a JPEG (for the phone and the Console)."""
     bgr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
