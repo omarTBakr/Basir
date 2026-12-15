@@ -234,6 +234,10 @@ class Settings(BaseModel):
     blur_faces_in_recordings: bool = Field(
         default=True, description="Blur faces in a phone's recording once it stops (docs/48)"
     )
+    review_log: bool = Field(
+        default=True,
+        description="Keep every Ask turn (question, tool results, answer, picture) on the laptop for review (docs/51)",
+    )
     unsure_objects: bool = Field(
         default=True, description="Ask about objects Basir cannot name, and learn what the user calls them (docs/42)"
     )
@@ -313,6 +317,11 @@ class Settings(BaseModel):
             path = Path(self.data_dir.strip())
             return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
         return PROJECT_ROOT
+
+    @property
+    def review_dir(self) -> Path:
+        """Kept Ask turns, one folder per session (docs/51; git-ignored)."""
+        return self.base_data_dir / "review"
 
     @property
     def datasets_dir(self) -> Path:

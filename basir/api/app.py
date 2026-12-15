@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from basir import __version__
 from basir.api import ask, devices_page, guide, ingest, mapping, metrics, objects, people, ui, viewer
 from basir.api import memory as memory_api
+from basir.api import review as review_api
 from basir.api.airflow_view import AirflowView
 from basir.api.batcher import Batcher
 from basir.api.devices import DeviceRegistry
@@ -43,6 +44,7 @@ from basir.api.pairing import PairingRequests
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
 from basir.api.worker import InferenceBackend, ProcessBackend
+from basir.ask.review import ReviewLog
 from basir.ask.tools import NoMemoryYet, Sighting
 from basir.estimate.calibration import DepthScales
 from basir.guidance.ask import AskGuide
@@ -52,6 +54,7 @@ from basir.memory.locator import MemoryLocator
 from basir.memory.relocaliser import Relocaliser
 from basir.memory.service import WorkerPerception, faces_on, open_memory, perception_options
 from basir.memory.sightings import GuidanceOutcomes
+from basir.people.faces import blur_faces
 from basir.people.lifetime import SessionLifetime
 from basir.people.service import PeopleOptions, PeopleService
 from basir.pipelines.airflow_client import credentials
@@ -236,6 +239,17 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             restart_grace_s=settings.session_restart_grace_s,
         )
         app.state.ingest.lifetime = app.state.lifetime = lifetime
+        review = None
+        if settings.review_log:  # docs/51: every turn kept on the laptop, filed under the phone's session
+            blurring = memory is not None and faces_on(settings)  # no face model: keep no pictures at all
+            review = ReviewLog(
+                settings.review_dir,
+                root_of=lifetime.base,
+                picture=app.state.sighting_links.image if blurring else None,
+                find_faces=memory.perception.faces if memory is not None and blurring else None,
+                blur=blur_faces,
+            )
+        app.state.ask.review = app.state.review = review
         sweep = asyncio.create_task(lifetime.sweep())  # sessions an earlier run left open (docs/41, docs/48)
         heartbeat = asyncio.create_task(lifetime.heartbeat())
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
@@ -252,6 +266,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             heartbeat.cancel()
             await asyncio.gather(sweep, heartbeat, return_exceptions=True)
             await lifetime.close()
+            if review is not None:
+                await review.drain()
             if people_service is not None:
                 await people_service.close()
             if teach_service is not None:
@@ -286,6 +302,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
     app.include_router(objects.router)
     app.include_router(people.router)
     app.include_router(guide.router)
+    app.include_router(review_api.router)
     app.include_router(ask.router)  # before ui.router, whose /{key} catches the rest
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
