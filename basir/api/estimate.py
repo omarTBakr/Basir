@@ -10,9 +10,10 @@ otherwise from a field-of-view guess.
  Chained segments (`chain`, on by default; docs/32): when tracking is lost and a new segment starts, its poses go out
 in the session's first segment's coordinates, anchored where the phone last had a pose there. Its turn is measured:
 the gyroscope's `rotation` of the last tracked frame and the new one gives the camera's rotation between them, and
-without a gyroscope gravity at least levels the guess (basir.estimate.imu). How far it moved is guessed (docs/55,
-`GapMotion`): the walking speed at the drop, followed by the phone's acceleration over the gap and capped at a metre;
-the anchor is still off by whatever that guess misses. Every segment's keyframes and sightings
+without a gyroscope gravity at least levels the guess (basir.estimate.imu). The phone is assumed not to have moved:
+the anchor is off by however far it walked. A guess of that (docs/55, `GapMotion`: the walking speed at the drop and
+the phone's acceleration over the gap) is logged and checked on every merge, not applied: on the 2026-12-15 13:28
+walk it was 2.26 m off where holding the last position was 1.44 m off. Every segment's keyframes and sightings
 then share one world (the session's), and directions work across a drop instead of only within the segment an object
 was seen in. When the tracker merges a segment back into an earlier one, its exact anchor replaces the guess: later
 poses use it, and the segment's stored keyframes and sightings get the correction (`on_correct`, a `t_world_session`
@@ -143,10 +144,10 @@ class ColourOnlyEstimator:
         # (segment, its last pose there, that frame's gyroscope rotation): the next segment's anchor
         self._last: tuple[int, Any, list[float] | None] | None = None
         self.turns: dict[str, int] = {"gyroscope": 0, "gravity": 0, "none": 0}  # how new anchors' rotation was set
-        # docs/55: how far the phone moved during a gap; `held` keeps each chained anchor as it was before that guess,
-        # so a merge says which was nearer (metres off: [guess, held] per merged segment)
+        # docs/55: how far the phone moved during a gap, measured but not applied; `guessed` keeps each chained
+        # anchor as that guess would have put it, so a merge says which was nearer (metres off: [guess, held])
         self.motion = GapMotion()
-        self.held: dict[int, Any] = {}
+        self.guessed: dict[int, Any] = {}
         self.anchor_errors: list[tuple[float, float]] = []
         self._calibration: (
             tuple[float, list[float], asyncio.Future[tuple[float | None, str]], Callable[[int, int], None] | None]
@@ -449,8 +450,8 @@ class ColourOnlyEstimator:
         header: Any = None,
     ) -> Any:
         """T_root_segment for this frame's segment. A new segment is anchored where the phone last had a pose, turned
-        by what the gyroscope measured since (`rotation` of both frames), else levelled by `gravity` against `up`, and
-        moved by the gap's guess (`header`'s time and acceleration, docs/55)."""
+        by what the gyroscope measured since (`rotation` of both frames), else levelled by `gravity` against `up`. The
+        gap's guess of how far it moved (`header`'s time and acceleration, docs/55) is logged and kept, not applied."""
         import numpy as np
 
         anchor = self.anchors.get(track.segment)
@@ -469,24 +470,25 @@ class ColourOnlyEstimator:
                 now[:3, :3] = level(now[:3, :3], gravity, up)
                 how = "gravity"
             self.turns[how] += 1
-            self.held[track.segment] = now @ np.linalg.inv(track.pose)
-            moved = "no time"
+            guess = "no time"
             if header is not None:
                 self._gap(header)
                 offset = self.motion.offset()
-                now[:3, 3] = now[:3, 3] + offset
+                moved = now.copy()
+                moved[:3, 3] = moved[:3, 3] + offset
+                self.guessed[track.segment] = moved @ np.linalg.inv(track.pose)
                 source = "accelerometer" if self.motion.accelerometer else "walking speed"
-                moved = f"{float(np.linalg.norm(offset)):.2f} m from the {source}"
+                guess = f"{float(np.linalg.norm(offset)):.2f} m from the {source}"
             anchor = now @ np.linalg.inv(track.pose)
             self._group.setdefault(track.segment, track.segment)
             logger.info(
                 "Colour-only tracking of %s: segment %d chained to segment %d at its last pose"
-                " (turn from %s, moved %s)",
+                " (turn from %s; the gap guess, not applied, would move it %s)",
                 self.device,
                 track.segment,
                 before,
                 how,
-                moved,
+                guess,
             )
         self.anchors[track.segment] = anchor
         return anchor
@@ -515,7 +517,7 @@ class ColourOnlyEstimator:
             return
         exact = into_anchor @ T_into_from
         self.anchors[from_segment] = exact
-        held = self.held.pop(from_segment, None)
+        guessed = self.guessed.pop(from_segment, None)
         self._group.setdefault(from_segment, from_segment)
         self._group.setdefault(into_segment, into_segment)
         self._group[self._root(from_segment)] = self._root(into_segment)
@@ -533,17 +535,15 @@ class ColourOnlyEstimator:
                 shift,
             )
             return
-        held_shift = float(np.linalg.norm((exact @ np.linalg.inv(held))[:3, 3])) if held is not None else None
-        if held_shift is not None:
-            self.anchor_errors.append((round(shift, 3), round(held_shift, 3)))
+        guess_shift = float(np.linalg.norm((exact @ np.linalg.inv(guessed))[:3, 3])) if guessed is not None else None
+        if guess_shift is not None:
+            self.anchor_errors.append((round(guess_shift, 3), round(shift, 3)))
         logger.info(
             "Colour-only tracking of %s: segment %d's anchor corrected by %.2f m (%s)",
             self.device,
             from_segment,
             shift,
-            f"the last position held would have been off by {held_shift:.2f} m"
-            if held_shift is not None
-            else "no gap guess",
+            f"the gap guess would have been off by {guess_shift:.2f} m" if guess_shift is not None else "no gap guess",
         )
         self.on_correct(segment_world(self.session, from_segment), self.session, correction, up)
 

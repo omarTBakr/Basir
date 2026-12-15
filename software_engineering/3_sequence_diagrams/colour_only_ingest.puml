@@ -34,7 +34,7 @@ loop at most ESTIMATE_HZ (10): every frame is tracked
   trk --> est : Track(pose | None, segment, lost, merged)
   alt chained segments (ESTIMATE_CHAIN_SEGMENTS, default)
     opt first frame of a new segment
-      est -> est : now = anchor[before] · last pose there, turned by\ncamera_turn(rotation then, rotation now) (gyroscope),\nelse level(now, gravity, up); anchor[new] = now · pose⁻¹\nmoved by GapMotion: walking speed at the drop + accel over the gap\n(forgotten over 1 s, at most 1 m; still a guess until a merge)
+      est -> est : now = anchor[before] · last pose there, turned by\ncamera_turn(rotation then, rotation now) (gyroscope),\nelse level(now, gravity, up); anchor[new] = now · pose⁻¹\n(the position is held; GapMotion's guess of how far it moved,\nwalking speed + accel, is logged and checked at a merge, not applied)
     end
     opt merged = (newer segment, T_into_newer)
       est -> est : anchor[newer] = anchor[into] · T (measured);\nthe two segments join one group (anchored → plain directions)

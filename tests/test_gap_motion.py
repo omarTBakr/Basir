@@ -1,4 +1,4 @@
-"""How far the phone moved while tracking was lost: walking speed and acceleration across a gap (docs/55)."""
+"""How far the phone moved while tracking was lost: walking speed and acceleration across a gap, measured (docs/55)."""
 
 from __future__ import annotations
 
@@ -62,9 +62,10 @@ def test_a_frame_may_carry_its_acceleration() -> None:
             decode_frame(encode_frame(FrameHeader(seq=1, timestamp=1.0, accel=bad), JPEG))  # type: ignore[arg-type]
 
 
-def test_a_new_segment_is_anchored_where_the_acceleration_took_the_phone() -> None:
-    """Held still, then pushed forward while lost: the new segment starts ahead of the last pose, not on it, and
-    the turn into the session's axes comes from the last tracked pose."""
+def test_the_gap_guess_follows_the_acceleration_but_the_anchor_stays_at_the_last_pose() -> None:
+    """Held still, then pushed forward while lost: the guess (turned into the session's axes by the last tracked
+    pose) says the phone moved ahead, but it is only kept for the merge's check; the new segment starts at the last
+    pose (the 2026-12-15 13:28 walk: the applied guess was 2.26 m off, holding 1.44 m)."""
     sent: list[QueuedFrame] = []
     turned = np.eye(4)
     turned[:3, :3] = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]  # camera forward (z) = session x
@@ -86,7 +87,8 @@ def test_a_new_segment_is_anchored_where_the_acceleration_took_the_phone() -> No
     first = v * FORGET_S * (1 - math.exp(-1.0 / FORGET_S))
     second = v * math.exp(-1.0 / FORGET_S) * FORGET_S * (1 - math.exp(-1.0 / FORGET_S))
     pose = np.asarray(sent[-1].header.pose).reshape(4, 4)
-    assert pose[:3, 3] == pytest.approx([first + second, 0.0, 0.0])
+    assert pose[:3, 3] == pytest.approx([0.0, 0.0, 0.0])
+    assert est.guessed[1][:3, 3] == pytest.approx([first + second, 0.0, 0.0])
 
 
 def test_the_recording_keeps_the_acceleration(tmp_path: Path) -> None:

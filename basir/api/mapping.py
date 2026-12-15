@@ -188,6 +188,9 @@ class MapSession:
     pending_part: str | None = None
     camera_sent: float = 0.0  # when the camera position was last sent outside a keyframe
     tracking: dict[str, Any] = field(default_factory=dict)  # the colour-only tracker's state, for viewers
+    # docs/55: a colour-only phone (estimated depth): every map of it, shown, background or part, shows what one
+    # keyframe saw. Set once and kept, also across a reconnect (a new world) and a reset.
+    estimated: bool = False
 
     def live_markers(self, now: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if now is None else now
@@ -287,8 +290,12 @@ class MapManager:
         up = [float(v) for v in header.up] if header.up is not None else [0.0, 1.0, 0.0]  # absent = WebXR
         if world is None or world == session.world:
             session.send_up(up, time.monotonic())
-        if header.estimated and session.keyframes == 0 and not session.parts:
-            session.vmap.min_obs = ESTIMATED_MIN_OBS  # estimated depth: show what one keyframe saw, the map grows live
+        if header.estimated and not session.estimated:
+            # estimated depth: show what one keyframe saw, the map grows live. Before docs/55 only the session's first
+            # map got this: after a reconnect (a new world) the 2026-12-15 13:28 walk showed 107 k of 1.2 M voxels.
+            session.estimated = True
+            for vmap in (session.vmap, *(w.vmap for w in session.background.values()), *session.parts.values()):
+                vmap.min_obs = ESTIMATED_MIN_OBS
         now = time.monotonic()
         if (world is None or world == session.world) and now - session.camera_sent >= CAMERA_EVERY_S:
             session.camera_sent = now
@@ -412,20 +419,19 @@ class MapManager:
                 if world is None or world == session.world:
                     await self._fuse_step(session, frame, part)
                 elif session.world is not None and session_root(world) != session_root(session.world):
-                    self._switch(session, world, WorldMap(*self._empty()))  # a new connection: start again now
+                    self._switch(session, world, WorldMap(*self._empty(session)))  # a new connection: start again now
                     await self._fuse_step(session, frame)
                 else:
                     await self._fuse_background(session, frame, world)
 
-    def _empty(self) -> tuple[VoxelMap, KeyframeGate]:
+    def _empty(self, session: MapSession | None = None) -> tuple[VoxelMap, KeyframeGate]:
         s = self.settings
-        return VoxelMap(s.map_voxel_m, s.map_max_points, s.map_min_obs), KeyframeGate(
-            s.map_keyframe_m, s.map_keyframe_deg
-        )
+        min_obs = ESTIMATED_MIN_OBS if session is not None and session.estimated else s.map_min_obs
+        return VoxelMap(s.map_voxel_m, s.map_max_points, min_obs), KeyframeGate(s.map_keyframe_m, s.map_keyframe_deg)
 
     async def _fuse_background(self, session: MapSession, frame: QueuedFrame, world: str) -> None:
         """Fuse a frame of another tracking segment off screen; show that world once it has enough keyframes."""
-        other = session.background.pop(world, None) or WorldMap(*self._empty())
+        other = session.background.pop(world, None) or WorldMap(*self._empty(session))
         session.background[world] = other  # most recent last
         _trim(session.background)
         if world not in session.background:  # it was the smallest: it comes back with its next frame
@@ -502,7 +508,7 @@ class MapManager:
             session.broadcast(json.dumps(session.meta()))
             logger.info("Live map of %s: %s folded into %s (%d voxels shown)", session.device, source, into, len(shown))
             return
-        dst = session.background.pop(into, None) or WorldMap(*self._empty())
+        dst = session.background.pop(into, None) or WorldMap(*self._empty(session))
         dst.vmap.absorb(src.vmap, transform)
         dst.trail = dst.trail + _moved_trail(src.trail, transform)
         dst.keyframes += src.keyframes
@@ -595,7 +601,7 @@ class MapManager:
 
     def _clear(self, session: MapSession) -> None:
         """Empty the map, trail and markers and tell the viewers; the caller holds `session.lock`."""
-        session.vmap, session.gate = self._empty()
+        session.vmap, session.gate = self._empty(session)
         session.background.clear()
         session.parts.clear()
         session.trail.clear()

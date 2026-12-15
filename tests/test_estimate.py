@@ -313,15 +313,14 @@ def test_a_new_segment_continues_from_the_last_pose_in_the_session_s_world() -> 
         asyncio.run(est.process(frame(i, image)))
     assert [(w, m) for _, w, m in sent] == [("sess", "sess")] * 2 + [("sess", "sess.s1")] * 2
     xs = [f.header.pose[3] for f, _, _ in sent]  # type: ignore[index]
-    # no jump back to 0 at the restart; walking 2 m/s at the drop, the 1 s gap's guess goes on, capped at 1 m (docs/55)
-    assert xs == pytest.approx([0.0, 2.0, 3.0, 3.5])
+    assert xs == pytest.approx([0.0, 2.0, 2.0, 2.5])  # no jump back to 0 at the restart
     assert est.stats()["chained"] == [1]
 
 
 def test_a_merge_replaces_the_guessed_anchor_and_corrects_what_the_segment_stored() -> None:
     corrections: list[tuple[str, str, np.ndarray]] = []
     sent: list[QueuedFrame] = []
-    really = moved(2.9)  # where segment 1's origin really is in segment 0 (the phone walked 0.9 m while lost)
+    really = moved(2.4)  # where segment 1's origin really is in segment 0 (the phone moved 0.4 m while lost)
     answers = [
         Track(np.eye(4), 0, True, False),
         Track(moved(2.0), 0, False, False),
@@ -341,9 +340,10 @@ def test_a_merge_replaces_the_guessed_anchor_and_corrects_what_the_segment_store
     for i in range(4):
         asyncio.run(est.process(frame(i, image)))
     assert [(s, w) for s, w, _ in corrections] == [("sess.s1", "sess")]
-    assert corrections[0][2][0, 3] == pytest.approx(-0.1)  # guessed 3.0 m (walking speed, docs/55), measured 2.9 m
-    assert est.stats()["anchor_errors"] == [(pytest.approx(0.1), pytest.approx(0.9))]  # holding 2.0 m: 0.9 m off
-    assert sent[-1].header.pose[3] == pytest.approx(3.2)  # type: ignore[index]
+    assert corrections[0][2][0, 3] == pytest.approx(0.4)  # guessed 2.0 m, measured 2.4 m
+    # docs/55: the gap guess (2 m/s at the drop, 1 s, capped at 1 m: 3.0 m) is only measured: 0.6 m off, held 0.4 m
+    assert est.stats()["anchor_errors"] == [(pytest.approx(0.6), pytest.approx(0.4))]
+    assert sent[-1].header.pose[3] == pytest.approx(2.7)  # type: ignore[index]
     assert est.stats()["chained"] == []  # merged into an exact segment: exact too
 
 
