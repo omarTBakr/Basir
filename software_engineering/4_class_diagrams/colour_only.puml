@@ -42,6 +42,12 @@ package basir.estimate {
     +level(R_world_cam, gravity_cam, up): 3x3
     +quaternion_matrix(q): 3x3
   }
+  class GapMotion {
+    +accelerometer: bool
+    +tracked(t, position)
+    +lost(t, accel_session | None)
+    +offset(): metres, at most 1
+  }
   class GravityUp {
     +settle = 20, agree_deg = 5
     +frozen: tuple | None
@@ -66,6 +72,8 @@ package basir.api.estimate {
     +anchors: dict[int, T_root_segment]
     +exact: set[int]  ' segments in segment 0's merge group
     +turns: {gyroscope, gravity, none}
+    +motion: GapMotion  ' docs/55
+    +anchor_errors: guess vs held, m per merge
     +lost_since: float | None
     +on_tracking (callback: the live map)
     +ups: dict[str, GravityUp]
@@ -81,7 +89,8 @@ package basir.api.estimate {
     +process(frame): QueuedFrame | None
     +stats(): dict
     +anchored(session_a, session_b): bool
-    -_anchor(track, rotation, gravity, up): turned by the gyroscope
+    -_anchor(track, rotation, gravity, up, header): turned by the gyroscope, moved by GapMotion
+    -_gap(header): acceleration into session axes
     -_exact(newer, into, T): measured on a merge
   }
 }
@@ -118,6 +127,7 @@ package basir.spatial {
 }
 ColourOnlyEstimator --> FeatureTracker
 ColourOnlyEstimator --> DepthBudget : which frames wait for depth
+ColourOnlyEstimator --> GapMotion : how far the phone moved while lost
 ColourOnlyEstimator --> GravityUp : one per segment
 ColourOnlyEstimator ..> imu : a new segment's turn
 ColourOnlyEstimator ..> cal

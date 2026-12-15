@@ -8,10 +8,11 @@ hands the completed frame (`header.estimated = True`) to `sink`, which runs the 
 live map, keyframe memory, current pose, guidance. Intrinsics come from the header when the phone knows them,
 otherwise from a field-of-view guess.
  Chained segments (`chain`, on by default; docs/32): when tracking is lost and a new segment starts, its poses go out
-in the session's first segment's coordinates, anchored where the phone last had a pose there. The phone is assumed not
-to have moved during the gap, but its turn is measured: the gyroscope's `rotation` of the last tracked frame and the
-new one gives the camera's rotation between them, and without a gyroscope gravity at least levels the guess
-(basir.estimate.imu). The anchor is still off by however far the phone walked. Every segment's keyframes and sightings
+in the session's first segment's coordinates, anchored where the phone last had a pose there. Its turn is measured:
+the gyroscope's `rotation` of the last tracked frame and the new one gives the camera's rotation between them, and
+without a gyroscope gravity at least levels the guess (basir.estimate.imu). How far it moved is guessed (docs/55,
+`GapMotion`): the walking speed at the drop, followed by the phone's acceleration over the gap and capped at a metre;
+the anchor is still off by whatever that guess misses. Every segment's keyframes and sightings
 then share one world (the session's), and directions work across a drop instead of only within the segment an object
 was seen in. When the tracker merges a segment back into an earlier one, its exact anchor replaces the guess: later
 poses use it, and the segment's stored keyframes and sightings get the correction (`on_correct`, a `t_world_session`
@@ -43,7 +44,7 @@ from basir.core.types import CameraIntrinsics
 from basir.estimate.calibration import centre_median, scale_from
 from basir.estimate.depth import encode_depth, small_size
 from basir.estimate.gravity import GravityUp
-from basir.estimate.imu import camera_turn, level
+from basir.estimate.imu import GapMotion, camera_turn, level
 from basir.estimate.tracker import UP_IN_FIRST_CAMERA, DepthBudget, FeatureTracker, Track
 
 logger = logging.getLogger("basir.api.estimate")
@@ -142,6 +143,11 @@ class ColourOnlyEstimator:
         # (segment, its last pose there, that frame's gyroscope rotation): the next segment's anchor
         self._last: tuple[int, Any, list[float] | None] | None = None
         self.turns: dict[str, int] = {"gyroscope": 0, "gravity": 0, "none": 0}  # how new anchors' rotation was set
+        # docs/55: how far the phone moved during a gap; `held` keeps each chained anchor as it was before that guess,
+        # so a merge says which was nearer (metres off: [guess, held] per merged segment)
+        self.motion = GapMotion()
+        self.held: dict[int, Any] = {}
+        self.anchor_errors: list[tuple[float, float]] = []
         self._calibration: (
             tuple[float, list[float], asyncio.Future[tuple[float | None, str]], Callable[[int, int], None] | None]
             | None
@@ -262,6 +268,7 @@ class ColourOnlyEstimator:
             "joined": sorted(self.joined),
             "chained": sorted(s for s in self.anchors if s not in self.exact),
             "turns": dict(self.turns),
+            "anchor_errors": list(self.anchor_errors),
             "lost_for_s": round(time.time() - self.lost_since, 1) if self.lost_since is not None else 0.0,
             "depth_scale": self.depth_scale,
             "up": {s: (g.up, g.frozen is not None) for s, g in self.ups.items()},
@@ -339,6 +346,7 @@ class ColourOnlyEstimator:
             if self.lost_since is None:
                 self.lost_since = time.time()
             self._tell(True, track.segment)
+            self._gap(frame.header)
             return self._bridge(frame, k)
         self.lost_since = None
         self._tell(False, track.segment)
@@ -349,7 +357,10 @@ class ColourOnlyEstimator:
         joined = self.joined.get(segment)
         if self.chain and joined is None:
             gravity = self.ups.setdefault(self.session, GravityUp())
-            pose = self._anchor(track, frame.header.rotation, frame.header.gravity, gravity.up) @ track.pose
+            pose = (
+                self._anchor(track, frame.header.rotation, frame.header.gravity, gravity.up, frame.header) @ track.pose
+            )
+            self.motion.tracked(frame.header.timestamp, pose[:3, 3])
             world, memory_session = self.session, segment  # one world for the whole session
             if frame.header.gravity is not None:
                 gravity.add(pose, frame.header.gravity)
@@ -413,15 +424,33 @@ class ColourOnlyEstimator:
         self.sink(done, self.session, segment_world(self.session, before))
         return done
 
+    def _gap(self, header: Any) -> None:
+        """A frame while tracking is lost (or the new segment's first): its acceleration, turned from camera axes into
+        the session's by the last tracked pose and the gyroscope's turn since, moves the gap's guess on (docs/55)."""
+        import numpy as np
+
+        if not self.chain or self._last is None or self._last[0] not in self.anchors:
+            return
+        accel = None
+        if header.accel is not None:
+            before, last_pose, last_rotation = self._last
+            R = (self.anchors[before] @ last_pose)[:3, :3]
+            if last_rotation is not None and header.rotation is not None:
+                R = R @ camera_turn(last_rotation, header.rotation)
+            accel = R @ np.asarray(header.accel, dtype=np.float64)
+        self.motion.lost(header.timestamp, accel)
+
     def _anchor(
         self,
         track: Any,
         rotation: list[float] | None = None,
         gravity: list[float] | None = None,
         up: tuple[float, float, float] | None = None,
+        header: Any = None,
     ) -> Any:
         """T_root_segment for this frame's segment. A new segment is anchored where the phone last had a pose, turned
-        by what the gyroscope measured since (`rotation` of both frames), else levelled by `gravity` against `up`."""
+        by what the gyroscope measured since (`rotation` of both frames), else levelled by `gravity` against `up`, and
+        moved by the gap's guess (`header`'s time and acceleration, docs/55)."""
         import numpy as np
 
         anchor = self.anchors.get(track.segment)
@@ -440,14 +469,24 @@ class ColourOnlyEstimator:
                 now[:3, :3] = level(now[:3, :3], gravity, up)
                 how = "gravity"
             self.turns[how] += 1
+            self.held[track.segment] = now @ np.linalg.inv(track.pose)
+            moved = "no time"
+            if header is not None:
+                self._gap(header)
+                offset = self.motion.offset()
+                now[:3, 3] = now[:3, 3] + offset
+                source = "accelerometer" if self.motion.accelerometer else "walking speed"
+                moved = f"{float(np.linalg.norm(offset)):.2f} m from the {source}"
             anchor = now @ np.linalg.inv(track.pose)
             self._group.setdefault(track.segment, track.segment)
             logger.info(
-                "Colour-only tracking of %s: segment %d chained to segment %d at its last pose (turn from %s)",
+                "Colour-only tracking of %s: segment %d chained to segment %d at its last pose"
+                " (turn from %s, moved %s)",
                 self.device,
                 track.segment,
                 before,
                 how,
+                moved,
             )
         self.anchors[track.segment] = anchor
         return anchor
@@ -476,6 +515,7 @@ class ColourOnlyEstimator:
             return
         exact = into_anchor @ T_into_from
         self.anchors[from_segment] = exact
+        held = self.held.pop(from_segment, None)
         self._group.setdefault(from_segment, from_segment)
         self._group.setdefault(into_segment, into_segment)
         self._group[self._root(from_segment)] = self._root(into_segment)
@@ -493,8 +533,17 @@ class ColourOnlyEstimator:
                 shift,
             )
             return
+        held_shift = float(np.linalg.norm((exact @ np.linalg.inv(held))[:3, 3])) if held is not None else None
+        if held_shift is not None:
+            self.anchor_errors.append((round(shift, 3), round(held_shift, 3)))
         logger.info(
-            "Colour-only tracking of %s: segment %d's anchor corrected by %.2f m", self.device, from_segment, shift
+            "Colour-only tracking of %s: segment %d's anchor corrected by %.2f m (%s)",
+            self.device,
+            from_segment,
+            shift,
+            f"the last position held would have been off by {held_shift:.2f} m"
+            if held_shift is not None
+            else "no gap guess",
         )
         self.on_correct(segment_world(self.session, from_segment), self.session, correction, up)
 

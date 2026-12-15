@@ -261,7 +261,7 @@
     if (!ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify({ type: "status", battery: battery ? battery.level : null, charging: battery ? battery.charging : null,
                              pressure, fps_target: Math.round(fps * 10) / 10, mode, skipped,
-                             fps_sent: sentTimes.length / 2, encode_ms: encodeMs === null ? null : Math.round(encodeMs),
+                             fps_sent: sentTimes.length / 2, encode_ms: encodeMs === null ? null : Math.round(encodeMs), encoder: encoderName(),
                              rotation_source: rotationSource, sensors }));
     // Camera mode without any motion sensor: say so on screen, once, with how to turn them on.
     if (mode === "camera" && rotationSource === "none" && !sensorsWarned && Date.now() - streamSince > 5000) {
@@ -366,16 +366,73 @@
 
   const jpegOf = (canvas) => new Promise((ok) => canvas.toBlob((b) => b.arrayBuffer().then(ok), "image/jpeg", 0.7));
 
+  // docs/55: the stream's JPEG on a thread of its own (encoder.js). Chrome encodes toBlob in the page's idle time:
+  // with the preview drawing, the realme took 0.3-2.3 s a frame. Falls back to toBlob here where there is no
+  // OffscreenCanvas or the worker fails three times.
+  const ENCODER_TRIES = 3;
+  let encoderFails = 0, encoderId = 0;
+  const encoderWaits = new Map();
+  const encoder = (() => {
+    try { return "OffscreenCanvas" in window && "createImageBitmap" in window ? new Worker("/phone/encoder.js") : null; }
+    catch (e) { return null; }
+  })();
+  const giveUpOnEncoder = (why) => {
+    encoderFails = ENCODER_TRIES;
+    for (const w of encoderWaits.values()) w.fail(new Error(why));
+    encoderWaits.clear();
+  };
+  if (encoder) {
+    encoder.onmessage = (ev) => {
+      const w = encoderWaits.get(ev.data.id);
+      if (!w) return;
+      encoderWaits.delete(ev.data.id);
+      if (ev.data.error) w.fail(new Error(ev.data.error)); else w.ok(ev.data.jpeg);
+    };
+    encoder.onerror = () => giveUpOnEncoder("encoder worker failed");
+  }
+  const encoderName = () => (encoder && encoderFails < ENCODER_TRIES ? "worker" : "page");
+  async function jpegOfVideo(video, width, height, canvas) {
+    if (encoderName() === "worker") {
+      try {
+        const bitmap = await createImageBitmap(video, { resizeWidth: width, resizeHeight: height, resizeQuality: "medium" });
+        const id = encoderId++;
+        return await new Promise((ok, fail) => {
+          encoderWaits.set(id, { ok, fail });
+          setTimeout(() => { if (encoderWaits.delete(id)) fail(new Error("encoder took over 3 s")); }, 3000);
+          encoder.postMessage({ id, bitmap, quality: 0.7 }, [bitmap]);
+        });
+      } catch (e) { encoderFails += 1; }
+    }
+    canvas.width = width; canvas.height = height;
+    canvas.getContext("2d").drawImage(video, 0, 0, width, height);
+    return jpegOf(canvas);
+  }
+
   // ---- gravity (docs/32): which way is up in the camera picture, so the laptop never has to assume the phone
   // was held level. accelerationIncludingGravity points up at rest (device axes: x right, y to the top, z out of
   // the screen); turned by the screen rotation, then into OpenCV camera axes (x right, y down, z out of the back).
   let gravity = null, gSmooth = null;
   // What the motion sensors do, sent with each status (docs/38): a walk with none of them gives rough directions.
-  const sensors = { secure: window.isSecureContext, motion_events: 0, rate: false, accel: false, sensor_error: null };
+  const sensors = { secure: window.isSecureContext, motion_events: 0, rate: false, accel: false, linear: false, sensor_error: null };
+  // docs/55: the mean acceleration (m/s², gravity removed, camera axes) since the last frame, sent with the next one
+  let accelSum = [0, 0, 0], accelCount = 0;
+  const takeAccel = () => {
+    if (!accelCount) return null;
+    const a = accelSum.map((v) => Math.round(v / accelCount * 1e3) / 1e3);
+    accelSum = [0, 0, 0]; accelCount = 0;
+    return a.every((v) => Number.isFinite(v) && Math.abs(v) < 50) ? a : null;
+  };
   window.addEventListener("devicemotion", (ev) => {
     sensors.motion_events += 1;
     sensors.rate = sensors.rate || !!(ev.rotationRate && ev.rotationRate.alpha != null);
     sensors.accel = sensors.accel || !!(ev.accelerationIncludingGravity && ev.accelerationIncludingGravity.x != null);
+    const m = ev.acceleration;  // docs/55: without gravity, for how far the phone moved while tracking was lost
+    if (m && m.x != null) {
+      const ta = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+      const mx = m.x * Math.cos(ta) - m.y * Math.sin(ta), my = m.x * Math.sin(ta) + m.y * Math.cos(ta);
+      accelSum[0] += mx; accelSum[1] -= my; accelSum[2] -= m.z; accelCount += 1;  // camera axes, like gravity
+      sensors.linear = true;
+    }
     const a = ev.accelerationIncludingGravity;
     if (!a || a.x == null) return;
     gSmooth = gSmooth ? gSmooth.map((v, i) => 0.85 * v + 0.15 * [a.x, a.y, a.z][i]) : [a.x, a.y, a.z];
@@ -487,8 +544,8 @@
     } catch (e) { return fail(`Could not start the camera (${e.message}).`); }
     const video = $("video");
     video.hidden = false; await showStream(video, stream);
-    // docs/55: two canvases, so a slow JPEG encode (the realme takes about as long as a frame) runs while the next
-    // frame is drawn; each capture is timed from the last one's start, not from its encode's end
+    // docs/55: up to two encodes in flight (on the encoder worker, else two canvases here), so a slow encode runs
+    // while the next frame is taken; each capture is timed from the last one's start, not from its encode's end
     const canvases = [document.createElement("canvas"), document.createElement("canvas")];
     let encoding = 0, nextCanvas = 0;
     mode = "camera";
@@ -509,14 +566,15 @@
         }
       } else if (!busy && !front.switching && video.videoWidth && encoding < canvases.length) {
         const canvas = canvases[nextCanvas]; nextCanvas = (nextCanvas + 1) % canvases.length;
-        canvas.width = COLOUR_WIDTH; canvas.height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
-        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-        const turn = rotation;  // read at capture, before the encode
-        const header = { ...(gravity ? { gravity } : {}), ...(turn ? { rotation: turn } : {}) };
+        const turn = rotation, accel = takeAccel();  // read at capture, before the encode
+        // the capture time, not the send time: the turn and the acceleration belong to this moment
+        const header = { timestamp: started / 1000, ...(gravity ? { gravity } : {}), ...(turn ? { rotation: turn } : {}),
+                         ...(accel ? { accel } : {}) };
         const order = captured++;
         encoding++;
         const encodeStart = performance.now();
-        jpegOf(canvas).then((jpeg) => {
+        const height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
+        jpegOfVideo(video, COLOUR_WIDTH, height, canvas).then((jpeg) => {
           encoding--;
           const took = performance.now() - encodeStart;
           encodeMs = encodeMs === null ? took : 0.8 * encodeMs + 0.2 * took;
