@@ -79,17 +79,106 @@ The Objects tab names the current scan and has **Forget the home scan** (`POST /
 the scan's keyframes and sightings and the home world's catalogue objects, and detaches the sessions that had joined
 it.
 
+## Phone and laptop in step
+
+- **Done** sits on the camera view while a scan runs. Done, Stop, or the phone gone for more than 60 s all start
+  the build.
+- **Nothing streams over a build.** The phone port refuses new streams with 1013 "building the room" while the
+  Console builds, and `scan` or `record on` are refused. The phone shows the build's progress (`GET /build`)
+  instead of reconnecting, also after a page reload. When the build ends it says so and offers Start camera.
+- The first live scan (2026-12-15) showed why: the flag was read from the phone app, not the Console. The phone
+  came back 40 s into the build and recorded into a stopped worker.
+
+## Depth calibration: once per phone, required
+
+A colour-only phone guesses depth (Depth Anything V2). Its scale is off by 15–25 % until it is measured against a
+wall at a known distance.
+- **Required now.** A phone with no saved scale is tracked, because calibration measures through the tracker, but
+  nothing it streams is kept: no keyframes, no live map, no sightings. Scan and record are refused with
+  "calibrate first".
+- On stream start the phone asks `calibration_status`. If `required`, a full-screen card covers the camera
+  (distance, Measure, progress; no skip).
+- **Kept.** The scale is saved under the device id in `depth_scales.json` (git-ignored). The estimator applies it
+  and starts keeping frames at once; it is never asked again. Clearing the browser's data makes a new device id,
+  which is asked once more.
+- The Devices tab shows each phone's scale, the distance and when it was measured, with **Calibrate again**
+  (`POST /api/devices/{id}/calibration/forget`).
+
+## Watching it build
+
+- The chunks are joined as VGGT returns them (`ChunkJoiner`). Each placed frame's confident depth goes into a
+  preview cloud in metres and upright with what is known so far, thinned to 5 cm.
+- About every 10 s the preview is written to `outputs/rebuild/preview.npz`, with a revision number in
+  `progress.json`. The finished cloud replaces it before the solid room is made.
+- The banner has **Watch it build**: the 3D map's **Building** view (`/map?source=building`) polls
+  `/api/rebuild/progress` and reloads `/api/rebuild/preview` when the revision changes, keeping the user's view.
+  When the build passes it opens the saved run. The banner then offers **Open the room in 3D** (`/map?run=<id>`).
+- Early chunks can shift a little when the final scale and up are fitted.
+
+## The solid room (mesh)
+
+The build's cloud is points. A **solid** room is a triangle mesh, made straight from the posed depth maps:
+- each frame's metric depth (unsure pixels and depth edges dropped) is integrated into a truncated signed distance
+  volume (TSDF): 2 cm voxels, 8 cm truncation, colour, Open3D's `VoxelBlockGrid` (the legacy
+  `ScalableTSDFVolume` integrates nothing in the 0.20 wheel);
+- marching cubes pulls out the surface;
+- pieces under 1 % of the triangles are dropped, and the mesh is decimated to at most 400k triangles.
+
+`mesh.ply` is logged on the run next to `cloud.ply` (metric `triangles`). The 3D map shows a saved room as
+**Solid surface** or **Points**.
+
+### Do images need a point cloud before a mesh?
+
+No.
+- **TSDF from depth (used here).** The build already has a metric depth map and a pose for every frame. Fusing those
+  into a TSDF keeps what a cloud loses: the space between the camera and a surface is known to be empty. So a wall
+  seen from many frames becomes one surface, not a thick smear. It takes seconds to a minute on the CPU.
+- **Poisson reconstruction** (CloudCompare's mesh step) is for when only points exist, e.g. a LiDAR scan without
+  its poses. It has to guess the inside and outside from normals.
+- **Straight from images, no geometry step:** neural methods. NeRF or Gaussian splatting is trained per scene, and
+  2DGS or SuGaR extracts the surface. That is 20–60 min per room on an 8 GB GPU, and they struggle with blank walls.
+  An option for later, when photo-real views matter more than build time.
+
+## Scan guidance: where to point next
+
+`basir/scan/coverage.py` `ScanCoverage` follows a running scan from the phone's own sensors, so it keeps working
+when tracking is lost:
+- **headings:** 12 sectors of 30°, from the gyroscope's orientation around gravity, counted only while the camera
+  looks roughly level and moves slowly;
+- **floor and ceiling:** seen when the camera pitches 35° or more down or up;
+- **places:** 0.5 m cells from tracked positions;
+- **pace:** a turn above 60°/s or a walk above 0.6 m/s is called out.
+
+The hint, most important first:
+1. slow down;
+2. turn back to where tracking was lost;
+3. turn toward the nearest unseen heading (`turn_deg`, + = right);
+4. the floor;
+5. the ceiling;
+6. walk into the room;
+7. tap Done.
+
+Coverage is 80 % headings and 20 % floor; Done lights up at 90 %.
+- **Phone:** `{"type": "scan_hint"}` is reconsidered once a second and sent when it changes. It shows a card with a
+  ring (the current heading at the top, seen slices green), an arrow turned by `turn_deg`, and the coverage. It is
+  said aloud when it changes, at most every 4 s.
+- **Robot:** `GET /api/scan/{device}/hint` returns the same JSON. A mobile base turns by `turn_deg` and walks when
+  `key` is `walk`. Only the driver is missing.
+
 ## Settings
 
 | Setting | Default | |
 | --- | --- | --- |
 | `HOME_FROM_SCAN` | `true` | Sessions join a scanned room even with `SEPARATE_SESSIONS` on; only a scan makes the home world then |
 | `HOME_WORLD` | `home` | The world the scan is stored in |
+| `REQUIRE_CALIBRATION` | `true` | A colour-only phone must measure its depth scale once before anything it streams is kept |
 
-## Not measured yet
+## First live scan (realme, 2026-12-15)
 
-There are no live numbers yet. They come from the first scan with the realme:
-- build time;
-- keyframes and objects kept;
-- how fast a new session joins;
-- the direction error to scanned objects.
+- 604 frames recorded, 522 rebuilt in 9.5 min;
+- 13 % free-space violations (gate 25 %);
+- 3.09 metres per VGGT unit;
+- 54 home keyframes and 354 sightings kept, 81 one-view sightings dropped.
+
+Still to measure: the mesh's time and size on this scan, how fast a new session joins, and the direction error to
+scanned objects.
