@@ -106,3 +106,21 @@ restarted 4 times in about three and a half minutes. Two things made its map loo
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `ESTIMATE_HZ` | `10` (was 4) | Colour-only frames tracked a second per phone; only kept frames wait for depth |
+
+## Phone sensors, each one on or off
+
+The phone's Settings has a **Phone sensors** section with one toggle per motion sensor. All are **on by default**,
+and each choice is kept on the phone (`basir-sensor-<name>` in localStorage).
+
+| Toggle | Read from | Sent as | Off means |
+| --- | --- | --- | --- |
+| Gyroscope (turns) | `RelativeOrientationSensor`, else `devicemotion.rotationRate` | `rotation` | `rotation_source` is `none`. Turns across a tracking drop are unknown, directions there are rough, and exact guidance asks for it back. |
+| Gravity (which way is up) | `devicemotion.accelerationIncludingGravity` | `gravity` | The laptop assumes the phone is held level. |
+| Motion (how far it moved) | `devicemotion.acceleration` | `accel` | No gap guess (it is only measured, never applied). |
+
+Under each toggle, a line says whether the sensor is **working**, has **no readings yet** (with the Chrome
+site-settings hint), or is **off**. The status message carries `sensors.off`, so:
+- the laptop logs it as the user's choice, not a missing permission;
+- the Devices tab shows "gyro off (by its user)".
+
+The guidance card's "turn on motion sensors" button also turns the gyroscope and gravity back on.

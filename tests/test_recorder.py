@@ -227,6 +227,19 @@ def test_phone_status_shows_on_the_devices_tab(client: TestClient) -> None:
         assert "15%" in page and "serious" in page
 
 
+def test_sensors_turned_off_on_the_phone_show_as_its_user_s_choice(client: TestClient) -> None:
+    """Settings → Phone sensors (docs/38): a sensor turned off is named on the Devices tab, not taken for a missing
+    permission; unknown names are dropped."""
+    with client.websocket_connect("/ws/stream/sens-a") as ws:
+        status = {"type": "status", "rotation_source": "none", "sensors": {"off": ["gyro", "motion", "camera?"]}}
+        ws.send_text(json.dumps(status))
+        ws.send_bytes(_wire_frame(0))
+        time.sleep(0.3)
+        stats = next(d for d in client.get("/api/live").json()["devices"] if d["device"] == "sens-a")
+        assert stats["sensors_off"] == ["gyro", "motion"] and stats["rotation_source"] == "none"
+        assert "gyro, motion off (by its user)" in client.get("/partials/devices").text
+
+
 # --- reconnect takeover ----------------------------------------------------------------------
 
 PHONE_WS = "ws://192.168.1.20:18001"

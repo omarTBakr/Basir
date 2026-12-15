@@ -76,7 +76,7 @@ class DeviceSession:
             except asyncio.QueueFull:
                 self.results.get_nowait()
 
-    def stats(self, queue_depth: int) -> dict[str, float | int | str | None]:
+    def stats(self, queue_depth: int) -> dict[str, float | int | str | list[str] | None]:
         """Numbers for the Live page and `/api/live` (call on the event loop)."""
         now, wall = time.perf_counter(), time.time()
         arrivals = [t for t in tuple(self._arrivals) if now - t <= FPS_WINDOW_S]
@@ -102,7 +102,18 @@ class DeviceSession:
             "charging": self.client_status.get("charging"),
             "pressure": self.client_status.get("pressure"),
             "fps_target": self.client_status.get("fps_target"),
+            "rotation_source": self.client_status.get("rotation_source"),
+            "sensors_off": _sensors_off(self.client_status.get("sensors")),  # turned off on the phone, by its user
         }
+
+
+SENSOR_NAMES = ("gyro", "gravity", "motion")
+
+
+def _sensors_off(sensors: Any) -> list[str]:
+    """The phone's Settings → Phone sensors turned off (docs/38), from its status; unknown names are dropped."""
+    off = sensors.get("off") if isinstance(sensors, dict) else None
+    return [n for n in SENSOR_NAMES if isinstance(off, list) and n in off]
 
 
 class DeviceRegistry:

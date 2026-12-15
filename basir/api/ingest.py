@@ -695,7 +695,12 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             state.rotation_sources[device] = body["rotation_source"]
         estimator = state.estimators.get(device)
         sensors = body.get("sensors")
-        if estimator is not None and body.get("rotation_source") == "none" and isinstance(sensors, dict):
+        turned_off = [str(n) for n in sensors.get("off", [])][:3] if isinstance(sensors, dict) else []
+        if estimator is not None and turned_off:  # the user's choice in Settings → Phone sensors
+            logger.info("Phone %s: sensors turned off in its Settings: %s", device, ", ".join(turned_off))
+        if estimator is not None and body.get("rotation_source") == "none" and "gyro" in turned_off:
+            pass  # said above: off by the user, not a missing permission
+        elif estimator is not None and body.get("rotation_source") == "none" and isinstance(sensors, dict):
             # docs/38: the 2026-12-10 19:10 walk sent no gyroscope or gravity at all, and directions across every
             # tracking drop were guesses. Say why, once per status, so the next walk's log shows the cause.
             logger.warning(

@@ -266,7 +266,7 @@
     // Camera mode without any motion sensor: say so on screen, once, with how to turn them on.
     if (mode === "camera" && rotationSource === "none" && !sensorsWarned && Date.now() - streamSince > 5000) {
       sensorsWarned = true;
-      sensorsMsg = sensors.secure
+      sensorsMsg = !sensorOn.gyro ? t("sensor-gyro-off-warning") : sensors.secure
         ? "Motion sensors are off: directions after a turn can't be trusted. Chrome: ⋮ → Site settings → Motion sensors → Allow, then reload."
         : "Motion sensors need a secure page: open the https:// address and reload.";
       setStreamText(statusLine());
@@ -413,7 +413,13 @@
   // the screen); turned by the screen rotation, then into OpenCV camera axes (x right, y down, z out of the back).
   let gravity = null, gSmooth = null;
   // What the motion sensors do, sent with each status (docs/38): a walk with none of them gives rough directions.
-  const sensors = { secure: window.isSecureContext, motion_events: 0, rate: false, accel: false, linear: false, sensor_error: null };
+  const sensors = { secure: window.isSecureContext, motion_events: 0, rate: false, accel: false, linear: false, sensor_error: null, off: [] };
+  // Settings → Phone sensors: each one can be turned off (basir-sensor-<name> = "0"); on by default. Off means it
+  // is not read and not sent: the laptop then works as with a phone that has none (rough directions after a turn).
+  const SENSOR_NAMES = ["gyro", "gravity", "motion"];
+  const sensorOn = Object.fromEntries(SENSOR_NAMES.map((n) => [n, store.get(`basir-sensor-${n}`) !== "0"]));
+  const sensorsOff = () => SENSOR_NAMES.filter((n) => !sensorOn[n]);
+  sensors.off = sensorsOff();
   // docs/55: the mean acceleration (m/s², gravity removed, camera axes) since the last frame, sent with the next one
   let accelSum = [0, 0, 0], accelCount = 0;
   const takeAccel = () => {
@@ -427,14 +433,14 @@
     sensors.rate = sensors.rate || !!(ev.rotationRate && ev.rotationRate.alpha != null);
     sensors.accel = sensors.accel || !!(ev.accelerationIncludingGravity && ev.accelerationIncludingGravity.x != null);
     const m = ev.acceleration;  // docs/55: without gravity, for how far the phone moved while tracking was lost
-    if (m && m.x != null) {
+    if (m && m.x != null && sensorOn.motion) {
       const ta = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
       const mx = m.x * Math.cos(ta) - m.y * Math.sin(ta), my = m.x * Math.sin(ta) + m.y * Math.cos(ta);
       accelSum[0] += mx; accelSum[1] -= my; accelSum[2] -= m.z; accelCount += 1;  // camera axes, like gravity
       sensors.linear = true;
     }
     const a = ev.accelerationIncludingGravity;
-    if (!a || a.x == null) return;
+    if (!a || a.x == null || !sensorOn.gravity) return;
     gSmooth = gSmooth ? gSmooth.map((v, i) => 0.85 * v + 0.15 * [a.x, a.y, a.z][i]) : [a.x, a.y, a.z];
     const n = Math.hypot(...gSmooth);
     if (n < 5 || n > 15) return;  // shaking or falling: no clean gravity now
@@ -447,7 +453,38 @@
   // its tracker was lost. A unit quaternion [x, y, z, w] of the screen's axes in a reference frame of the phone's
   // own; only differences between two frames are used. RelativeOrientationSensor where Chrome allows it, else the
   // gyroscope's rotation rate from devicemotion, integrated here.
-  let rotation = null, rotationSource = "none", qInt = [0, 0, 0, 1], lastMotion = null;
+  let rotation = null, rotationSource = "none", qInt = [0, 0, 0, 1], lastMotion = null, orientationSensor = null;
+
+  // Settings → Phone sensors (see sensorOn above): turn one on or off now; the next frame and status follow.
+  function setSensor(name, on) {
+    sensorOn[name] = !!on;
+    store.set(`basir-sensor-${name}`, on ? "1" : "0");
+    sensors.off = sensorsOff();
+    if (name === "gyro") {
+      if (!on) { rotation = null; rotationSource = "none"; lastMotion = null; }
+      try { if (orientationSensor) on ? orientationSensor.start() : orientationSensor.stop(); } catch (e) { /* refused */ }
+      sensorsWarned = false;
+    }
+    if (name === "gravity" && !on) { gravity = null; gSmooth = null; }
+    if (name === "motion" && !on) { accelSum = [0, 0, 0]; accelCount = 0; }
+    showSensors();
+    sendStatus();
+  }
+  function showSensors() {
+    const working = { gyro: rotationSource !== "none", gravity: gravity !== null, motion: sensors.linear };
+    for (const n of SENSOR_NAMES) {
+      const b = $(`sensor-${n}`);
+      if (!b) continue;
+      b.textContent = `${t(`sensor-${n}`)}: ${t(sensorOn[n] ? "on" : "off")}`;
+      b.classList.toggle("on", sensorOn[n]);
+      b.setAttribute("aria-pressed", String(sensorOn[n]));
+      $(`sensor-${n}-state`).textContent = !sensorOn[n] ? t("sensor-off") : (working[n] ? t("sensor-working") : t("sensor-none"));
+    }
+  }
+  for (const n of SENSOR_NAMES) $(`sensor-${n}`)?.addEventListener("click", () => setSensor(n, !sensorOn[n]));
+  showSensors();
+  setInterval(showSensors, 2000);  // "working" once readings come in
+  window.BasirSensors = { set: setSensor, on: (n) => sensorOn[n], off: sensorsOff };
   const qmul = (a, b) => [
     a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
     a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
@@ -457,16 +494,18 @@
   try {
     if ("RelativeOrientationSensor" in window) {
       const sensor = new RelativeOrientationSensor({ frequency: 30, referenceFrame: "screen" });
-      sensor.addEventListener("reading", () => { if (sensor.quaternion) { rotation = qround(sensor.quaternion); rotationSource = "sensor"; } });
+      orientationSensor = sensor;
+      sensor.addEventListener("reading", () => { if (sensor.quaternion && sensorOn.gyro) { rotation = qround(sensor.quaternion); rotationSource = "sensor"; } });
       sensor.addEventListener("error", (ev) => {
         sensors.sensor_error = (ev.error && (ev.error.name || ev.error.message)) || "error";
         if (rotationSource === "sensor") rotationSource = "none";
         rotation = null;
       });
-      sensor.start();
+      if (sensorOn.gyro) sensor.start();
     } else sensors.sensor_error = "not in this browser";
   } catch (e) { sensors.sensor_error = e.name || String(e); /* not allowed here: the rotation rate below */ }
   window.addEventListener("devicemotion", (ev) => {
+    if (!sensorOn.gyro) { lastMotion = null; return; }
     if (rotationSource === "sensor") return;
     const r = ev.rotationRate;
     const now = performance.now();
