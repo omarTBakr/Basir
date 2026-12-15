@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title The room scan: calibrate once, walk with hints, watch the room built solid, keep it as home (as built, docs/57)
+title The room scan: calibrate once, walk (no guidance), watch the room built solid and upright, keep it as home (as built, docs/57)
 autonumber "<b>0"
 
 actor User as user
@@ -29,14 +29,15 @@ user -> phone : Settings → Scan the room → Start scanning
 phone -> phone : start the camera if it is off; close Settings
 phone -> ingest : {"type": "scan", "on": true}
 ingest -> rec : start recording
+ingest -> ingest : stop any guidance of this phone;\nguide requests refused while scanning
 ingest --> phone : scan · scanning (Done button shown)
 user -> phone : walks slowly around the room
 phone -> rec : frames (camera + gyro + gravity)
 loop once a second
   ingest -> cov : gyro rotation, gravity, tracked position
-  cov --> phone : scan_hint: slow down / turn back / turn left or right /\nfloor / ceiling / walk in / tap Done (+ coverage ring)
+  cov --> phone : scan_progress: covered, ready (shown silently;\nnothing is said, Done lights up at 90 %)
 end
-note right of cov : a robot asks GET /api/scan/{device}/hint\nfor the same JSON
+note right of cov : the full hint (where to point next) is for a robot:\nGET /api/scan/{device}/hint
 user -> phone : Done scanning (or Stop)
 phone -> ingest : {"type": "scan", "on": false}
 note over ingest : a phone gone for 60 s mid-scan\nends the scan the same way (scan_left)
@@ -52,13 +53,15 @@ else
   start -> hand : run(map_rebuild, recording, home)
   hand -> hand : stop Gemma and the GPU worker
   hand -> run : subprocess
+  run -> run : keep a frame per 4° turned or 8 cm moved\n(the sharpest of each run): about a third
   run -> run : progress.json at every step\n(the Console banner and the phone's bar read it)
   loop every chunk of 24 frames
     run -> vggt : frames → poses, depth
-    run -> run : ChunkJoiner places it; preview.npz (room so far)
+    run -> run : ChunkJoiner stands the chunk upright on its gravity,\njoins it by scale, shift, turn about the vertical;\npreview.npz (room so far)
     map -> run : GET /api/rebuild/progress, /api/rebuild/preview
   end
-  run -> run : fuse the cloud; TSDF → marching cubes → mesh.ply (solid room)
+  run -> run : fuse the cloud; floor flat at y = 0, walls on the axes
+  run -> run : TSDF → marching cubes → mesh.ply (solid room)
   run -> run : gate: free-space violations ≤ 25 %
   run -> home : rebuilt walk + its frames
   home -> db : one keyframe per 0.3 m / 15°: pose, depth, SigLIP 2,\nsession scan_<device>_<time>, world home

@@ -110,6 +110,71 @@ def test_the_room_is_joined_chunk_by_chunk_as_join_chunks_does() -> None:
     assert all(np.allclose(a, b) for a, b in zip(joiner.joined().poses, at_once.poses, strict=True))
 
 
+def rot_x(deg: float) -> np.ndarray:
+    a = np.radians(deg)
+    return np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+
+
+def test_the_upright_join_finds_scale_shift_and_turn_about_the_vertical() -> None:
+    rng = np.random.default_rng(1)
+    src = rng.normal(size=(200, 3))
+    dst = 0.7 * src @ rot_y(-35).T + [1.0, 2.0, -3.0]
+    scale, rotation, shift = g.umeyama_yaw(src, dst)
+    assert scale == pytest.approx(0.7) and np.allclose(rotation, rot_y(-35)) and np.allclose(shift, [1, 2, -3])
+    dst[:40] += rng.normal(scale=2.0, size=(40, 3))  # a fifth of the pairs wrong (an edge, a moving thing)
+    scale, rotation, _ = g.robust_fit(src, dst, g.umeyama)
+    assert scale == pytest.approx(0.7, abs=0.03) and np.allclose(rotation, rot_y(-35), atol=0.03)
+
+
+def test_with_gravity_every_chunk_is_stood_upright_and_tilt_cannot_drift() -> None:
+    """docs/57: the 16:46 walk's frames disagreed on up by 13 degrees after the join; with each chunk levelled on
+    its own frames' gravity, every frame's up is +Y whatever tilt the model gave each chunk."""
+    poses, depths = walk(12)
+    up = np.array([0.0, -1.0, 0.0])  # camera y down: up is -y in every camera of this walk
+    first = in_frame(poses, depths, list(range(0, 8)), 1.0, rot_x(7), np.zeros(3))
+    second = in_frame(poses, depths, list(range(4, 12)), 0.5, rot_x(-9) @ rot_y(25), np.array([3.0, -1.0, 2.0]))
+    joiner = g.ChunkJoiner(12, [up] * 12)
+    joiner.add(first)
+    joiner.add(second)
+    joined = joiner.joined()
+    for p in joined.poses:
+        assert np.degrees(np.arccos(np.clip((p[:3, :3] @ up)[1], -1, 1))) < 0.5
+    assert joiner.unlevelled == 0 and joined.join_scales[1] == pytest.approx(2.0, rel=1e-3)
+    shaky = g.ChunkJoiner(12, [up] * 4 + [rot_x(40) @ up] * 4 + [up] * 4)  # a chunk whose gravity is not trusted
+    shaky.add(first)
+    assert shaky.unlevelled == 1
+
+
+def box_room() -> np.ndarray:
+    """A 4 x 3 m room, 2.5 m high, as points on its floor (y = 0), ceiling and four walls, 5 cm apart."""
+    a, b = np.meshgrid(np.arange(0, 4, 0.05), np.arange(0, 3, 0.05))
+    floor = np.stack([a.ravel(), np.zeros(a.size), b.ravel()], 1)
+    ceiling = floor + np.array([0.0, 2.5, 0.0])
+    x, h = np.meshgrid(np.arange(0, 4, 0.05), np.arange(0, 2.5, 0.05))
+    z, h2 = np.meshgrid(np.arange(0, 3, 0.05), np.arange(0, 2.5, 0.05))
+    walls = [
+        np.stack([x.ravel(), h.ravel(), np.zeros(x.size)], 1),
+        np.stack([x.ravel(), h.ravel(), np.full(x.size, 3.0)], 1),
+        np.stack([np.zeros(z.size), h2.ravel(), z.ravel()], 1),
+        np.stack([np.full(z.size, 4.0), h2.ravel(), z.ravel()], 1),
+    ]
+    return np.concatenate([floor, ceiling, *walls])
+
+
+def test_the_room_is_stood_on_its_floor_with_its_walls_on_the_axes() -> None:
+    room = box_room()
+    tilted = room @ (rot_x(8) @ rot_y(30)).T + [0.5, -1.4, 2.0]
+    transform, info = g.room_frame(tilted)
+    back = tilted @ transform[:3, :3].T + transform[:3, 3]
+    assert info["floor_tilt_deg"] == pytest.approx(8.0, abs=0.5)
+    assert info["wall_yaw_deg"] is not None
+    floor = back[: 80 * 60]
+    assert np.abs(floor[:, 1]).max() < 0.02  # the floor flat at y = 0
+    for wall in (back[80 * 60 * 2 :][: 80 * 50], back[-60 * 50 :]):  # one wall each way: on a constant x or z
+        assert min(np.ptp(wall[:, 0]), np.ptp(wall[:, 2])) < 0.03
+    assert g.room_frame(np.zeros((10, 3)))[1] == {"floor_tilt_deg": None, "wall_yaw_deg": None}
+
+
 def test_a_frame_in_no_chunk_is_an_error() -> None:
     poses, depths = walk(4)
     with pytest.raises(ValueError, match="in no chunk"):
@@ -167,7 +232,10 @@ def test_a_walk_is_rebuilt_in_metres_upright_and_scored() -> None:
     # docs/57: the room so far after the last chunk, then the finished cloud; both in metres, upright
     assert len(shown) == 2 and all(len(x) == len(c) > 10 for x, c in shown)
     rough, final = shown[0][0], shown[1][0]
-    assert np.median(rough[:, 2]) == pytest.approx(np.median(final[:, 2]), abs=0.15)
+    # the final one is also squared to its walls (a turn about the vertical; this walk has no floor to stand on), so
+    # heights are what the two share: the lowest point agrees (in metres, upright)
+    assert rough[:, 1].min() == pytest.approx(final[:, 1].min(), abs=0.15)
+    assert report.floor_tilt_deg is None and report.wall_yaw_deg is not None
     assert rebuilt.mesh is not None and report.triangles == len(rebuilt.mesh.triangles)
     assert calls[0] == list(range(8)) and calls[-1][-1] == n - 1
     assert report.metres_per_unit == pytest.approx(3.0, rel=1e-3)
@@ -305,3 +373,44 @@ def test_the_rebuild_output_goes_to_its_log(tmp_path: Path) -> None:
     run = command_runner(log)
     code = asyncio.run(run([sys.executable, "-c", "import sys; print('chunk 1/2'); sys.exit(3)"]))
     assert code == 3 and "chunk 1/2" in log.read_text()
+
+
+def test_only_frames_that_turned_or_moved_enough_are_rebuilt_the_sharpest_of_each_run() -> None:
+    """docs/57: at ~7 fps neighbouring frames repeat each other; a third of them build the same room 3x faster."""
+    from basir.rebuild.walk import select_frames
+
+    rng = np.random.default_rng(0)
+    blurred = np.full((H, W, 3), 120, np.uint8)
+    frames, estimated = [], {}
+    for i in range(30):  # turning 1 degree per frame: about one frame in four is new enough
+        sharp = i % 4 == 2
+        rgb = rng.integers(0, 255, (H, W, 3), dtype=np.uint8) if sharp else blurred
+        frames.append(Frame(i, float(i), rgb, CameraIntrinsics(60, 60, W / 2, H / 2, W, H)))
+        pose = np.eye(4)
+        pose[:3, :3] = rot_y(1.0 * i)
+        estimated[float(i)] = Estimated(pose, "c1" if i < 25 else "c1.s1", np.array([0.0, -1.0, 0.0]))
+    kept = select_frames(frames, estimated)
+    ids = [f.id for f in kept]
+    assert ids[0] == 0 and ids[-1] == 29 and 7 <= len(kept) <= 10
+    assert sum(i % 4 == 2 for i in ids[1:-2]) >= len(ids[1:-2]) - 1  # each run is stood for by its sharp frame
+    assert 25 in ids  # a new tracking segment always starts a frame
+    assert select_frames(frames, {}) == frames  # nothing to judge by: all frames
+
+
+def test_the_cameras_up_is_the_phones_gravity_not_the_worlds_up(tmp_path: Path) -> None:
+    """estimated.txt's up is the tracker world's: once a session joins the +Y-up home world it reads 0 1 0 for every
+    frame (the 16:46 scan: 598 of 658 frames), which tilted the rebuilt room. imu.txt has the camera's own."""
+    from basir.rebuild.walk import read_estimated
+
+    pose = np.eye(4)
+    pose[:3, :3] = rot_x(30)  # the camera pitched in the world
+    flat = " ".join(f"{v:.6f}" for v in pose.ravel())
+    (tmp_path / "estimated.txt").write_text(
+        "# header\n"
+        f"1.000000 s.h {flat} 60 60 32 24 64 48 0.00000 1.00000 0.00000\n"
+        f"2.000000 s.h {flat} 60 60 32 24 64 48 0.00000 1.00000 0.00000\n"
+    )
+    (tmp_path / "imu.txt").write_text("# header\n1.000000 0.0 -0.8 -0.6 0 0 0 1 0 0 0\n")
+    est = read_estimated(tmp_path)
+    assert np.allclose(est[1.0].up, [0.0, -0.8, -0.6])  # the phone's gravity, in camera axes
+    assert np.allclose(est[2.0].up, rot_x(30).T @ [0.0, 1.0, 0.0])  # no imu line: the world's up turned into the camera

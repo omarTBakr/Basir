@@ -183,20 +183,12 @@
     #cal-required { position: fixed; inset: 0; z-index: 40; overflow-y: auto; padding: calc(24px + env(safe-area-inset-top)) 18px 24px; background: rgba(15,23,42,.94); color: #fff; pointer-events: auto; }
     #cal-required h2 { margin-top: 0; }
     #cal-required #calibration h3 { display: none; }
-    #scan-hint { position: fixed; left: 12px; right: 12px; top: calc(12px + env(safe-area-inset-top)); z-index: 30; display: flex; gap: 12px; align-items: center; padding: 10px 14px; border-radius: 14px; background: rgba(15,23,42,.78); color: #fff; pointer-events: none; }
-    #scan-hint[hidden] { display: none; }
-    #scan-hint p { margin: 0; font-size: 18px; }
-    #scan-hint p.muted { font-size: 14px; color: #cbd5e1; }
-    #scan-ring { flex: 0 0 96px; width: 96px; height: 96px; }
-    #scan-sectors path { fill: rgba(255,255,255,.14); stroke: rgba(15,23,42,.9); stroke-width: 1.5; }
-    #scan-sectors path.seen { fill: #22c55e; }
-    #scan-ring .scan-floor { fill: rgba(255,255,255,.14); }
-    #scan-ring .scan-floor.seen { fill: #22c55e; }
-    #scan-arrow { fill: #facc15; transition: transform .3s; }
-    #scan-arrow.none { display: none; }
+    /* docs/57: while scanning there is no guidance, only how much of the room is covered, silently */
+    #scan-covered { position: fixed; left: 50%; transform: translateX(-50%); top: calc(12px + env(safe-area-inset-top)); z-index: 30; margin: 0; padding: 6px 14px; border-radius: 999px; background: rgba(15,23,42,.78); color: #fff; font-size: 16px; pointer-events: none; }
+    #scan-covered[hidden] { display: none; }
     #scan-done.ready { background: #16a34a; box-shadow: 0 0 0 6px rgba(34,197,94,.35); animation: scan-ready 1.2s ease-in-out infinite alternate; }
     @keyframes scan-ready { to { box-shadow: 0 0 0 12px rgba(34,197,94,.15); } }
-    @media (prefers-reduced-motion: reduce) { #scan-done.ready { animation: none; } #scan-arrow { transition: none; } }
+    @media (prefers-reduced-motion: reduce) { #scan-done.ready { animation: none; } }
     #scan-done { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(120px + env(safe-area-inset-bottom)); z-index: 30; width: auto; min-height: 56px; padding: 0 28px; font-size: 20px; pointer-events: auto; }
     #walk-card { position: fixed; left: 10px; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 30; background: rgba(15,23,42,.92); color: #fff;
                  border-radius: var(--radius-xl); padding: 14px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
@@ -285,17 +277,7 @@
     <div class="bar top"><span id="overlay-text" aria-live="polite">Streaming…</span><span class="front-badge" id="front-badge" hidden data-i18n="front-badge">Front camera · faces only</span><span class="rec-dot" id="rec-dot" hidden>● REC</span></div>
     <div class="bad banner" id="overlay-warn" hidden></div>
     <button id="scan-done" class="primary" hidden data-i18n="scan-done">Done scanning</button>
-    <div id="scan-hint" hidden>
-      <svg id="scan-ring" viewBox="-50 -50 100 100" aria-hidden="true">
-        <g id="scan-sectors"></g>
-        <circle r="13" class="scan-floor" id="scan-floor"></circle>
-        <path id="scan-arrow" d="M0,-34 L10,-18 L4,-18 L4,6 L-4,6 L-4,-18 L-10,-18 Z"></path>
-      </svg>
-      <div>
-        <p id="scan-hint-text" role="status" aria-live="polite"></p>
-        <p class="muted" id="scan-covered"></p>
-      </div>
-    </div>
+    <p id="scan-covered" hidden></p>
     <div id="cal-required" hidden role="dialog" aria-modal="true" aria-labelledby="cal-required-title">
       <h2 id="cal-required-title" data-i18n="cal-required-title">Once per phone: measure distance</h2>
       <p data-i18n="cal-required-text">Basir guesses depth from the camera. Measure it once so distances are right: stand 2 metres from a flat wall, aim the camera at its middle and tap Measure. It is saved for this phone.</p>

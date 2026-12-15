@@ -88,6 +88,9 @@ class GuideDevice(BaseModel):
     device: str = Field(pattern=DEVICE_ID.pattern)
 
 
+SCANNING_NO_GUIDANCE = "scanning the room: guidance is off until it ends"
+
+
 def _guidance(request: Request) -> Any:
     ingest = getattr(request.app.state, "ingest", None)
     if ingest is None or ingest.guidance is None:
@@ -130,6 +133,8 @@ async def _quiet(event: dict[str, Any]) -> None:
 @router.post("/api/guide")
 async def guide_start(request: Request, body: GuideStart) -> JSONResponse:
     ingest = _guidance(request)
+    if ingest.scanning(body.device):
+        raise HTTPException(409, SCANNING_NO_GUIDANCE)
     pose = ingest.current_pose(body.device)
     if pose is None:
         raise HTTPException(409, "that phone is not streaming with a pose right now")

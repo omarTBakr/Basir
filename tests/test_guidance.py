@@ -512,6 +512,10 @@ async def test_a_found_answer_starts_guidance_on_the_asking_phone_in_its_world()
     assert manager.active == {}  # seen in another world: no guidance
     AskGuide(manager, Poses(None)).found(result, asker)
     assert manager.active == {}  # no posed phone
+    scanning = Poses(current)
+    scanning.scanning = lambda device: True  # type: ignore[attr-defined]
+    AskGuide(manager, scanning).found(result, asker)
+    assert manager.active == {}  # docs/57: no guidance while the room is scanned
     await manager.close()
 
 

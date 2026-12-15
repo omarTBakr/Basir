@@ -80,12 +80,11 @@
     let text = t(key);
     for (const [k, v] of Object.entries(values)) text = text.replace(`{${k}}`, v);
     try { navigator.vibrate?.(BUZZ[key] || [200]); } catch (e) { /* not supported */ }
+    if (window.BasirScanning?.()) return;  // docs/57: nothing is said while scanning, the buzz is enough
     if (["hearing", "thinking", "speaking"].includes(askState)) pendingSay = text;  // said when Basir is done
     else sayNow(text);
   }
-  // said without a buzz, after Basir's own voice (the scan's hints, docs/57)
-  const say = (text) => { if (["hearing", "thinking", "speaking"].includes(askState)) pendingSay = text; else sayNow(text); };
-  window.BasirWarn = { warnAloud, BUZZ, say };
+  window.BasirWarn = { warnAloud, BUZZ };
 
   // ---- battery and CPU load (Chrome on Android) ----------------------------------------
   let battery = null, pressure = null, saidLow = false, saidHot = false;
@@ -230,7 +229,7 @@
         if (m.type === "owner" || m.type === "owner_enrolled") onOwner(m);
         if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
         // the guided walk (phone/walk.js) and the People sheet (phone/people.js) listen to their own replies
-        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply", "scan", "scan_hint"].includes(m.type)) {
+        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply", "scan", "scan_progress"].includes(m.type)) {
           window.dispatchEvent(new CustomEvent("basir-stream-message", { detail: m }));
         }
       };

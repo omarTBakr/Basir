@@ -98,7 +98,7 @@ class ScanCoverage:
         elif pitch >= LOOK_DOWN_DEG:
             self.ceiling = True
         elif not self.too_fast(t):  # a blurred sweep does not count as seen
-            self.sectors[int((yaw % 360) // SECTOR_DEG)] = True
+            self.sectors[int((yaw % 360) // SECTOR_DEG) % SECTORS] = True  # -1e-15 % 360 == 360.0
         return seen
 
     def tracked(

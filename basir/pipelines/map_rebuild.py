@@ -202,8 +202,11 @@ def run_locally(params: RebuildParams, workflow_id: str | None = None) -> dict[s
                         "join_scale_max": report.join_scale_max,
                         "triangles": report.triangles,
                     }
-                    if report.gravity_spread_deg is not None:
-                        metrics["gravity_spread_deg"] = report.gravity_spread_deg
+                    metrics["unlevelled_chunks"] = report.unlevelled_chunks
+                    for name in ("gravity_spread_deg", "floor_tilt_deg", "wall_yaw_deg"):
+                        if (value := getattr(report, name)) is not None:
+                            metrics[name] = value
+                    metrics |= {f"seconds_{part}": value for part, value in report.timings.items()}
                     log_metrics(metrics)
                     log_to_run(parent, metrics, files.values())  # the cloud goes on the parent: the 3D map opens it
                     results["report"] = asdict(report)

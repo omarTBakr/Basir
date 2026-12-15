@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -276,26 +277,41 @@ def test_a_scan_records_and_done_starts_the_room_build(client: TestClient, monke
     assert json.loads((built[0][1] / "session.json").read_text())["walk"] == "scan"
 
 
-def test_a_scanning_phone_is_told_where_to_point_next(client: TestClient) -> None:
-    """docs/57: the phone's gyroscope and gravity give its heading; the hint arrives over the stream socket and a
-    robot can ask the Console for the same thing."""
+def test_a_scanning_phone_gets_no_guidance_only_its_coverage(client: TestClient) -> None:
+    """docs/57: while scanning nothing is said to the phone (no hints, no guidance: it talked over Basir). The phone
+    only hears how much is covered; where to point next stays for a robot, from the Console."""
+    from types import SimpleNamespace
+
     from tests.test_scan_coverage import sensors
 
-    client.app.state.ingest.on_scan = lambda *a: 1.0  # type: ignore[attr-defined]
+    ingest = client.app.state.ingest  # type: ignore[attr-defined]
+    ingest.on_scan = lambda *a: 1.0
+    stopped: list[tuple[str, str]] = []
+    ingest.guidance = SimpleNamespace(stop=lambda device, why: stopped.append((device, why)))
     _, jpeg = cv2.imencode(".jpg", np.full((48, 64, 3), 120, np.uint8))
     with client.websocket_connect("/ws/stream/scan-h") as ws:
         ws.send_text(json.dumps({"type": "scan", "on": True}))
         _until(ws, "scan", "scanning")
+        assert stopped == [("scan-h", "scanning the room")]  # a running guidance ends when the scan starts
+        refused = client.post("/api/guide", json={"device": "scan-h", "phrase": "cup"})
+        assert refused.status_code == 409 and "scanning" in refused.json()["detail"]
         for i in range(25):  # 2.4 s turning 0 -> 72 degrees to the left
             rotation, gravity = sensors(3.0 * i)
             header = FrameHeader(seq=i, timestamp=10.0 + i * 0.1, rotation=rotation, gravity=gravity)
             ws.send_bytes(encode_frame(header, jpeg.tobytes()))
-        hint = _until(ws, "scan_hint")
-        assert hint["key"] in ("turn", "hold", "start") and len(hint["sectors"]) == 12
+        progress = _until(ws, "scan_progress")
+        assert set(progress) == {"type", "covered", "ready"} and 0 < progress["covered"] < 1
         robot = client.get("/api/scan/scan-h/hint").json()
-        assert robot["type"] == "scan_hint" and sum(robot["sectors"]) >= 2
+        assert robot["type"] == "scan_hint" and sum(robot["sectors"]) >= 2 and robot["say"]
         ws.send_text(json.dumps({"type": "scan", "on": False}))
+        seen = []
+        with contextlib.suppress(Exception):
+            while True:
+                seen.append(json.loads(ws.receive_text())["type"])
+        assert "scan_hint" not in seen
     assert client.get("/api/scan/nobody/hint").status_code == 404
+    assert not ingest.scanning("scan-h")
+    ingest.guidance = None  # the fake has no close() for the app's shutdown
 
 
 def test_a_scan_too_short_builds_nothing(client: TestClient) -> None:
