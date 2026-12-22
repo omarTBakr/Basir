@@ -130,9 +130,9 @@ def _request(url: str, fingerprint: str, body: dict[str, Any] | None = None, tim
 def pair(server: str, device: str, label: str, folder: Path = CONFIG_DIR, wait_s: float = 300.0) -> Link:
     """Ask to join, wait for the approval on the laptop's Devices tab, save and return the link."""
     fingerprint = fingerprint_of(server_certificate(server))
-    print(f"Laptop certificate fingerprint (check it on the Devices tab):\n  {pretty(fingerprint)}")
+    print(f"Laptop certificate fingerprint (check it on the Devices tab):\n  {pretty(fingerprint)}", flush=True)
     asked = _request(f"{server.rstrip('/')}/pair", fingerprint, {"device": device, "label": label})
-    print(f"Approve '{label}' on the laptop's Devices tab. Code: {asked['code']}")
+    print(f"Approve '{label}' on the laptop's Devices tab. Code: {asked['code']}", flush=True)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         answer = _request(f"{server.rstrip('/')}/pair/{asked['request_id']}", fingerprint)

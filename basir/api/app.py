@@ -41,6 +41,7 @@ from basir.api.memory import SightingLinks, render_sighting
 from basir.api.middleware import LOOPBACK_HOSTS, TEST_HOSTS, add_standard_middleware
 from basir.api.mlflow_view import MLflowView
 from basir.api.pairing import PairingRequests
+from basir.api.posed import PosedDepthEstimator
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
 from basir.api.worker import InferenceBackend, ProcessBackend
@@ -112,6 +113,30 @@ def _colour_only_estimator(
         chain=chain,
         ration_depth=True,  # docs/55: track every frame, depth only for the frames the tracker keeps
         calibrated=saved is not None or not require_calibration,  # docs/57: measured once per phone, then kept
+    )
+
+
+def _posed_estimator(
+    device: str,
+    session: str,
+    sink: Any,
+    session_of: Any,
+    *,
+    depth_fn: Any,
+    hz: float,
+    depth_width: int,
+    scales: DepthScales,
+) -> PosedDepthEstimator:
+    """docs/59: depth for a device that sends its own pose (the robot), scaled by its saved depth scale."""
+    return PosedDepthEstimator(
+        device,
+        session,
+        depth_fn,
+        sink,
+        hz=hz,
+        depth_width=depth_width,
+        depth_scale=scales.get(device) or 1.0,
+        session_of=session_of,
     )
 
 
@@ -190,6 +215,13 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 scales=app.state.depth_scales,
                 chain=settings.estimate_chain_segments,
                 require_calibration=settings.require_calibration,
+            )
+            app.state.ingest.posed = functools.partial(
+                _posed_estimator,
+                depth_fn=depth_fn,
+                hz=settings.estimate_hz,
+                depth_width=settings.estimate_depth_width,
+                scales=app.state.depth_scales,
             )
         catalogue = None
         if memory is not None and settings.catalogue:

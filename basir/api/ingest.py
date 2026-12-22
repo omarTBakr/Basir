@@ -42,6 +42,7 @@ from basir.api.mapping import MapManager
 from basir.api.metrics import FRAMES_DROPPED, FRAMES_RECEIVED, QUEUE_DEPTH, WS_CONNECTIONS
 from basir.api.middleware import add_standard_middleware, get_request_id, ip_or_local_host
 from basir.api.pairing import PairingRequests
+from basir.api.posed import PosedDepthEstimator, needs_depth, pose_only
 from basir.api.protocol import DEVICE_ID, ProtocolError, decode_frame, valid_device_id
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
@@ -80,6 +81,7 @@ REPLACED = 4001  # a newer, authenticated connection from the same phone took ov
 TAKEOVER_TIMEOUT_S = 5.0
 AUTH_TIMEOUT_S = 10.0  # a LAN client must send its auth message this soon after connecting
 PHONE_PAGE = Path(__file__).parent / "phone"
+ROBOT_PAGE = Path(__file__).parent / "robot"  # docs/59: the robot's 10" screen
 SHARED_ASSETS = frozenset({"tokens.css", "basir-logo-dark.svg"})  # served to phones from static/ (docs/50)
 JPEG_MAGIC = b"\xff\xd8"
 
@@ -107,6 +109,10 @@ class IngestState:
     # colour-only phones (docs/32): makes a ColourOnlyEstimator(device, session, sink); None = such frames get none
     estimate: Callable[[str, str, Callable[[QueuedFrame, str, str], None]], ColourOnlyEstimator] | None = None
     estimators: dict[str, ColourOnlyEstimator] = field(default_factory=dict)  # by device, while connected
+    # docs/59: frames with a pose and no depth (the robot's LiDAR-map pose): makes a PosedDepthEstimator(device,
+    # session, sink, session_of); None = such frames go on as they are
+    posed: Callable[..., PosedDepthEstimator] | None = None
+    posed_estimators: dict[str, PosedDepthEstimator] = field(default_factory=dict)  # by device, while connected
     calibrations: dict[str, asyncio.Task[None]] = field(default_factory=dict)  # a running distance calibration
     lifetime: Any = None  # basir.people.lifetime.SessionLifetime: phone session roots and their end (docs/41)
     people: Any = None  # basir.people.service.PeopleService, when people are on (docs/41)
@@ -256,6 +262,7 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
 
     app.include_router(guide_phone_router)
     app.mount("/phone", RevalidatedStaticFiles(directory=PHONE_PAGE), name="phone")
+    app.mount("/robot", RevalidatedStaticFiles(directory=ROBOT_PAGE, html=True), name="robot")
     app.mount("/static/ask", RevalidatedStaticFiles(directory=PHONE_PAGE.parent / "static" / "ask"), name="ask-assets")
 
     @app.get("/static/{name}", include_in_schema=False)
@@ -464,6 +471,8 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     root = lifetime.base(device) if lifetime is not None else memory_session
     estimator: ColourOnlyEstimator | None = None
     estimator_task: asyncio.Task[None] | None = None
+    posed: PosedDepthEstimator | None = None
+    posed_task: asyncio.Task[None] | None = None
     origins = OriginSessions(memory_session)  # an AR restart (new origin) gets its own memory session
     hint_at, last_progress = 0.0, None
     try:
@@ -493,6 +502,11 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 if estimator_task is not None:
                     await _cancel_and_wait(estimator_task)
                 estimator, estimator_task = None, None
+                if posed is not None and state.posed_estimators.get(device) is posed:
+                    del state.posed_estimators[device]
+                if posed_task is not None:
+                    await _cancel_and_wait(posed_task)
+                posed, posed_task = None, None
             if header.camera == "front":  # docs/42: the selfie camera is for faces only, never mapped or recorded
                 front = _front_frame(state, device, QueuedFrame(device, header, jpeg, time.perf_counter()))
                 if state.people is not None:
@@ -546,6 +560,14 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                     state.estimators[device] = estimator
                     estimator_task = asyncio.create_task(estimator.run())
                 estimator.offer(frame)
+            elif needs_depth(frame) and state.posed is not None:
+                if posed is None:
+                    posed = state.posed(device, memory_session, functools.partial(_fan_out, state), origins.session)
+                    state.posed_estimators[device] = posed
+                    posed_task = asyncio.create_task(posed.run())
+                posed.offer(frame)  # depth for the newest, at most estimate_hz; this one goes on for its pose
+                in_session = origins.session(header.world)
+                _fan_out(state, pose_only(frame), header.world or in_session, in_session)
             else:
                 in_session = origins.session(header.world)
                 _fan_out(state, frame, header.world or in_session, in_session)
@@ -558,8 +580,12 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     finally:
         if estimator is not None and state.estimators.get(device) is estimator:  # before the await: see stream()
             del state.estimators[device]
+        if posed is not None and state.posed_estimators.get(device) is posed:
+            del state.posed_estimators[device]
         if estimator_task is not None:
             await _cancel_and_wait(estimator_task)
+        if posed_task is not None:
+            await _cancel_and_wait(posed_task)
 
 
 async def _cancel_and_wait(task: asyncio.Task[Any]) -> None:
