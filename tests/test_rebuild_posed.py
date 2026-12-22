@@ -61,3 +61,7 @@ def test_is_posed_and_world_up(tmp_path: Path) -> None:
     assert read_world_up(tmp_path).tolist() == [0, 0, 1]
     (tmp_path / "session.json").write_text(json.dumps({"frames": 10, "pose_frames": 10, "depth_frames": 10}))
     assert not is_posed(tmp_path)  # an ARCore phone with depth: the usual path
+    (tmp_path / "session.json").write_text(json.dumps({"frames": 2241, "pose_frames": 2240, "depth_frames": 0}))
+    assert is_posed(tmp_path)  # the first frame came before the first pose
+    (tmp_path / "session.json").write_text(json.dumps({"frames": 100, "pose_frames": 50, "depth_frames": 0}))
+    assert not is_posed(tmp_path)

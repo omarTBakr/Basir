@@ -70,11 +70,29 @@ def test_a_low_table_is_found_where_it_stands() -> None:
     assert np.all((points[:, 2] >= 0.04) & (points[:, 2] <= 0.30))
 
 
-def test_wrong_depth_scale_puts_the_floor_below_or_above() -> None:
+def test_a_wrong_scale_is_corrected_by_the_floor() -> None:
     T = camera_pose()
-    floor = render(T)
-    # depth 20 % short lifts the far floor into the obstacle band: why the LiDAR scale comes first
-    assert len(low_obstacles(floor * 0.8, INTR, T.reshape(-1))) > 0
+    info: dict[str, float] = {}
+    # depth 20 % short: measured from z = 0 the far floor would rise into the obstacle band; from the fitted floor not
+    assert len(low_obstacles(render(T) * 0.8, INTR, T.reshape(-1), info=info)) == 0
+    assert info["scale"] == pytest.approx(1.25, rel=0.02) and info["floor_share"] > 0.9
+    table = (1.2, 1.6, -0.3, 0.3, 0.25)
+    points = low_obstacles(render(T, table) * 0.8, INTR, T.reshape(-1))
+    assert len(points) > 10 and points[:, 0].min() >= 1.15 and points[:, 0].max() <= 1.65
+
+
+def test_a_tilted_floor_estimate_is_levelled() -> None:
+    T = camera_pose()
+    depth = render(T)
+    _, u = np.mgrid[0:H, 0:W]
+    tilted = depth * (1 + 0.08 * (u - W / 2) / W)  # the model's floor leans a few degrees sideways
+    assert len(low_obstacles(tilted.astype(np.float32), INTR, T.reshape(-1))) == 0
+
+
+def test_no_floor_in_view_gives_nothing() -> None:
+    T = camera_pose(tilt=-0.3)  # looking up: walls only
+    wall = np.full((H, W), 2.0, np.float32)
+    assert len(low_obstacles(wall, INTR, T.reshape(-1))) == 0
 
 
 def test_project_scan_and_lidar_scale_points() -> None:

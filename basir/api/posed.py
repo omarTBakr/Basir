@@ -57,12 +57,42 @@ def scaled_depth(raw: bytes, header: dict[str, float], scale: float) -> bytes:
     return np.clip(np.rint(depth), 0, 65535).astype("<u2").tobytes()
 
 
-OBSTACLE_MIN_Z, OBSTACLE_MAX_Z = 0.04, 0.30  # metres above the floor: under the LiDAR plane, over floor noise
-OBSTACLE_MAX_RANGE = 2.5  # metres from the camera; estimated depth gets unreliable further out
+OBSTACLE_MIN_Z, OBSTACLE_MAX_Z = 0.05, 0.30  # metres above the floor: under the LiDAR plane, over floor noise
+# metres along the floor from the camera. The depth's error grows with distance: on a Gazebo scan's 255 tilted
+# frames, the share of obstacle points more than 25 cm from any real wall or furniture was 9 % at 2 m, 1.5 % at
+# 1.5 m. 1.5 m is over 4 s of warning at the robot's 0.35 m/s.
+OBSTACLE_MAX_RANGE = 1.5
 OBSTACLE_VOXEL = 0.05
 OBSTACLE_STRIDE = 2  # every 2nd depth pixel (a 256 x 144 depth map -> 128 x 72 samples)
-OBSTACLE_MIN_HITS = 2  # samples in a floor cell before it counts, so one noisy pixel does not block a path
+OBSTACLE_MIN_HITS = 3  # samples in a floor cell before it counts, so one noisy pixel does not block a path
 OBSTACLES_EVERY_S = 0.5
+
+
+def floor_plane(points: np.ndarray, camera_height: float, iterations: int = 120) -> tuple[np.ndarray, float, int]:
+    """RANSAC: the floor among `points` (N x 3, camera at the origin, world-aligned axes, z up): (normal with z > 0,
+    the camera's distance to it, inlier count). Only near-horizontal planes well below the camera count."""
+    below = points[points[:, 2] < -0.4 * camera_height]
+    best: tuple[np.ndarray, float, int] = (np.array([0.0, 0.0, 1.0]), 0.0, 0)
+    if len(below) < 50:
+        return best
+    rng = np.random.default_rng(0)
+    reach = np.linalg.norm(below, axis=1)
+    for _ in range(iterations):
+        a, b, c = below[rng.choice(len(below), 3, replace=False)]
+        n = np.cross(b - a, c - a)
+        size = np.linalg.norm(n)
+        if size < 1e-9:
+            continue
+        n = n / size
+        if n[2] < 0:
+            n = -n
+        if n[2] < 0.94:  # within 20 degrees of level
+            continue
+        d = -float(n @ a)
+        inliers = int((np.abs(below @ n + d) < 0.015 + 0.02 * reach).sum())
+        if inliers > best[2]:
+            best = (n, d, inliers)
+    return best
 
 
 def low_obstacles(
@@ -70,12 +100,19 @@ def low_obstacles(
     intrinsics: dict[str, float],
     pose: list[float] | np.ndarray,
     stride: int = OBSTACLE_STRIDE,
+    info: dict[str, float] | None = None,
 ) -> np.ndarray:
     """World points (N x 3) of things standing on the floor below the LiDAR plane: one per 5 cm floor cell with
     enough samples, at the cell's centre and the highest sample's height (Nav2 marks the cell either way).
 
     `pose` is the camera-to-world transform (16 numbers, OpenCV camera axes) in a z-up world whose z = 0 is the floor
     (the robot's map); `intrinsics` belong to the colour image and are scaled to the depth map's size.
+
+    Heights are measured from **the floor this frame's depth shows**, not from z = 0. The floor is fitted (RANSAC),
+    and its distance from the camera, against the camera's known height, rescales this frame's depth. In the Gazebo
+    home, a monocular depth's floor 10-20 % off in scale or a few degrees off level rose into the 4-30 cm band
+    everywhere: 13,805 obstacle points in 15 s while driving over an empty floor (2026-12-22). A frame with no clear
+    floor (under a third of the low points on one plane, or a scale more than 40 % off) gives nothing.
     """
     h, w = depth_m.shape
     sx, sy = w / float(intrinsics["width"]), h / float(intrinsics["height"])
@@ -83,14 +120,27 @@ def low_obstacles(
     cx, cy = float(intrinsics["cx"]) * sx, float(intrinsics["cy"]) * sy
     v, u = np.mgrid[stride // 2 : h : stride, stride // 2 : w : stride]
     z = depth_m[v, u]
-    ok = np.isfinite(z) & (z > 0.1) & (z < OBSTACLE_MAX_RANGE)
+    ok = np.isfinite(z) & (z > 0.1) & (z < 2 * OBSTACLE_MAX_RANGE)
     u, v, z = u[ok].astype(np.float64), v[ok].astype(np.float64), z[ok].astype(np.float64)
     cam = np.stack([(u - cx) / fx * z, (v - cy) / fy * z, z], axis=-1)
     T = np.asarray(pose, dtype=np.float64).reshape(4, 4)
-    world = cam @ T[:3, :3].T + T[:3, 3]
-    low = world[(world[:, 2] >= OBSTACLE_MIN_Z) & (world[:, 2] <= OBSTACLE_MAX_Z)]
-    if not len(low):
+    camera_height = float(T[2, 3])
+    aligned = cam @ T[:3, :3].T  # world axes, camera at the origin
+    normal, distance, inliers = floor_plane(aligned, camera_height)
+    candidates = int((aligned[:, 2] < -0.4 * camera_height).sum())
+    scale = camera_height / distance if distance > 0 else 0.0
+    if info is not None:
+        info.update({"floor_share": inliers / max(1, candidates), "scale": scale})
+    if candidates < 50 or inliers < candidates / 3 or not 0.6 < scale < 1.4:
         return np.zeros((0, 3))
+    aligned *= scale
+    height = (aligned @ normal + distance * scale) / normal[2]  # vertical height above the fitted floor
+    near = np.hypot(aligned[:, 0], aligned[:, 1]) < OBSTACLE_MAX_RANGE
+    pick = near & (height >= OBSTACLE_MIN_Z) & (height <= OBSTACLE_MAX_Z)
+    if not pick.any():
+        return np.zeros((0, 3))
+    low = aligned[pick] + T[:3, 3]
+    low[:, 2] = height[pick]
     cells, index, counts = np.unique(
         np.floor(low[:, :2] / OBSTACLE_VOXEL).astype(np.int64), axis=0, return_inverse=True, return_counts=True
     )

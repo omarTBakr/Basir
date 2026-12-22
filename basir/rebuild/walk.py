@@ -434,14 +434,16 @@ POSED_TO_ROOM = np.array([[1.0, 0, 0, 0], [0, 0, 1.0, 0], [0, -1.0, 0, 0], [0, 0
 
 
 def is_posed(root: Path) -> bool:
-    """True for a recording where every frame brought its own pose and none brought depth (session.json): the
-    robot's, posed by its LiDAR map."""
+    """True for a recording where (nearly) every frame brought its own pose and none brought depth (session.json):
+    the robot's, posed by its LiDAR map. A frame or two before the first pose is normal (2240 of 2241 in a Gazebo
+    scan); those are left out because only frames in estimated.txt are rebuilt."""
     try:
         data = json.loads((root / "session.json").read_text())
     except (OSError, ValueError):
         return False
     frames = int(data.get("frames") or 0)
-    return frames > 0 and data.get("pose_frames") == frames and not data.get("depth_frames")
+    posed = int(data.get("pose_frames") or 0)
+    return frames > 0 and posed >= 0.95 * frames and not data.get("depth_frames")
 
 
 def rebuild_posed(
