@@ -1,0 +1,154 @@
+"""Run the robot client: `python -m basir_robot` (docs/59).
+
+First time, pair with the laptop (its address is on the Devices tab):
+
+    python -m basir_robot --pair https://192.168.1.20:18001
+
+Then run it (the systemd unit in robot/setup does this at boot):
+
+    python -m basir_robot --camera /dev/video2 --pose none     # colour-only, the laptop tracks the camera
+    python -m basir_robot --camera /dev/video2 --pose ros      # the robot's LiDAR map pose (ROS 2 running)
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+from pathlib import Path
+import platform
+import signal
+import sys
+import time
+from typing import Any
+
+import numpy as np
+
+from basir_robot import __version__
+from basir_robot.camera import Camera, FileCamera, UvcCamera
+from basir_robot.link import CONFIG_DIR, Link, pair
+from basir_robot.local_web import RobotWeb
+from basir_robot.pose import FixedPose, NoPose, PoseSource
+from basir_robot.stream import Streamer
+from basir_robot.wire import Intrinsics
+
+logger = logging.getLogger("basir_robot")
+
+
+def load_intrinsics(path: Path) -> Intrinsics | None:
+    """The camera calibration written by `python -m basir_robot.calibrate` (None until it has run)."""
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text())
+    return Intrinsics(data["fx"], data["fy"], data["cx"], data["cy"], int(data["width"]), int(data["height"]))
+
+
+def make_camera(spec: str, width: int, height: int, fps: int) -> Camera:
+    path = Path(spec)
+    if spec.isdigit() or spec.startswith("/dev/"):
+        return UvcCamera(int(spec) if spec.isdigit() else spec, width, height, fps)
+    if path.exists():
+        return FileCamera(path, fps=min(fps, 15))
+    raise SystemExit(f"no camera at {spec}")
+
+
+def make_pose(kind: str, world: str) -> PoseSource:
+    if kind == "none":
+        return NoPose()
+    if kind == "fixed":  # a bench test: camera 0.6 m up, looking along the map's x axis
+        t = np.eye(4)
+        t[2, 3] = 0.6
+        return FixedPose(t, world)
+    if kind == "ros":
+        from basir_robot.ros_pose import TfPose  # needs rclpy (ROS 2 on the Pi, or the simulator's container)
+
+        return TfPose(world=world)
+    raise SystemExit(f"unknown pose source {kind}")
+
+
+def parse(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="basir_robot", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--pair", metavar="SERVER", help="pair with the laptop at https://ADDRESS:18001, then exit")
+    p.add_argument("--device", default="robot-1", help="this robot's device id (default robot-1)")
+    p.add_argument("--label", default=f"Robot ({platform.node()})", help="the name shown on the Devices tab")
+    p.add_argument("--camera", default="/dev/video0", help="V4L2 device, its index, a video file or an image folder")
+    p.add_argument("--size", default="1280x720", help="camera size (the Lyra: 1280x720, 1920x1080, 3840x2160)")
+    p.add_argument("--camera-fps", type=int, default=30)
+    p.add_argument("--fps", type=float, default=10.0, help="frames sent to the laptop per second")
+    p.add_argument("--hfov", type=float, default=78.0, help="horizontal field of view until calibrated (degrees)")
+    p.add_argument("--pose", choices=["none", "fixed", "ros"], default="none")
+    p.add_argument("--world", default="robot-map", help="the world name of the robot's map poses")
+    p.add_argument("--web-port", type=int, default=8090, help="the robot screen helper on localhost")
+    p.add_argument("--config", type=Path, default=CONFIG_DIR)
+    p.add_argument("-v", "--verbose", action="store_true")
+    return p.parse_args(argv)
+
+
+async def run(args: argparse.Namespace) -> int:
+    link = Link.load(args.config)
+    if link is None:
+        print("Not paired yet: run with --pair https://<laptop>:18001", file=sys.stderr)
+        return 2
+    width, height = (int(v) for v in args.size.lower().split("x"))
+    camera = make_camera(args.camera, width, height, args.camera_fps)
+    pose = make_pose(args.pose, args.world)
+    streamer = Streamer(
+        link, camera, pose, load_intrinsics(args.config / "camera.json"), fps=args.fps, hfov_deg=args.hfov
+    )
+    started = time.time()
+
+    def status() -> dict[str, Any]:
+        shot = camera.latest()
+        return {
+            "version": __version__,
+            "device": link.device,
+            "server": link.server,
+            "uptime_s": round(time.time() - started),
+            "camera": {
+                "fps": getattr(camera, "fps", None),
+                "size": [shot.width, shot.height] if shot else None,
+                "age_s": round(time.monotonic() - shot.taken, 2) if shot else None,
+                "error": getattr(camera, "error", ""),
+                "calibrated": streamer.intrinsics is not None,
+            },
+            "pose": pose.status(),
+            "link": streamer.telemetry.public(),
+        }
+
+    loop = asyncio.get_running_loop()
+    web = RobotWeb(
+        camera,
+        status,
+        allowed_origin=link.server,
+        link=lambda: {"device": link.device, "token": link.token},
+        control=streamer.send_control,
+        loop=loop,
+    )
+    web.serve(args.web_port)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, streamer.stop)
+    try:
+        await streamer.run()
+    finally:
+        web.close()
+        camera.close()
+        close = getattr(pose, "close", None)
+        if close is not None:
+            close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(name)s %(message)s"
+    )
+    if args.pair:
+        pair(args.pair, args.device, args.label, args.config)
+        return 0
+    return asyncio.run(run(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

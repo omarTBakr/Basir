@@ -55,7 +55,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "robot"]  # robot/basir_robot: the robot client (docs/59), not part of the server package
 markers = [
     "network: hits the internet (deselected by default; run with -m network)",
     "slow: spawns processes, servers or downloads; runs by default, skip with -m 'not network and not slow'",
@@ -97,4 +97,9 @@ clip = { git = "https://github.com/ultralytics/CLIP.git", rev = "7ffa84b3bfa40c4
 # model's ONNX loader, docs/41) ships no type information.
 [[tool.mypy.overrides]]
 module = ["ultralytics", "ultralytics.*", "onnx2torch", "onnx2torch.*", "vggt", "vggt.*"]
+ignore_missing_imports = true
+
+# ROS 2 (rclpy, tf2_ros) exists only on the robot and in the simulator container (robot/, docs/59).
+[[tool.mypy.overrides]]
+module = ["rclpy", "rclpy.*", "tf2_ros", "tf2_ros.*"]
 ignore_missing_imports = true
