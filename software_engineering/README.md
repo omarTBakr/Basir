@@ -57,7 +57,7 @@ _Last updated: 2026-12-14._ ✅ built on [`main`](https://github.com/omarTBakr/B
 | GPU memory and the cold start, measured (docs/49) | – | ✅ measured 2026-12-14 on `gpu_and_cold_start`: llama-server 3332 MiB (3204 with one 4096-token slot: kept as is), vision worker 2780 MiB, speech 1240 MiB; cold import 105 s from the USB drive against 3.8 s from the laptop's disk; `scripts/local_env.sh` |
 | The two UIs reviewed and polished (docs/50) | – (no flow changed) | 🔄 2026-12-14 on `ui_polish`: shared design tokens (`static/tokens.css`, served to phones with the logo by an allow-listed route); Console: AA contrast in both themes, one button / field / chip style, skip link, nav landmark, status chips with up/down words, focus ring, reduced motion; phone: a bottom bar that fits at 360 px in Arabic, switches on toggles, 48 px+ targets, a yellow focus ring, TalkBack labels in the screen's language, rem type, reduced motion; before and after screenshots in `docs/50-ui-review/`; TalkBack and text scaling on the realme still to check |
 | Big files split (docs/12) | [memory (classes)](4_class_diagrams/memory.png) | 🔄 2026-12-14 on `split_big_files`, no behaviour change: `MemoryStore` = keyframes + `ObjectStore`, `PeopleStore`, `SessionStore` over `StoreBase` (`store_types.py`), imports unchanged; `basir/people/records.py` out of `service.py`; the phone page's EN/AR text in `phone/strings.js` |
-| Robot integration | [06_robot_integration](1_user_stories/06_robot_integration.png) | ⏳ planned |
+| Robot integration (docs/59) | [06_robot_integration](1_user_stories/06_robot_integration.png), [robot client (sequence)](3_sequence_diagrams/robot_client.png), [robot client (classes)](4_class_diagrams/robot_client.png) | 🔄 2026-12-22 on `robot_pi`: the Pi program `robot/basir_robot` (Lyra over V4L2, the phone's wire format with the map pose, pinned pairing, a localhost screen helper), the `/robot/` 10-inch screen (Scan, Find, Camera tabs), depth-only for posed frames (`PosedDepthEstimator`, `lidar_scale`); checked live with the Lyra on the laptop (9.9 fps, 25 ms round trip); ROS 2 bringup, auto-drive scan, firmware and Pi setup ⏳ |
 
 ## Observability
 
@@ -119,6 +119,7 @@ different jar. `_style.iuml` holds the shared look.
 | Query (as built): find_object → top-20 keyframes → Grounding DINO (cached) → rank → signed picture with the SAM 2 mask | [query_where_is](3_sequence_diagrams/query_where_is.png) |
 | Guidance loop: live directions, re-acquisition, tracking, next sighting (*as built*) | [guidance_reacquire](3_sequence_diagrams/guidance_reacquire.png) |
 | Exact heading: gyroscope bridge, never lost, robot feed (*as built*, docs/39; replaces the docs/38 trust sequence) | [directions_heading](3_sequence_diagrams/directions_heading.png) |
+| The robot: pairing, streaming with its map pose, the 10-inch screen (*as built*, docs/59) | [robot_client](3_sequence_diagrams/robot_client.png) |
 | Guided test walk + sound and vibration cues (*as built*, docs/40) | [guided_walk](3_sequence_diagrams/guided_walk.png) |
 | People: recognise, ask once, introduce, end of session (*as built*, docs/41) | [people](3_sequence_diagrams/people.png) |
 | Front camera, the owner's face, unsure objects named and found (*as built*, docs/42) | [front_camera_and_unsure_objects](3_sequence_diagrams/front_camera_and_unsure_objects.png) |
