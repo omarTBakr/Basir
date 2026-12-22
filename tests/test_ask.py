@@ -171,6 +171,7 @@ async def test_a_found_object_sends_a_sighting_with_its_image() -> None:
                 "found",
                 "ok",
                 [Sighting(130.0, "realme-14", "kf-1", 0.9, seen="2 minutes ago", box=[1, 2, 3, 4])],
+                phrase_en=phrase_en or "",
             )
 
     llm = ScriptedLLM(
@@ -191,6 +192,7 @@ async def test_a_found_object_sends_a_sighting_with_its_image() -> None:
     assert sighting == {
         "type": "sighting",
         "phrase": "keys",
+        "phrase_en": "keys",  # the robot screen's "take me there" asks for this (docs/61)
         "seen": "2 minutes ago",
         "seen_s_ago": 130.0,
         "device": "realme-14",
