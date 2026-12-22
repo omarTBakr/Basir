@@ -1,0 +1,30 @@
+# The robot in Gazebo (docs/60). From the repo root:
+#   docker --context default compose -f robot/sim/compose.yml up -d sim      # Gazebo + SLAM + Nav2 + scan node
+#   docker --context default compose -f robot/sim/compose.yml exec sim bash  # a shell with ROS sourced (/ws/env.sh)
+# The robot program (robot/basir_robot) runs in the same container against the laptop's Basir server:
+#   ... exec sim bash /basir/robot/sim/robot_program.sh
+# Host networking, so it reaches the phone listener at the laptop's LAN address like the real robot would.
+name: basir-robot-sim
+services:
+  sim:
+    image: basir-robot-sim:jazzy
+    restart: "no"
+    build: .
+    network_mode: host
+    ipc: host
+    environment:
+      ROS_DOMAIN_ID: "42"
+      NVIDIA_DRIVER_CAPABILITIES: all
+      BASIR_ROBOT_HOME: /basir-robot-config
+      GZ_SIM_RESOURCE_PATH: /ws/install/basir_robot_description/share
+    volumes:
+      - ../:/basir/robot:ro
+      - ${BASIR_ROBOT_CONFIG:-./.robot-config}:/basir-robot-config
+    command: ["bash", "/basir/robot/sim/start.sh"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu, graphics, utility, compute]

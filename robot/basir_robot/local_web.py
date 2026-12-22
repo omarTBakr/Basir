@@ -5,6 +5,7 @@ server for what only the robot knows, so its Camera tab keeps working while the 
 
     GET  /feed.mjpg   the raw camera as MJPEG (multipart/x-mixed-replace), at most `feed_fps`
     GET  /frame.jpg   the newest camera frame
+    GET  /map.png     the robot's LiDAR map with the robot on it (with ROS running)
     GET  /status      the robot's state as JSON: camera, pose source, link to the laptop, scan, base
     GET  /link        {"device", "token"} so the page can open its own voice socket to the laptop
     POST /control     a JSON control message forwarded to the laptop on the stream socket (scan start/stop, ...)
@@ -45,8 +46,10 @@ class RobotWeb:
         control: Callable[[dict[str, Any]], Any] | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
         feed_fps: float = 15.0,
+        map_png: Callable[[], bytes | None] | None = None,
     ) -> None:
         self.camera, self.status, self.link, self.control, self.loop = camera, status, link, control, loop
+        self.map_png = map_png
         parts = urlsplit(allowed_origin)
         self.allowed_origin = f"{parts.scheme}://{parts.netloc}"
         self.feed_period = 1.0 / feed_fps
@@ -134,6 +137,17 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(shot.jpeg)
+        elif path == "/map.png":
+            png = self.robot.map_png() if self.robot.map_png is not None else None
+            if png is None:
+                self.send_error(404, "no map yet")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(png)
         elif not self._origin_ok():
             self.send_error(403)
         elif path == "/status":

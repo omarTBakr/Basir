@@ -796,7 +796,9 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         reply_type = "scan" if kind == "scan" else "recording"
         await websocket.send_text(json.dumps({"type": reply_type, "state": "error", "on": False, "error": why}))
         return
-    unmeasured = not getattr(state.estimators.get(device), "calibrated", True)
+    # a robot sending map poses is not a colour-only phone: its first few frames before SLAM had a pose must not make
+    # it look uncalibrated (docs/59; its depth scale comes from its LiDAR)
+    unmeasured = device not in state.posed_estimators and not getattr(state.estimators.get(device), "calibrated", True)
     if kind in ("scan", "record") and body.get("on") and unmeasured:  # docs/57: calibrate once, first
         reply_type = "scan" if kind == "scan" else "recording"
         why = "calibrate this phone's distance first (once per phone)"

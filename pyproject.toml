@@ -101,5 +101,5 @@ ignore_missing_imports = true
 
 # ROS 2 (rclpy, tf2_ros) exists only on the robot and in the simulator container (robot/, docs/59).
 [[tool.mypy.overrides]]
-module = ["rclpy", "rclpy.*", "tf2_ros", "tf2_ros.*"]
+module = ["rclpy", "rclpy.*", "tf2_ros", "tf2_ros.*", "std_msgs.*", "nav_msgs.*", "sensor_msgs.*"]
 ignore_missing_imports = true

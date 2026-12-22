@@ -44,8 +44,13 @@ def load_intrinsics(path: Path) -> Intrinsics | None:
     return Intrinsics(data["fx"], data["fy"], data["cx"], data["cy"], int(data["width"]), int(data["height"]))
 
 
-def make_camera(spec: str, width: int, height: int, fps: int) -> Camera:
+def make_camera(spec: str, width: int, height: int, fps: int, ros: Any = None) -> Camera:
     path = Path(spec)
+    if spec.startswith("ros:"):  # a ROS image topic: ros:/camera/image (the simulator's camera)
+        if ros is None:
+            raise SystemExit("a ros: camera needs ROS (--pose ros)")
+        camera: Camera = ros.camera(spec[4:])
+        return camera
     if spec.isdigit() or spec.startswith("/dev/"):
         return UvcCamera(int(spec) if spec.isdigit() else spec, width, height, fps)
     if path.exists():
@@ -53,7 +58,7 @@ def make_camera(spec: str, width: int, height: int, fps: int) -> Camera:
     raise SystemExit(f"no camera at {spec}")
 
 
-def make_pose(kind: str, world: str) -> PoseSource:
+def make_pose(kind: str, world: str, sim_time: bool = False) -> PoseSource:
     if kind == "none":
         return NoPose()
     if kind == "fixed":  # a bench test: camera 0.6 m up, looking along the map's x axis
@@ -61,9 +66,9 @@ def make_pose(kind: str, world: str) -> PoseSource:
         t[2, 3] = 0.6
         return FixedPose(t, world)
     if kind == "ros":
-        from basir_robot.ros_pose import TfPose  # needs rclpy (ROS 2 on the Pi, or the simulator's container)
+        from basir_robot.ros_pose import RosLink  # needs rclpy (ROS 2 on the Pi, or the simulator's container)
 
-        return TfPose(world=world)
+        return RosLink(world=world, sim_time=sim_time)
     raise SystemExit(f"unknown pose source {kind}")
 
 
@@ -72,13 +77,18 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--pair", metavar="SERVER", help="pair with the laptop at https://ADDRESS:18001, then exit")
     p.add_argument("--device", default="robot-1", help="this robot's device id (default robot-1)")
     p.add_argument("--label", default=f"Robot ({platform.node()})", help="the name shown on the Devices tab")
-    p.add_argument("--camera", default="/dev/video0", help="V4L2 device, its index, a video file or an image folder")
+    p.add_argument(
+        "--camera",
+        default="/dev/video0",
+        help="V4L2 device, its index, a video file, an image folder, or ros:/topic (with --pose ros)",
+    )
     p.add_argument("--size", default="1280x720", help="camera size (the Lyra: 1280x720, 1920x1080, 3840x2160)")
     p.add_argument("--camera-fps", type=int, default=30)
     p.add_argument("--fps", type=float, default=10.0, help="frames sent to the laptop per second")
     p.add_argument("--hfov", type=float, default=78.0, help="horizontal field of view until calibrated (degrees)")
     p.add_argument("--pose", choices=["none", "fixed", "ros"], default="none")
     p.add_argument("--world", default="robot-map", help="the world name of the robot's map poses")
+    p.add_argument("--sim-time", action="store_true", help="use the simulator's clock for ROS (Gazebo only)")
     p.add_argument("--web-port", type=int, default=8090, help="the robot screen helper on localhost")
     p.add_argument("--config", type=Path, default=CONFIG_DIR)
     p.add_argument("-v", "--verbose", action="store_true")
@@ -91,8 +101,9 @@ async def run(args: argparse.Namespace) -> int:
         print("Not paired yet: run with --pair https://<laptop>:18001", file=sys.stderr)
         return 2
     width, height = (int(v) for v in args.size.lower().split("x"))
-    camera = make_camera(args.camera, width, height, args.camera_fps)
-    pose = make_pose(args.pose, args.world)
+    pose = make_pose(args.pose, args.world, args.sim_time)
+    ros: Any = pose if args.pose == "ros" else None
+    camera = make_camera(args.camera, width, height, args.camera_fps, ros)
     streamer = Streamer(
         link, camera, pose, load_intrinsics(args.config / "camera.json"), fps=args.fps, hfov_deg=args.hfov
     )
@@ -114,16 +125,37 @@ async def run(args: argparse.Namespace) -> int:
             },
             "pose": pose.status(),
             "link": streamer.telemetry.public(),
+            "map": {"available": bool(ros is not None and ros.map_available())},
         }
 
     loop = asyncio.get_running_loop()
+
+    async def control(message: dict[str, Any]) -> bool:
+        """The screen's control messages: a scan also starts or stops the robot's driving (docs/60)."""
+        if ros is not None and message.get("type") == "scan":
+            if message.get("on"):
+                ros.start_scan()
+            else:
+                ros.stop_scan()
+        return await streamer.send_control(message)
+
+    if ros is not None:
+
+        def scan_state(state: dict[str, Any]) -> None:
+            """The robot finished (or gave up) driving the scan: end the recording, the laptop builds the room."""
+            streamer.telemetry.replies.append({"at": time.time(), "type": "robot_scan", **state})
+            if state.get("state") in ("done", "failed"):
+                asyncio.run_coroutine_threadsafe(streamer.send_control({"type": "scan", "on": False}), loop)
+
+        ros.on_scan_state = scan_state
     web = RobotWeb(
         camera,
         status,
         allowed_origin=link.server,
         link=lambda: {"device": link.device, "token": link.token},
-        control=streamer.send_control,
+        control=control,
         loop=loop,
+        map_png=ros.map_png if ros is not None else None,
     )
     web.serve(args.web_port)
     for sig in (signal.SIGINT, signal.SIGTERM):
