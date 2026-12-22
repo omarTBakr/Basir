@@ -160,3 +160,34 @@ def test_locate_refuses_an_empty_name(lan_server: LanServer) -> None:
                 assert body["found"] is False and "name" in body["message"]
                 return
         raise AssertionError("no located reply")
+
+
+def test_robot_room_object_is_turned_back_into_the_robot_map() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from basir.api.ingest import _robot_room_object
+    from basir.rebuild.walk import POSED_TO_ROOM
+
+    room_xyz = (POSED_TO_ROOM @ np.array([4.8, 0.8, 0.1, 1.0]))[:3]
+
+    def thing(label: str, sightings: int) -> SimpleNamespace:
+        return SimpleNamespace(label=label, name=None, xyz=tuple(room_xyz), sightings=sightings, last_seen=1.0)
+
+    class Store:
+        def __init__(self) -> None:
+            self.sessions = ["scan_robot-1_20261222-231206"]
+
+        async def world_sessions(self, world: str, prefix: str) -> list[str]:
+            return self.sessions
+
+        async def objects(self, world: str | None = None, limit: int = 200) -> list[SimpleNamespace]:
+            return [thing("desk", 3), thing("trash can", 4)]
+
+    locator = SimpleNamespace(store=Store(), nouns=["trash can", "desk"])
+    reply = asyncio.run(_robot_room_object(locator, "robot-1", "the trash can", "home"))
+    assert reply is not None and reply["label"] == "trash can"
+    assert np.allclose(reply["position"], [4.8, 0.8, 0.1], atol=1e-3)
+    assert asyncio.run(_robot_room_object(locator, "robot-1", "sofa", "home")) is None
+    locator.store.sessions = ["scan_phone-9_20261215-201719"]  # a phone's room: not in the robot's frame
+    assert asyncio.run(_robot_room_object(locator, "robot-1", "trash can", "home")) is None

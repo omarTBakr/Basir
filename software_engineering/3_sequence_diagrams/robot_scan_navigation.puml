@@ -1,31 +1,43 @@
 @startuml
 !include ../_style.iuml
-title The robot's room scan: frontiers, Nav2, stop and look, then the build (as built in Gazebo, docs/60)
+title The robot's room scan: frontiers, Nav2, camera looks down while driving, stop and look, then the build (as built in Gazebo, docs/60, docs/61)
 autonumber "<b>0"
 
 actor User as user
 participant "Robot screen\n(/robot/ Scan tab)" as page
 participant "Robot program\n(RosLink, Streamer)" as robot
 participant "Scan node\n(basir_robot_nav scan)" as scan
+participant "Base node\n(PanTilt, ESP32, IMU)" as base
 participant "slam_toolbox\n+ EKF (rf2o + IMU)" as slam
-participant "Nav2\n(Smac 2D, Pure Pursuit,\ncollision monitor)" as nav
-participant "Phone listener\n(:18001)" as ingest
+participant "Nav2\n(Smac 2D, Pure Pursuit,\nlidar + camera layers)" as nav
+participant "Phone listener\n(:18001, PosedDepthEstimator)" as ingest
 
 user -> page : Start scan
 page -> robot : POST /control {type: scan, on: true}
 robot -> ingest : {type: scan, on: true} (recording starts)
 robot -> scan : /basir/scan_cmd "start"
+scan -> base : level, centred (/pan_cmd, /tilt_cmd); wait /pantilt/settled
+robot -> ingest : {type: lidar_scale, points (u, v, range)}
+ingest --> robot : {type: lidar_scale, ok, scale} (saved per device)
 loop until no frontier of 0.5 m or more is left
   scan -> slam : /map (occupancy grid)
   scan -> scan : find_frontiers, choose (distance + turn) / (1 + gain)
   scan -> nav : NavigateToPose (frontier)
+  par while driving
+    scan -> base : tilt down 0.45 rad, pan toward the path (every 0.5 s)
+    robot -> ingest : frames + map pose at capture time
+    ingest -> ingest : depth x scale; low_obstacles: fit the floor,\nkeep 5-30 cm above it within 1.5 m
+    ingest --> robot : {type: obstacles, points} (at most 2/s)
+    robot -> nav : PointCloud2 /camera_obstacles (camera_layer marks)
+  end
   nav --> scan : succeeded / failed (failed ones are skipped)
-  scan -> robot : pan the camera through 5 angles (/pan_cmd)
-  robot -> ingest : frames + map pose (camera_link in map)
+  scan -> base : look level through 5 pans, then low through 3 (each waits /pantilt/settled)
 end
 scan -> nav : back to the start
-scan -> robot : /basir/scan_state done
+scan -> slam : /slam_toolbox/serialize_map (maps/home, loaded next start)
+scan -> robot : /basir/scan_state done {map_saved}
 robot -> ingest : {type: scan, on: false}
 ingest --> robot : {type: scan, state: building} and close 1013
+ingest -> ingest : rebuild_posed: the level views fused at the robot's own poses (no VGGT)
 robot -> page : /status and /map.png show it
 @enduml

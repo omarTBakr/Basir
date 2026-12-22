@@ -1019,10 +1019,13 @@ async def _locate_for_robot(websocket: WebSocket, state: IngestState, device: st
     locator = getattr(getattr(owner.state, "ask", None), "locator", None)
     if locator is None or not hasattr(locator, "find"):
         return {"type": "located", "q": q, "found": False, "message": "the memory is not running"}
-    result = await locator.find(q.strip(), from_device=device)
-    current = state.poses.get(device)
     settings = getattr(owner.state, "settings", None)
     home_world = getattr(settings, "home_world", "home")
+    room = await _robot_room_object(locator, device, q, home_world)
+    if room is not None:
+        return room
+    result = await locator.find(q.strip(), from_device=device)
+    current = state.poses.get(device)
     goal = robot_goal(result.sightings, device, current.world if current else None, home_world)
     if goal is None:
         why = result.message if result.status != "found" else "I remember it, but not on the robot's map."
@@ -1036,6 +1039,49 @@ async def _locate_for_robot(websocket: WebSocket, state: IngestState, device: st
         "label": result.phrase_en or q,
         "seen": getattr(sighting, "seen", ""),
         "message": result.message,
+    }
+
+
+async def _robot_room_object(locator: Any, device: str, q: str, home_world: str) -> dict[str, Any] | None:
+    """docs/61: the object of that name in the room built from this robot's own scan, as a `located` reply in its
+    map's frame; None when the room is someone else's or has no such object.
+
+    The locator searches a device's own world, and the robot lives in robot-map, so it never offered the robot the
+    room built from its scan: objects merged over several views. In the Gazebo home that object was 0.2 m from the
+    truth, the live sighting the locator gave instead 1.7 m (2026-12-22)."""
+    from basir.memory.locator import matching_labels
+    from basir.memory.store_sessions import SCAN_PREFIX
+    from basir.rebuild.walk import POSED_TO_ROOM
+
+    store = getattr(locator, "store", None)
+    if store is None or not hasattr(store, "world_sessions"):
+        return None
+    try:
+        sessions = await store.world_sessions(home_world, SCAN_PREFIX)
+        if not any(s.startswith(f"{SCAN_PREFIX}{device}_") for s in sessions):
+            return None
+        english = q.strip().lower()
+        labels = {english, *matching_labels(english, list(getattr(locator, "nouns", []) or []))}
+        found = [
+            o
+            for o in await store.objects(world=home_world, limit=1000)
+            if o.xyz is not None and ((o.label or "").lower() in labels or (o.name or "").lower() in labels)
+        ]
+    except Exception as e:  # a database hiccup: the locator still answers
+        logger.warning("Robot room lookup failed: %s", e)
+        return None
+    if not found:
+        return None
+    best = max(found, key=lambda o: (o.sightings, o.last_seen))
+    position = np.linalg.inv(POSED_TO_ROOM) @ np.array([*best.xyz[:3], 1.0])
+    return {
+        "type": "located",
+        "q": q,
+        "found": True,
+        "position": [round(float(v), 3) for v in position[:3]],
+        "label": best.name or best.label,
+        "seen": "in the scanned room",
+        "message": f"The {best.name or best.label} in the room the robot scanned.",
     }
 
 
