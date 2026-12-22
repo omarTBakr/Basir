@@ -361,23 +361,23 @@ def robot_goal(
 ) -> tuple[list[float], Any] | None:
     """Where the robot should drive for the best sighting it can reach, in its map's frame, and that sighting.
 
-    - A sighting in the robot's own map (`map_world`, robot-map) is used as it is.
-    - A sighting in the home room counts only when the room was built from this robot's scan: its session is
-      `scan_<device>_...` (basir.rebuild.home). That room is the robot's map turned +Y up
-      (basir.rebuild.walk.POSED_TO_ROOM), so it is turned back.
+    - First a sighting in the home room built from this robot's scan (session `scan_<device>_...`,
+      basir.rebuild.home). That room is the robot's map turned +Y up (basir.rebuild.walk.POSED_TO_ROOM), so it is
+      turned back. Its objects are merged over several views, with single views dropped. In the Gazebo home the
+      room's "trash can" (the green bottle) was 0.2 m from the truth, while the live sighting the locator ranked
+      first was 1.7 m away (2026-12-22).
+    - Then a sighting in the robot's own map (`map_world`, robot-map), used as it is.
     - Anything else (a phone's world) is not in the robot's frame: None.
     """
     from basir.rebuild.walk import POSED_TO_ROOM
 
     back = np.linalg.inv(POSED_TO_ROOM)
-    for s in sightings:
-        position = getattr(s, "position", None)
-        if position is None:
-            continue
-        world = getattr(s, "world", None)
-        if map_world is not None and world == map_world:
-            return [float(v) for v in position], s
-        if world == home_world and str(getattr(s, "session", "")).startswith(f"scan_{device}_"):
-            p = back @ np.array([*position[:3], 1.0])
+    placed = [s for s in sightings if getattr(s, "position", None) is not None]
+    for s in placed:
+        if getattr(s, "world", None) == home_world and str(getattr(s, "session", "")).startswith(f"scan_{device}_"):
+            p = back @ np.array([*s.position[:3], 1.0])
             return [float(v) for v in p[:3]], s
+    for s in placed:
+        if map_world is not None and getattr(s, "world", None) == map_world:
+            return [float(v) for v in s.position], s
     return None

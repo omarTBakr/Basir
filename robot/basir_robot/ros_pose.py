@@ -271,10 +271,14 @@ class RosLink:
         if self.on_scan_state is not None:
             self.on_scan_state(self.scan_state)
 
-    def start_scan(self) -> None:
+    def start_scan(self) -> bool:
+        """False while no scan node listens yet (ROS still starting after boot): a start sent then would be lost."""
         from std_msgs.msg import String
 
+        if self._scan_cmd.get_subscription_count() == 0:
+            return False
         self._scan_cmd.publish(String(data="start"))
+        return True
 
     def goto(self, position: list[float], label: str) -> None:
         """Drive to a remembered object (map frame) and point the camera at it; the scan node does it (docs/61)."""

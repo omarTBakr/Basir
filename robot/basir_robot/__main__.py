@@ -144,7 +144,7 @@ async def run(args: argparse.Namespace) -> int:
 
     loop = asyncio.get_running_loop()
 
-    async def control(message: dict[str, Any]) -> bool:
+    async def control(message: dict[str, Any]) -> bool | str:
         """The screen's control messages: a scan also starts or stops the robot's driving (docs/60); `pantilt`
         moves the camera from the Camera tab and stays on the robot (docs/61)."""
         if message.get("type") == "pantilt":
@@ -169,7 +169,8 @@ async def run(args: argparse.Namespace) -> int:
             return True
         if ros is not None and message.get("type") == "scan":
             if message.get("on"):
-                ros.start_scan()
+                if not ros.start_scan():
+                    return "The robot's navigation is still starting. Try again in a few seconds."
             else:
                 ros.stop_scan()
         return await streamer.send_control(message)

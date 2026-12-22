@@ -165,3 +165,5 @@ def test_aim_at_and_robot_goal() -> None:
     goal = robot_goal([other_room, in_room], "robot-1", "robot-map", "home")
     assert goal is not None and np.allclose(goal[0], [1.5, -0.5, 0.4]) and goal[1] is in_room
     assert robot_goal([phone, other_room], "robot-1", "robot-map", "home") is None
+    goal = robot_goal([in_map, in_room], "robot-1", "robot-map", "home")  # the built room wins over a live sighting
+    assert goal is not None and goal[1] is in_room

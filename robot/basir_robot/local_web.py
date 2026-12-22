@@ -72,8 +72,9 @@ class RobotWeb:
             self.server.shutdown()
             self.server.server_close()
 
-    def forward(self, message: dict[str, Any]) -> bool:
-        """Run the control callback on the client's event loop and wait for it (False when it could not be sent)."""
+    def forward(self, message: dict[str, Any]) -> bool | str:
+        """Run the control callback on the client's event loop and wait for it: True when sent, False when it could
+        not be, or a reason (str) when the robot refused it."""
         if self.control is None:
             return False
         result = self.control(message)
@@ -81,8 +82,8 @@ class RobotWeb:
             if self.loop is None:
                 result.close()
                 return False
-            return bool(asyncio.run_coroutine_threadsafe(result, self.loop).result(timeout=5))
-        return bool(result)
+            result = asyncio.run_coroutine_threadsafe(result, self.loop).result(timeout=5)
+        return result if isinstance(result, str) else bool(result)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -184,6 +185,9 @@ class _Handler(BaseHTTPRequestHandler):
             sent = self.robot.forward(body)
         except Exception as e:  # the link dropped mid-send
             self._json(502, {"sent": False, "error": repr(e)})
+            return
+        if isinstance(sent, str):  # refused, with the reason to show on the screen
+            self._json(409, {"sent": False, "error": sent})
             return
         self._json(200 if sent else 503, {"sent": sent})
 

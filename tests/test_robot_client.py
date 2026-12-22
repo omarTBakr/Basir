@@ -116,7 +116,7 @@ def robot_web() -> object:
         lambda: {"ok": True},
         allowed_origin=ORIGIN + "/robot",
         link=lambda: {"device": "robot-1", "token": "t0ken"},
-        control=lambda m: sent.append(m) or True,
+        control=lambda m: sent.append(m) or (m.get("why") or True),
     )
     server = web.serve(port=0)
     base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -137,6 +137,8 @@ def test_local_web_serves_the_page_only(robot_web: tuple[str, list[dict[str, obj
     assert _get(f"{base}/control", ORIGIN, b'{"type": "scan", "on": true}')[0] == 200
     assert sent == [{"type": "scan", "on": True}]
     assert _get(f"{base}/control", ORIGIN, b"[1]")[0] == 400
+    status, _, body = _get(f"{base}/control", ORIGIN, b'{"type": "scan", "on": true, "why": "still starting"}')
+    assert status == 409 and json.loads(body) == {"sent": False, "error": "still starting"}  # refused, with why
     status, headers, body = _get(f"{base}/frame.jpg")
     assert status == 200 and body[:2] == b"\xff\xd8"
 

@@ -107,11 +107,14 @@ async function poll() {
 }
 
 // ---- Scan ----
+let controlError = "";  // the robot's reason when it refused the last control message (409)
 async function control(message) {
+  controlError = "";
   try {
     const r = await fetch(`${HELPER}/control`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message),
     });
+    if (r.status === 409) controlError = (await r.json()).error || "";
     return r.ok;
   } catch (e) {
     return false;
@@ -123,7 +126,9 @@ function scanButtons() {
 }
 $("scan-start").addEventListener("click", async () => {
   set("scan-text", "Starting…");
-  if (!(await control({ type: "scan", on: true }))) set("scan-text", "The robot is not connected to the laptop.");
+  if (!(await control({ type: "scan", on: true }))) {
+    set("scan-text", controlError || "The robot is not connected to the laptop.");
+  }
 });
 $("scan-stop").addEventListener("click", async () => {
   await control({ type: "scan", on: false });
