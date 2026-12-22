@@ -18,6 +18,7 @@ built by `rebuild_posed` instead, with no multi-view model.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 import json
@@ -128,16 +129,20 @@ def read_gravity(root: Path) -> dict[float, np.ndarray]:
 
 
 def read_world_up(root: Path) -> np.ndarray | None:
-    """The world up estimated.txt recorded (its last three columns), None without the file or when it changes."""
+    """The world up estimated.txt recorded (its last three columns) for at least 95 % of its frames, else None. A
+    frame before the robot's first pose carries the phone default (0 -1 0); it has no pose to rebuild anyway."""
     path = root / "estimated.txt"
     if not path.exists():
         return None
-    ups = {
+    ups = Counter(
         tuple(round(float(x), 3) for x in line.split()[-3:])
         for line in path.read_text().splitlines()
         if line.strip() and not line.startswith("#")
-    }
-    return np.array(next(iter(ups))) if len(ups) == 1 else None
+    )
+    if not ups:
+        return None
+    up, count = ups.most_common(1)[0]
+    return np.array(up) if count >= 0.95 * sum(ups.values()) else None
 
 
 def read_estimated(root: Path) -> dict[float, Estimated]:

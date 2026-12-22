@@ -59,6 +59,10 @@ def test_is_posed_and_world_up(tmp_path: Path) -> None:
     (tmp_path / "estimated.txt").write_text("# header\n" + "1.0 seg " + " ".join(["0"] * 22) + " 0 0 1\n")
     assert is_posed(tmp_path)
     assert read_world_up(tmp_path).tolist() == [0, 0, 1]
+    line = "1.0 seg " + " ".join(["0"] * 22)
+    lines = [line + " 0 -1 0"] + [line + " 0 0 1"] * 40  # one frame before the first pose
+    (tmp_path / "estimated.txt").write_text("\n".join(lines) + "\n")
+    assert read_world_up(tmp_path).tolist() == [0, 0, 1]
     (tmp_path / "session.json").write_text(json.dumps({"frames": 10, "pose_frames": 10, "depth_frames": 10}))
     assert not is_posed(tmp_path)  # an ARCore phone with depth: the usual path
     (tmp_path / "session.json").write_text(json.dumps({"frames": 2241, "pose_frames": 2240, "depth_frames": 0}))
