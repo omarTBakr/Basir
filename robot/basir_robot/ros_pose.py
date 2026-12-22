@@ -32,6 +32,22 @@ from basir_robot.camera import Shot, encode_jpeg
 from basir_robot.pose import MAP_UP, Located, project_scan, ros_to_camera, transform
 from basir_robot.wire import Intrinsics
 
+OBSTACLE_CELL_M = 0.05  # the laptop's obstacle cell (basir.api.posed.OBSTACLE_VOXEL)
+OBSTACLE_MEMORY_S = 600.0  # how long a cell the camera marked is republished (a bag moved away goes after this)
+
+
+def remember_obstacles(
+    cells: dict[tuple[int, int], tuple[float, float]], points: list[list[float]], now: float
+) -> list[tuple[float, float, float]]:
+    """Add `points` (map x, y, z) to `cells` (5 cm cell -> (height, last seen)), forget cells older than
+    OBSTACLE_MEMORY_S, and return every remembered cell as a point to publish."""
+    for p in points:
+        x, y, z = (float(c) for c in p[:3])
+        cells[(round(x / OBSTACLE_CELL_M), round(y / OBSTACLE_CELL_M))] = (z, now)
+    for key in [k for k, (_, seen) in cells.items() if now - seen > OBSTACLE_MEMORY_S]:
+        del cells[key]
+    return [(i * OBSTACLE_CELL_M, j * OBSTACLE_CELL_M, z) for (i, j), (z, _) in cells.items()]
+
 
 def draw_map(data: np.ndarray, robot_cell: tuple[float, float] | None, heading: float | None, scale: int = 3) -> bytes:
     """An occupancy grid (rows bottom-up, as ROS stores it) as a PNG: unknown grey, free light, walls dark, the robot a
@@ -104,6 +120,7 @@ class RosLink:
         self.node.create_subscription(LaserScan, "/scan", self._on_scan, qos_profile_sensor_data)
         self._obstacles_pub = self.node.create_publisher(PointCloud2, "/camera_obstacles", 10)
         self.obstacle_points = 0
+        self._obstacle_cells: dict[tuple[int, int], tuple[float, float]] = {}  # 5 cm cell -> (height, last seen)
         self.scan_state: dict[str, Any] = {"state": "unknown"}
         self.on_scan_state: Any = None  # callback(dict), set by the robot program
         self.node.create_subscription(String, "/basir/scan_state", self._on_scan_state, latched)
@@ -178,14 +195,18 @@ class RosLink:
         self._scan = msg
 
     def publish_obstacles(self, message: dict[str, Any]) -> None:
-        """The laptop's `{"type": "obstacles", "points": [[x, y, z], ...]}` (map frame) -> /camera_obstacles. An
-        empty set is published too: Nav2 then simply marks nothing new."""
+        """The laptop's `{"type": "obstacles", "points": [[x, y, z], ...]}` (map frame) -> /camera_obstacles, with
+        every cell marked in the last OBSTACLE_MEMORY_S.
+
+        Each set holds only what the camera sees now. The camera layer has nothing that re-marks a cell the way the
+        LiDAR re-marks walls, so a costmap reset or resize (the global costmap resizes as the SLAM map grows) lost the
+        coffee table in Gazebo. Republishing the remembered cells puts them back."""
         from sensor_msgs_py import point_cloud2
         from std_msgs.msg import Header
 
         if message.get("world") not in (None, self.world):
             return
-        points = [tuple(float(c) for c in p[:3]) for p in message.get("points", [])]
+        points = remember_obstacles(self._obstacle_cells, message.get("points", []), time.monotonic())
         header = Header()
         header.frame_id = self.map_frame
         header.stamp = self.node.get_clock().now().to_msg()

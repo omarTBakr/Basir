@@ -167,3 +167,15 @@ def test_aim_at_and_robot_goal() -> None:
     assert robot_goal([phone, other_room], "robot-1", "robot-map", "home") is None
     goal = robot_goal([in_map, in_room], "robot-1", "robot-map", "home")  # the built room wins over a live sighting
     assert goal is not None and goal[1] is in_room
+
+
+def test_camera_obstacles_are_remembered_then_forgotten() -> None:
+    from basir_robot.ros_pose import OBSTACLE_MEMORY_S, remember_obstacles
+
+    cells: dict[tuple[int, int], tuple[float, float]] = {}
+    assert len(remember_obstacles(cells, [[0.2, 0.9, 0.25], [0.21, 0.91, 0.2]], now=0.0)) == 1  # one 5 cm cell
+    kept = remember_obstacles(cells, [], now=10.0)  # an empty set (looking elsewhere) keeps the table
+    assert kept == [(pytest.approx(0.2), pytest.approx(0.9), 0.2)]
+    assert remember_obstacles(cells, [[3.0, 1.0, 0.1]], now=OBSTACLE_MEMORY_S + 1) == [
+        (pytest.approx(3.0), pytest.approx(1.0), 0.1)
+    ]

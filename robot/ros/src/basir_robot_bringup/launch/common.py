@@ -43,15 +43,30 @@ def robot_description(sim: bool, lidar_yaw: object = "0.0") -> ParameterValue:
     )
 
 
+# Brings slam_toolbox to active and retries until it is: whichever transition its state still needs.
+SLAM_UP = """
+for _ in $(seq 1 90); do
+  case "$(ros2 lifecycle get /slam_toolbox 2>/dev/null)" in
+    active*) echo "slam_toolbox active"; exit 0 ;;
+    unconfigured*) ros2 lifecycle set /slam_toolbox configure ;;
+    inactive*) ros2 lifecycle set /slam_toolbox activate ;;
+  esac
+  sleep 1
+done
+echo "slam_toolbox did not become active in 90 s" >&2
+exit 1
+"""
+
+
 def slam_node(params: str, clock: dict, fresh: bool) -> list:
-    """slam_toolbox's async node (a lifecycle node), configured then activated: what its online_async_launch.py
-    does, with the saved map's parameters added."""
-    from launch.actions import EmitEvent, RegisterEventHandler
-    from launch.events import matches_action
+    """slam_toolbox's async node (a lifecycle node), brought to active by a retrying loop, with the saved map's
+    parameters added.
+
+    Its own online_async_launch.py emits configure, then activate from an OnStateTransition handler. That handler
+    can miss the transition when configure is quick: in Gazebo slam_toolbox stayed inactive, so there was no map
+    and Nav2's bringup aborted (2026-12-22, one start in three). The loop asks the node its state instead."""
+    from launch.actions import ExecuteProcess
     from launch_ros.actions import LifecycleNode
-    from launch_ros.event_handlers import OnStateTransition
-    from launch_ros.events.lifecycle import ChangeState
-    from lifecycle_msgs.msg import Transition
 
     node = LifecycleNode(
         package="slam_toolbox",
@@ -65,24 +80,8 @@ def slam_node(params: str, clock: dict, fresh: bool) -> list:
             slam_overrides(fresh),
         ],
     )
-    configure = EmitEvent(
-        event=ChangeState(lifecycle_node_matcher=matches_action(node), transition_id=Transition.TRANSITION_CONFIGURE)
-    )
-    activate = RegisterEventHandler(
-        OnStateTransition(
-            target_lifecycle_node=node,
-            start_state="configuring",
-            goal_state="inactive",
-            entities=[
-                EmitEvent(
-                    event=ChangeState(
-                        lifecycle_node_matcher=matches_action(node), transition_id=Transition.TRANSITION_ACTIVATE
-                    )
-                )
-            ],
-        )
-    )
-    return [node, configure, activate]
+    up = ExecuteProcess(cmd=["bash", "-c", SLAM_UP], name="slam_up", output="screen")
+    return [node, up]
 
 
 def stack(sim: bool, lidar_yaw: object = "0.0", nav_delay_s: float = 8.0, fresh_map: bool = False) -> list:

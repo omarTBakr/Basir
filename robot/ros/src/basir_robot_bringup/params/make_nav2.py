@@ -9,7 +9,7 @@ wheels 0.36 m apart outside), slow speeds for a home (0.35 m/s, 1.5 rad/s; the m
 Smac 2D planner, Regulated Pure Pursuit with in-place turns, and the obstacle layers fed by the LD06 /scan.
 
 Camera obstacles (docs/61): a second obstacle layer, `camera_layer`, takes /camera_obstacles. These are the points
-the laptop found 4-30 cm above the floor in the tilted camera's depth, below the LiDAR plane.
+the laptop found 5-30 cm above the floor in the tilted camera's depth, below the LiDAR plane.
 - It is a layer of its own because an obstacle layer clears with every clearing source over the whole 2D grid. The
   LiDAR's rays pass over a coffee table, so in a shared layer they would erase the table at once.
 - The camera only marks:
@@ -87,7 +87,10 @@ def patch(p: dict) -> dict:
                 "clearing": False,
                 "min_obstacle_height": 0.03,
                 "max_obstacle_height": 0.31,
-                "obstacle_max_range": 4.0,  # from the robot; the laptop already limits it to 2.5 m from the camera
+                # measured from the cloud's frame origin, which is the map's (the points come in map coordinates),
+                # not from the robot: 4 m dropped the far half of the home. The laptop limits them to 1.5 m from the
+                # camera already.
+                "obstacle_max_range": 50.0,
                 "obstacle_min_range": 0.0,
                 "observation_persistence": 0.0,
                 "expected_update_rate": 0.0,
