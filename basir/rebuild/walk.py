@@ -451,6 +451,21 @@ def is_posed(root: Path) -> bool:
     return frames > 0 and posed >= 0.95 * frames and not data.get("depth_frames")
 
 
+LEVEL_MAX_PITCH = 0.2  # sine of the camera's pitch: within about 11 degrees of level
+MIN_LEVEL_FRAMES = 20
+
+
+def level_frames(frames: list[Frame], estimated: dict[float, Estimated], up: np.ndarray) -> list[Frame]:
+    """The robot's frames with the camera about level: its look-around views at each stop (docs/61).
+
+    While driving the robot tilts the camera down for low obstacles. Those views are mostly floor, and a monocular
+    depth's floor is slightly curved, so they clutter the room. On a Gazebo scan the free-space check gave 38 % with
+    the 255 tilted frames and 10 % with the 16 level ones. All frames are kept when fewer than MIN_LEVEL_FRAMES are
+    level (an older recording, or a robot that never looked around)."""
+    level = [f for f in frames if abs(float(estimated[f.timestamp].pose[:3, 2] @ up)) < LEVEL_MAX_PITCH]
+    return level if len(level) >= MIN_LEVEL_FRAMES else frames
+
+
 def rebuild_posed(
     name: str,
     frames: list[Frame],
@@ -559,9 +574,12 @@ def rebuild_recording(
 
     estimated = read_estimated(root)
     frames = load_frames(root, 0)
+    posed_up = read_world_up(root) if is_posed(root) and estimated else None
     if estimated:
         frames = [f for f in frames if f.timestamp in estimated]
         recorded = len(frames)
+        if posed_up is not None:
+            frames = level_frames(frames, estimated, posed_up)  # before thinning, so tilted ones don't crowd them out
         frames = select_frames(frames, estimated)
         logger.info(
             "%s: %d of %d frames kept (one per %g degrees or %g m)",
@@ -574,10 +592,10 @@ def rebuild_recording(
     if len(frames) < 2:
         raise ValueError(f"{root.name} has fewer than 2 frames to rebuild")
     reference = reference_depths(frames, root, settings, progress)
-    if is_posed(root) and estimated and (world_up := read_world_up(root)) is not None:
+    if posed_up is not None:
         logger.info("%s: posed frames, fused at their own poses (no multi-view model)", root.name)
         poses = {t: e.pose for t, e in estimated.items()}
-        return rebuild_posed(root.name, frames, reference, poses, world_up, progress, preview=preview)
+        return rebuild_posed(root.name, frames, reference, poses, posed_up, progress, preview=preview)
     return rebuild_frames(root.name, frames, reference, model, estimated, chunk, overlap, progress, preview=preview)
 
 
