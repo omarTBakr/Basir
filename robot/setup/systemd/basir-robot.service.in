@@ -1,0 +1,16 @@
+# The robot program (docs/59): the camera to the laptop with the robot's map pose, the screen helper on :8090.
+[Unit]
+Description=Basir robot program
+After=basir-ros.service network-online.target
+Wants=basir-ros.service network-online.target
+
+[Service]
+User=@USER@
+Environment=HOME=@HOME@
+EnvironmentFile=-@HOME@/.config/basir-robot/robot.env
+ExecStart=/bin/bash -c 'source /opt/basir/env.sh && exec @VENV@/bin/python -m basir_robot --camera ${CAMERA:-/dev/video0} --pose ros'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

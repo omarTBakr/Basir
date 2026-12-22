@@ -2,25 +2,37 @@
 
 Topics:
     /basir/scan_cmd    std_msgs/String in: "start" | "stop" (the robot program forwards the screen's Start/Stop)
+    /basir/goto        std_msgs/String in, JSON {"x", "y", "z", "label"}: drive to an object Basir remembers, in the
+                       map frame, stop in front of it and point the camera at it (docs/61); "stop" on scan_cmd ends it
     /basir/scan_state  std_msgs/String out, JSON: {"state", "explored", "stops", "goal"?, "why"?}
-                       states: idle, choosing, driving, looking, returning, done, stopped, failed
+                       states: idle, choosing, driving, looking, returning, done, stopped, failed; for a go-to
+                       (with "goto": label): going, arrived, unreachable
     /map               nav_msgs/OccupancyGrid in (slam_toolbox)
-    /pan_cmd /tilt_cmd std_msgs/Float64 out: the camera's pan/tilt (radians)
+    /pan_cmd /tilt_cmd std_msgs/Float64 out: the camera's pan/tilt (radians; a positive tilt looks down)
+    /pantilt/settled   std_msgs/Bool in (the real robot's base node); in simulation /joint_states reaching the
+                       target stands in for it
 Action: navigate_to_pose (Nav2).
 
 The frontier choice is basir_robot.frontiers (tested without ROS). The scan runs on its own thread and waits on
 futures that the executor (main thread) completes.
+
+The camera works in two ways (docs/61):
+- **while driving** it looks down (`drive_tilt`, about 25 degrees) and toward the goal, so the laptop's depth sees
+  things below the LiDAR plane (a coffee table, shoes, a bag) and sends them back as camera obstacles for Nav2;
+- **at each stop** it looks level through `PAN_ANGLES`, then low through `LOW_PANS`, waiting for the servos to
+  settle before each view.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 import time
 
 from action_msgs.msg import GoalStatus
-from basir_robot.frontiers import Grid, choose, explored_share, find_frontiers
+from basir_robot.frontiers import Grid, aim_at, approach_pose, choose, explored_share, find_frontiers
 from geometry_msgs.msg import PoseStamped
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
@@ -32,10 +44,13 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
-from std_msgs.msg import Float64, String
+from sensor_msgs.msg import JointState
+from std_msgs.msg import Bool, Float64, String
 from tf2_ros import Buffer, TransformListener
 
-PAN_ANGLES = (0.0, -1.2, -0.6, 0.6, 1.2)  # looked at in this order at each stop, then back to 0
+PAN_ANGLES = (0.0, -1.2, -0.6, 0.6, 1.2)  # looked at level in this order at each stop
+LOW_PANS = (0.6, 0.0, -0.6)  # then at `drive_tilt`: the floor and low tables
+DRIVE_PAN_LIMIT = 0.6  # while driving the camera turns at most this far toward the goal
 
 
 def _yaw(q: object) -> float:
@@ -46,7 +61,9 @@ class Scan(Node):
     def __init__(self) -> None:
         super().__init__("basir_scan")
         self.min_frontier_m = self.declare_parameter("min_frontier_m", 0.5).value
-        self.look_settle_s = self.declare_parameter("look_settle_s", 1.0).value
+        self.look_hold_s = self.declare_parameter("look_hold_s", 0.7).value  # still frames per view, once settled
+        self.drive_tilt = self.declare_parameter("drive_tilt", 0.45).value
+        self.map_file = str(self.declare_parameter("map_file", "").value)  # where a finished scan saves the map
         self.goal_timeout_s = self.declare_parameter("goal_timeout_s", 60.0).value
         self.max_minutes = self.declare_parameter("max_minutes", 20.0).value
         self.tf = Buffer()
@@ -57,6 +74,12 @@ class Scan(Node):
         )
         self.create_subscription(OccupancyGrid, "/map", self._on_map, latched)
         self.create_subscription(String, "/basir/scan_cmd", self._on_cmd, 10)
+        self.create_subscription(String, "/basir/goto", self._on_goto, 10)
+        self.create_subscription(Bool, "/pantilt/settled", self._on_settled, 10)
+        self.create_subscription(JointState, "/joint_states", self._on_joints, 10)
+        self.settled_msg: tuple[float, bool] | None = None  # (when, value) from the real base node
+        self.joints: dict[str, float] = {}
+        self.aim = (0.0, 0.0)
         self.state_pub = self.create_publisher(String, "/basir/scan_state", latched)
         self.pan_pub = self.create_publisher(Float64, "/pan_cmd", 10)
         self.tilt_pub = self.create_publisher(Float64, "/tilt_cmd", 10)
@@ -72,6 +95,26 @@ class Scan(Node):
         data = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
         o = msg.info.origin.position
         self.grid = Grid(data, msg.info.resolution, o.x, o.y)
+
+    def _on_settled(self, msg: Bool) -> None:
+        self.settled_msg = (time.monotonic(), bool(msg.data))
+
+    def _on_joints(self, msg: JointState) -> None:
+        self.joints.update(zip(msg.name, msg.position, strict=False))
+
+    def _on_goto(self, msg: String) -> None:
+        try:
+            body = json.loads(msg.data)
+            target = (float(body["x"]), float(body["y"]), float(body.get("z", 0.0)))
+        except (ValueError, KeyError, TypeError):
+            self.get_logger().warning(f"bad goto: {msg.data!r}")
+            return
+        if self.worker is not None and self.worker.is_alive():
+            self._say("busy", goto=str(body.get("label", "")))
+            return
+        self.stop_flag.clear()
+        self.worker = threading.Thread(target=self._goto, args=(target, str(body.get("label", ""))), daemon=True)
+        self.worker.start()
 
     def _on_cmd(self, msg: String) -> None:
         command = msg.data.strip().lower()
@@ -92,8 +135,25 @@ class Scan(Node):
         self.get_logger().info(f"scan: {state} {extra if extra else ''}")
 
     def _pan(self, angle: float, tilt: float = 0.0) -> None:
+        self.aim = (float(angle), float(tilt))
         self.pan_pub.publish(Float64(data=float(angle)))
         self.tilt_pub.publish(Float64(data=float(tilt)))
+
+    def _settled(self) -> bool:
+        if self.settled_msg is not None and time.monotonic() - self.settled_msg[0] < 0.5:
+            return self.settled_msg[1]
+        pan, tilt = self.joints.get("pan_joint"), self.joints.get("tilt_joint")
+        if pan is None or tilt is None:
+            return True  # nothing reports the servos: fall back to the hold time alone
+        return abs(pan - self.aim[0]) < 0.03 and abs(tilt - self.aim[1]) < 0.03
+
+    def _look(self, angle: float, tilt: float) -> None:
+        self._pan(angle, tilt)
+        time.sleep(0.1)  # let the new target reach the base node before asking whether it arrived
+        deadline = time.monotonic() + 4.0
+        while not self._settled() and time.monotonic() < deadline and not self.stop_flag.is_set():
+            time.sleep(0.05)
+        time.sleep(self.look_hold_s)  # the robot program keeps sending frames
 
     # ---- helpers ----
     def _robot(self) -> tuple[float, float, float] | None:
@@ -104,13 +164,28 @@ class Scan(Node):
         tr = t.transform.translation
         return tr.x, tr.y, _yaw(t.transform.rotation)
 
-    def _wait(self, future: object, timeout: float) -> bool:
+    def _wait(self, future: object, timeout: float, during: object = None) -> bool:
         deadline = time.monotonic() + timeout
+        next_call = 0.0
         while not future.done():  # type: ignore[attr-defined]
             if self.stop_flag.is_set() or time.monotonic() > deadline:
                 return False
+            if during is not None and time.monotonic() >= next_call:
+                during()  # type: ignore[operator]
+                next_call = time.monotonic() + 0.5
             time.sleep(0.05)
         return True
+
+    def _drive_look(self, x: float, y: float) -> None:
+        """While driving: the camera down and toward the goal, so low obstacles ahead get seen."""
+        robot = self._robot()
+        if robot is None:
+            return
+        bearing = math.atan2(y - robot[1], x - robot[0]) - robot[2]
+        bearing = math.atan2(math.sin(bearing), math.cos(bearing))
+        pan = max(-DRIVE_PAN_LIMIT, min(DRIVE_PAN_LIMIT, bearing))
+        if abs(pan - self.aim[0]) > 0.1 or abs(self.aim[1] - self.drive_tilt) > 0.01:
+            self._pan(round(pan, 1), self.drive_tilt)
 
     def _go(self, x: float, y: float, yaw: float | None = None) -> bool | None:
         """True when Nav2 reached the pose, False when it tried and failed, None when it refused the goal (not
@@ -130,7 +205,7 @@ class Scan(Node):
             return None
         self.goal_handle = sent.result()
         result = self.goal_handle.get_result_async()
-        ok = self._wait(result, self.goal_timeout_s)
+        ok = self._wait(result, self.goal_timeout_s, during=lambda: self._drive_look(x, y))
         if not ok:
             self.goal_handle.cancel_goal_async()
             self.goal_handle = None
@@ -140,12 +215,51 @@ class Scan(Node):
 
     def _look_around(self) -> None:
         self._say("looking")
-        for angle in PAN_ANGLES:
+        views = [(a, 0.0) for a in PAN_ANGLES] + [(a, self.drive_tilt) for a in LOW_PANS]
+        for angle, tilt in views:
             if self.stop_flag.is_set():
                 break
-            self._pan(angle)
-            time.sleep(self.look_settle_s)  # the camera settles; the robot program keeps sending frames
-        self._pan(0.0)
+            self._look(angle, tilt)
+        self._pan(0.0, self.drive_tilt)
+
+    # ---- go to an object ----
+    def _goto(self, target: tuple[float, float, float], label: str) -> None:
+        """Stop in front of the object, nearer first; things on tables or against walls need a longer standoff."""
+        if not self.nav.wait_for_server(timeout_sec=10):
+            self._say("unreachable", goto=label, why="Nav2 is not running")
+            return
+        robot = self._robot()
+        if robot is None:
+            self._say("unreachable", goto=label, why="the robot does not know where it is")
+            return
+        self._say("going", goto=label, target=[round(v, 2) for v in target])
+        for standoff in (0.6, 0.9, 1.2):
+            if self.stop_flag.is_set():
+                self._say("stopped", goto=label)
+                return
+            x, y, yaw = approach_pose(target[0], target[1], robot[0], robot[1], standoff)
+            if self._go(x, y, yaw):
+                here = self._robot() or (x, y, yaw)
+                pan, tilt = aim_at(target, here)
+                self._look(pan, tilt)
+                self._say("arrived", goto=label, pan=round(pan, 2), tilt=round(tilt, 2))
+                return
+        self._say("unreachable", goto=label, why="no free place to stop near it")
+
+    def _save_map(self) -> bool:
+        """slam_toolbox's pose graph to `map_file`, so the next start carries on in the same map (docs/61)."""
+        if not self.map_file:
+            return False
+        from slam_toolbox.srv import SerializePoseGraph
+
+        os.makedirs(os.path.dirname(self.map_file), exist_ok=True)
+        client = self.create_client(SerializePoseGraph, "/slam_toolbox/serialize_map")
+        if not client.wait_for_service(timeout_sec=5.0):
+            return False
+        future = client.call_async(SerializePoseGraph.Request(filename=self.map_file))
+        if not self._wait(future, 20.0) or future.result() is None:
+            return False
+        return future.result().result == 0
 
     # ---- the scan ----
     def _run(self) -> None:
@@ -193,10 +307,13 @@ class Scan(Node):
         if self.stop_flag.is_set():
             self._say("stopped")
             return
+        saved = False
         if start is not None:
             self._say("returning")
-            self._go(start[0], start[1], start[2])
-        self._say("done", minutes=round((time.monotonic() - started) / 60, 1), failed=len(failed))
+            # back at the start (the parking spot): the map is saved from there, so the next start matches it
+            if self._go(start[0], start[1], start[2]):
+                saved = self._save_map()
+        self._say("done", minutes=round((time.monotonic() - started) / 60, 1), failed=len(failed), map_saved=saved)
 
 
 def main() -> None:

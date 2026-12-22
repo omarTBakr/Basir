@@ -238,6 +238,7 @@ global_costmap:
       plugins:
       - static_layer
       - obstacle_layer
+      - camera_layer
       - inflation_layer
       publish_frequency: 1.0
       resolution: 0.05
@@ -248,6 +249,22 @@ global_costmap:
         plugin: nav2_costmap_2d::StaticLayer
       track_unknown_space: true
       update_frequency: 1.0
+      camera_layer:
+        plugin: nav2_costmap_2d::ObstacleLayer
+        enabled: true
+        observation_sources: camera
+        camera:
+          topic: /camera_obstacles
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          min_obstacle_height: 0.03
+          max_obstacle_height: 0.31
+          obstacle_max_range: 4.0
+          obstacle_min_range: 0.0
+          observation_persistence: 0.0
+          expected_update_rate: 0.0
+          inf_is_valid: false
 local_costmap:
   local_costmap:
     ros__parameters:
@@ -260,6 +277,7 @@ local_costmap:
         plugin: nav2_costmap_2d::InflationLayer
       plugins:
       - voxel_layer
+      - camera_layer
       - inflation_layer
       publish_frequency: 2.0
       resolution: 0.05
@@ -291,6 +309,22 @@ local_costmap:
         z_resolution: 0.05
         z_voxels: 16
       width: 3
+      camera_layer:
+        plugin: nav2_costmap_2d::ObstacleLayer
+        enabled: true
+        observation_sources: camera
+        camera:
+          topic: /camera_obstacles
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          min_obstacle_height: 0.03
+          max_obstacle_height: 0.31
+          obstacle_max_range: 4.0
+          obstacle_min_range: 0.0
+          observation_persistence: 0.0
+          expected_update_rate: 0.0
+          inf_is_valid: false
 loopback_simulator:
   ros__parameters:
     base_frame_id: base_footprint

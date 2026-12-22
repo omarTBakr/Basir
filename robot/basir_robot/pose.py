@@ -102,3 +102,32 @@ class FixedPose:
 
     def status(self) -> dict[str, object]:
         return {"source": "fixed", "world": self.located.world}
+
+
+def project_scan(
+    ranges: np.ndarray,
+    angle_min: float,
+    angle_increment: float,
+    t_cam_laser: np.ndarray,
+    fx: float,
+    fy: float,
+    cx: float,
+    cy: float,
+    width: int,
+    height: int,
+) -> np.ndarray:
+    """A LiDAR scan projected into the camera image, for the depth-scale measurement (docs/61): N x 3 of (u, v, z), z
+    the distance along the camera's forward axis. `t_cam_laser` maps laser_link points into camera_link (both ROS
+    axes: x forward, y left, z up). Only points in front of the camera and inside the image are kept."""
+    r = np.asarray(ranges, dtype=np.float64)
+    a = angle_min + angle_increment * np.arange(len(r))
+    ok = np.isfinite(r) & (r > 0.05)
+    laser = np.stack([r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok]), np.zeros(int(ok.sum()))], axis=-1)
+    link = laser @ t_cam_laser[:3, :3].T + t_cam_laser[:3, 3]
+    x_cv, y_cv, z_cv = -link[:, 1], -link[:, 2], link[:, 0]
+    front = z_cv > 0.2
+    u = fx * x_cv[front] / z_cv[front] + cx
+    v = fy * y_cv[front] / z_cv[front] + cy
+    z = z_cv[front]
+    inside = (u >= 0) & (u < width) & (v >= 0) & (v < height)
+    return np.stack([u[inside], v[inside], z[inside]], axis=-1)

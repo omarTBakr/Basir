@@ -1,11 +1,18 @@
 """The robot program's ROS 2 side (docs/59, docs/60): one rclpy node on its own thread that gives
 
-- the camera's pose: the newest tf2 transform map -> camera_link (slam_toolbox + the URDF with the pan/tilt angles),
-  None when it is older than `max_age_s` (SLAM lost, the bringup not running). Not interpolated to the frame's time:
-  the camera's timestamps are the Pi's monotonic clock, and the robot stands still while it looks around;
+- the camera's pose: the tf2 transform map -> camera_link **at the moment the picture was taken** (slam_toolbox +
+  the URDF with the pan/tilt angles), None when that is older than `max_age_s` (SLAM lost, the bringup not running).
+  - The frame's time is the Pi's monotonic clock; it becomes ROS time through the offset between the two clocks,
+    minus `camera_latency_s` (a USB camera's frames are some 80 ms old when grabbed).
+  - A Gazebo image brings its own ROS stamp, turned into monotonic time on arrival, so it needs no latency.
+  - The newest transform used to stand in for every frame. While the robot turned, that put pictures up to ~15
+    degrees off, and the room build failed its free-space check: 35 % with all frames vs 6.7 % with only the
+    still ones (sim, 2026-12-22).
 - `RosImageCamera`: a sensor_msgs/Image topic (the Gazebo camera) as a `Camera`;
 - the map for the robot screen: slam_toolbox's /map drawn as a PNG with the robot on it (`map_png`);
-- the scan: `start_scan()` / `stop_scan()` publish /basir/scan_cmd, and /basir/scan_state is kept in `scan_state`.
+- the scan: `start_scan()` / `stop_scan()` publish /basir/scan_cmd, and /basir/scan_state is kept in `scan_state`;
+- the camera's pan/tilt (`aim`, docs/61), the laptop's low obstacles as a PointCloud2 on /camera_obstacles for Nav2
+  (`publish_obstacles`) and the LiDAR scan projected into the image for the depth scale (`lidar_points`).
 
 Needs rclpy, tf2_ros and the ROS message packages (ROS 2 Jazzy on the Pi, or the simulator's container).
 """
@@ -22,7 +29,8 @@ import cv2
 import numpy as np
 
 from basir_robot.camera import Shot, encode_jpeg
-from basir_robot.pose import MAP_UP, Located, ros_to_camera, transform
+from basir_robot.pose import MAP_UP, Located, project_scan, ros_to_camera, transform
+from basir_robot.wire import Intrinsics
 
 
 def draw_map(data: np.ndarray, robot_cell: tuple[float, float] | None, heading: float | None, scale: int = 3) -> bytes:
@@ -56,6 +64,7 @@ class RosLink:
         base_frame: str = "base_footprint",
         max_age_s: float = 0.5,
         sim_time: bool = False,
+        camera_latency_s: float = 0.0,
     ) -> None:
         import rclpy
         from rclpy.executors import MultiThreadedExecutor
@@ -69,6 +78,7 @@ class RosLink:
             rclpy.init()
         self.world, self.map_frame, self.camera_frame, self.base_frame = world, map_frame, camera_frame, base_frame
         self.max_age_s = max_age_s
+        self.camera_latency_s = camera_latency_s
         # in Gazebo the transforms carry simulation time: the node's clock must too, or every pose looks stale
         overrides = [Parameter("use_sim_time", Parameter.Type.BOOL, True)] if sim_time else []
         self.node = Node("basir_robot_program", parameter_overrides=overrides)
@@ -78,6 +88,22 @@ class RosLink:
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE
         )
         self._scan_cmd = self.node.create_publisher(String, "/basir/scan_cmd", 10)
+        self._goto = self.node.create_publisher(String, "/basir/goto", 10)
+        from sensor_msgs.msg import JointState
+        from std_msgs.msg import Float64
+
+        self._pan_cmd = self.node.create_publisher(Float64, "/pan_cmd", 10)
+        self._tilt_cmd = self.node.create_publisher(Float64, "/tilt_cmd", 10)
+        self.pantilt_target = (0.0, 0.0)
+        self.pantilt_now: tuple[float, float] | None = None
+        self.node.create_subscription(JointState, "/joint_states", self._on_joints, 10)
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import LaserScan, PointCloud2
+
+        self._scan: Any = None
+        self.node.create_subscription(LaserScan, "/scan", self._on_scan, qos_profile_sensor_data)
+        self._obstacles_pub = self.node.create_publisher(PointCloud2, "/camera_obstacles", 10)
+        self.obstacle_points = 0
         self.scan_state: dict[str, Any] = {"state": "unknown"}
         self.on_scan_state: Any = None  # callback(dict), set by the robot program
         self.node.create_subscription(String, "/basir/scan_state", self._on_scan_state, latched)
@@ -95,12 +121,24 @@ class RosLink:
         self.last_error = ""
 
     # ---- pose ----
-    def _lookup(self, target: str) -> tuple[np.ndarray, float] | None:
+    def ros_seconds(self) -> float:
+        return float(self.node.get_clock().now().nanoseconds) * 1e-9
+
+    def ros_time_of(self, taken: float) -> float:
+        """A monotonic timestamp (when a frame was grabbed) in the node's ROS clock (wall or Gazebo time)."""
+        return self.ros_seconds() - (time.monotonic() - taken) - self.camera_latency_s
+
+    def _lookup(self, target: str, at: float | None = None) -> tuple[np.ndarray, float] | None:
+        from rclpy.duration import Duration
         from rclpy.time import Time
 
         try:
-            t = self.buffer.lookup_transform(self.map_frame, target, Time())
-        except Exception as e:  # not yet published, or SLAM restarted
+            if at is None:
+                t = self.buffer.lookup_transform(self.map_frame, target, Time())
+            else:  # the transform when the picture was taken; wait a little for one that has not arrived yet
+                when = Time(nanoseconds=int(at * 1e9), clock_type=self.node.get_clock().clock_type)
+                t = self.buffer.lookup_transform(self.map_frame, target, when, timeout=Duration(seconds=0.06))
+        except Exception as e:  # not yet published, SLAM restarted, or the picture is older than the TF buffer
             self.last_error = type(e).__name__
             return None
         stamp = t.header.stamp.sec + t.header.stamp.nanosec * 1e-9
@@ -109,7 +147,7 @@ class RosLink:
         return transform(tr.x, tr.y, tr.z, q.x, q.y, q.z, q.w), age
 
     def locate(self, taken: float) -> Located | None:
-        found = self._lookup(self.camera_frame)
+        found = self._lookup(self.camera_frame, self.ros_time_of(taken))
         if found is None:
             self.missing += 1
             return None
@@ -129,7 +167,75 @@ class RosLink:
             "missing": self.missing,
             "last_error": self.last_error if self.missing and not self.found else "",
             "scan": self.scan_state,
+            "pantilt": {
+                "target": [round(v, 2) for v in self.pantilt_target],
+                "now": [round(v, 2) for v in self.pantilt_now] if self.pantilt_now else None,
+            },
         }
+
+    # ---- camera obstacles and LiDAR depth scale (docs/61) ----
+    def _on_scan(self, msg: Any) -> None:
+        self._scan = msg
+
+    def publish_obstacles(self, message: dict[str, Any]) -> None:
+        """The laptop's `{"type": "obstacles", "points": [[x, y, z], ...]}` (map frame) -> /camera_obstacles. An
+        empty set is published too: Nav2 then simply marks nothing new."""
+        from sensor_msgs_py import point_cloud2
+        from std_msgs.msg import Header
+
+        if message.get("world") not in (None, self.world):
+            return
+        points = [tuple(float(c) for c in p[:3]) for p in message.get("points", [])]
+        header = Header()
+        header.frame_id = self.map_frame
+        header.stamp = self.node.get_clock().now().to_msg()
+        self._obstacles_pub.publish(point_cloud2.create_cloud_xyz32(header, points))
+        self.obstacle_points = len(points)
+
+    def lidar_points(self, intrinsics: Intrinsics, laser_frame: str = "laser_link") -> np.ndarray | None:
+        """The newest LiDAR scan as (u, v, z) in the camera image, or None without a scan or the transform."""
+        from rclpy.time import Time
+
+        scan = self._scan
+        if scan is None:
+            return None
+        try:
+            t = self.buffer.lookup_transform(self.camera_frame, laser_frame, Time())
+        except Exception as e:
+            self.last_error = type(e).__name__
+            return None
+        tr, q = t.transform.translation, t.transform.rotation
+        i = intrinsics
+        return project_scan(
+            np.asarray(scan.ranges, dtype=np.float64),
+            scan.angle_min,
+            scan.angle_increment,
+            transform(tr.x, tr.y, tr.z, q.x, q.y, q.z, q.w),
+            i.fx,
+            i.fy,
+            i.cx,
+            i.cy,
+            i.width,
+            i.height,
+        )
+
+    # ---- pan/tilt ----
+    def _on_joints(self, msg: Any) -> None:
+        joints = dict(zip(msg.name, msg.position, strict=False))
+        if "pan_joint" in joints and "tilt_joint" in joints:
+            self.pantilt_now = (float(joints["pan_joint"]), float(joints["tilt_joint"]))
+
+    def aim(self, pan: float, tilt: float) -> tuple[float, float]:
+        """Point the camera (radians; a positive pan looks left, a positive tilt looks down). The base node clamps
+        to the calibrated limits and ramps; during a scan the scan node's next view overrides this."""
+        from std_msgs.msg import Float64
+
+        pan = max(-math.pi / 2, min(math.pi / 2, float(pan)))
+        tilt = max(-0.6, min(0.9, float(tilt)))
+        self.pantilt_target = (pan, tilt)
+        self._pan_cmd.publish(Float64(data=pan))
+        self._tilt_cmd.publish(Float64(data=tilt))
+        return self.pantilt_target
 
     # ---- map ----
     def _on_map(self, msg: Any) -> None:
@@ -170,6 +276,13 @@ class RosLink:
 
         self._scan_cmd.publish(String(data="start"))
 
+    def goto(self, position: list[float], label: str) -> None:
+        """Drive to a remembered object (map frame) and point the camera at it; the scan node does it (docs/61)."""
+        from std_msgs.msg import String
+
+        x, y, z = (float(v) for v in position[:3])
+        self._goto.publish(String(data=json.dumps({"x": x, "y": y, "z": z, "label": label})))
+
     def stop_scan(self) -> None:
         from std_msgs.msg import String
 
@@ -192,6 +305,8 @@ class RosImageCamera:
 
     def __init__(self, link: RosLink, topic: str) -> None:
         from rclpy.qos import qos_profile_sensor_data
+
+        self.link = link
         from sensor_msgs.msg import Image
 
         self._lock = threading.Lock()
@@ -212,7 +327,11 @@ class RosImageCamera:
             image = image.reshape(msg.height, msg.width, 3)
             bgr = image[:, :, ::-1] if msg.encoding == "rgb8" else image
             self._count += 1
-            shot = Shot(time.monotonic(), encode_jpeg(np.ascontiguousarray(bgr)), msg.width, msg.height, self._count)
+            # when it was taken, in monotonic time: its own ROS stamp, as old as it is now on the node's clock
+            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            age = max(0.0, self.link.ros_seconds() - stamp) if stamp > 0 else 0.0
+            taken = time.monotonic() - age
+            shot = Shot(taken, encode_jpeg(np.ascontiguousarray(bgr)), msg.width, msg.height, self._count)
         except Exception as e:  # a malformed image must not kill the ROS thread
             self.error = repr(e)
             return

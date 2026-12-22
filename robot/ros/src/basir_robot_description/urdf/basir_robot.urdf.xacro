@@ -4,6 +4,8 @@
      change the properties. With sim:=true it carries Gazebo Harmonic plugins and sensors. -->
 <robot name="basir" xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:arg name="sim" default="false"/>
+  <!-- the LD06's zero angle relative to the robot's front (radians, counter-clockwise): the self-test measures it -->
+  <xacro:arg name="lidar_yaw" default="0.0"/>
 
   <xacro:property name="wheel_radius" value="0.065"/>   <!-- 130 mm off-road wheels -->
   <xacro:property name="wheel_width" value="0.06"/>
@@ -67,7 +69,7 @@
     <inertial><mass value="0.05"/><inertia ixx="1e-5" iyy="1e-5" izz="1e-5" ixy="0" ixz="0" iyz="0"/></inertial>
   </link>
   <joint name="laser_joint" type="fixed">
-    <parent link="base_footprint"/><child link="laser_link"/><origin xyz="0.04 0 ${lidar_z}"/>
+    <parent link="base_footprint"/><child link="laser_link"/><origin xyz="0.04 0 ${lidar_z}" rpy="0 0 $(arg lidar_yaw)"/>
   </joint>
 
   <link name="imu_link"/>

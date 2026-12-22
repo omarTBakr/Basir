@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 import json
@@ -90,6 +91,10 @@ class Streamer:
         self._stopping = asyncio.Event()
         self._sent_at: dict[int, float] = {}
         self._seq = 0
+        self.on_obstacles: Callable[[dict[str, Any]], None] | None = None  # docs/61, set by the robot program
+        self.obstacle_sets = 0
+        self.depth_scale_ok = False
+        self.handlers: dict[str, Callable[[dict[str, Any]], None]] = {}  # reply type -> callback (still listed)
 
     def stop(self) -> None:
         self._stopping.set()
@@ -218,5 +223,21 @@ class Streamer:
                 self.telemetry.dropped = int(body.get("dropped", 0))
                 if sent is not None:
                     self.telemetry.rtt_ms = (now - sent) * 1000
+            elif body.get("type") == "lidar_scale":
+                self.depth_scale_ok = bool(body.get("ok"))
+                self.telemetry.replies.append({"at": time.time(), **body})
+            elif body.get("type") == "obstacles":  # several a second: handed to ROS, kept out of the replies list
+                self.obstacle_sets += 1
+                if self.on_obstacles is not None:
+                    try:
+                        self.on_obstacles(body)
+                    except Exception as e:  # a bad set must not drop the link
+                        self.telemetry.last_error = f"obstacles: {e!r}"
             else:
                 self.telemetry.replies.append({"at": time.time(), **body})
+                handler = self.handlers.get(str(body.get("type")))
+                if handler is not None:
+                    try:
+                        handler(body)
+                    except Exception as e:
+                        self.telemetry.last_error = f"{body.get('type')}: {e!r}"

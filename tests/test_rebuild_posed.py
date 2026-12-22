@@ -1,0 +1,63 @@
+"""The room build from frames that bring their own poses (the robot's, docs/61): no multi-view model."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+from basir.core.types import CameraIntrinsics, Frame
+from basir.rebuild.walk import POSED_TO_ROOM, is_posed, read_world_up, rebuild_posed
+
+W, H = 64, 48
+K = CameraIntrinsics(50.0, 50.0, 32.0, 24.0, W, H)
+
+
+def cam_pose(x: float, y: float, yaw: float) -> np.ndarray:
+    """OpenCV camera axes in a z-up map, level, 0.6 m up, looking along `yaw`."""
+    forward = np.array([math.cos(yaw), math.sin(yaw), 0.0])
+    right = np.array([math.sin(yaw), -math.cos(yaw), 0.0])
+    T = np.eye(4)
+    T[:3, 0], T[:3, 1], T[:3, 2], T[:3, 3] = right, [0, 0, -1], forward, [x, y, 0.6]
+    return T
+
+
+def wall_depth(T: np.ndarray, wall_x: float = 2.0) -> np.ndarray:
+    v, u = np.mgrid[0:H, 0:W]
+    rays = np.stack([(u - K.cx) / K.fx, (v - K.cy) / K.fy, np.ones((H, W))], -1) @ T[:3, :3].T
+    t = (wall_x - T[0, 3]) / rays[..., 0]
+    return np.where(t > 0, t, 0).astype(np.float32)
+
+
+def test_known_poses_fuse_without_violations_and_turn_to_y_up() -> None:
+    poses = [cam_pose(0.0, 0.0, 0.0), cam_pose(0.5, 0.3, 0.2), cam_pose(0.2, -0.4, -0.25)]
+    frames = [Frame(i, float(i), np.full((H, W, 3), 120, np.uint8), K) for i in range(3)]
+    depths = [wall_depth(T) for T in poses]
+    built = rebuild_posed(
+        "r", frames, depths, {float(i): T for i, T in enumerate(poses)}, np.array([0, 0, 1.0]), make_mesh=False
+    )
+    assert built.report.points > 100
+    assert built.report.violations < 0.02
+    # the wall at map x = 2 stays at room x = 2; map z (up) is room y
+    assert np.allclose(np.median(built.xyz[:, 0]), 2.0, atol=0.03)
+    assert np.allclose(built.poses[0], POSED_TO_ROOM @ poses[0])
+    assert built.poses[0][1, 3] == 0.6
+
+
+def test_a_wrong_pose_shows_as_violations() -> None:
+    poses = [cam_pose(0.0, 0.0, 0.0), cam_pose(0.0, 0.0, 0.0)]
+    frames = [Frame(i, float(i), np.full((H, W, 3), 120, np.uint8), K) for i in range(2)]
+    depths = [wall_depth(poses[0]), wall_depth(poses[0], wall_x=1.2)]  # the second view saw a nearer wall
+    built = rebuild_posed("r", frames, depths, {0.0: poses[0], 1.0: poses[1]}, np.array([0, 0, 1.0]), make_mesh=False)
+    assert built.report.violations > 0.3
+
+
+def test_is_posed_and_world_up(tmp_path: Path) -> None:
+    (tmp_path / "session.json").write_text(json.dumps({"frames": 10, "pose_frames": 10, "depth_frames": 0}))
+    (tmp_path / "estimated.txt").write_text("# header\n" + "1.0 seg " + " ".join(["0"] * 22) + " 0 0 1\n")
+    assert is_posed(tmp_path)
+    assert read_world_up(tmp_path).tolist() == [0, 0, 1]
+    (tmp_path / "session.json").write_text(json.dumps({"frames": 10, "pose_frames": 10, "depth_frames": 10}))
+    assert not is_posed(tmp_path)  # an ARCore phone with depth: the usual path

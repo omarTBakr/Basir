@@ -9,6 +9,12 @@ frame on with that depth to `sink`, the same fan-out as a phone's frame: live ma
 Frames between two estimates still carry a pose; the receive loop passes those on as pose only (`pose_source =
 "track"`: current pose, trail, guidance), as it does for a colour-only phone's frames without depth (docs/55).
 
+Low obstacles (docs/61): the robot's LiDAR sees one plane at 0.32 m, so a coffee table or a shoe is invisible to it.
+While driving the robot tilts its camera down. For each estimated frame, `low_obstacles` keeps the depth points
+between 4 and 30 cm above the floor (robot-map z = 0 is the floor), at most 2 a second. The newest set waits in
+`take_obstacles` for the receive loop to send back as `{"type": "obstacles", ...}`. The robot publishes them to
+Nav2's costmaps.
+
 The depth scale is the device's saved one (`DepthScales`, as a phone's calibration), 1.0 until it is measured. The
 robot measures it from its LiDAR (`basir.api.posed.lidar_scale`) and saves it once.
 """
@@ -51,6 +57,49 @@ def scaled_depth(raw: bytes, header: dict[str, float], scale: float) -> bytes:
     return np.clip(np.rint(depth), 0, 65535).astype("<u2").tobytes()
 
 
+OBSTACLE_MIN_Z, OBSTACLE_MAX_Z = 0.04, 0.30  # metres above the floor: under the LiDAR plane, over floor noise
+OBSTACLE_MAX_RANGE = 2.5  # metres from the camera; estimated depth gets unreliable further out
+OBSTACLE_VOXEL = 0.05
+OBSTACLE_STRIDE = 2  # every 2nd depth pixel (a 256 x 144 depth map -> 128 x 72 samples)
+OBSTACLE_MIN_HITS = 2  # samples in a floor cell before it counts, so one noisy pixel does not block a path
+OBSTACLES_EVERY_S = 0.5
+
+
+def low_obstacles(
+    depth_m: np.ndarray,
+    intrinsics: dict[str, float],
+    pose: list[float] | np.ndarray,
+    stride: int = OBSTACLE_STRIDE,
+) -> np.ndarray:
+    """World points (N x 3) of things standing on the floor below the LiDAR plane: one per 5 cm floor cell with
+    enough samples, at the cell's centre and the highest sample's height (Nav2 marks the cell either way).
+
+    `pose` is the camera-to-world transform (16 numbers, OpenCV camera axes) in a z-up world whose z = 0 is the floor
+    (the robot's map); `intrinsics` belong to the colour image and are scaled to the depth map's size.
+    """
+    h, w = depth_m.shape
+    sx, sy = w / float(intrinsics["width"]), h / float(intrinsics["height"])
+    fx, fy = float(intrinsics["fx"]) * sx, float(intrinsics["fy"]) * sy
+    cx, cy = float(intrinsics["cx"]) * sx, float(intrinsics["cy"]) * sy
+    v, u = np.mgrid[stride // 2 : h : stride, stride // 2 : w : stride]
+    z = depth_m[v, u]
+    ok = np.isfinite(z) & (z > 0.1) & (z < OBSTACLE_MAX_RANGE)
+    u, v, z = u[ok].astype(np.float64), v[ok].astype(np.float64), z[ok].astype(np.float64)
+    cam = np.stack([(u - cx) / fx * z, (v - cy) / fy * z, z], axis=-1)
+    T = np.asarray(pose, dtype=np.float64).reshape(4, 4)
+    world = cam @ T[:3, :3].T + T[:3, 3]
+    low = world[(world[:, 2] >= OBSTACLE_MIN_Z) & (world[:, 2] <= OBSTACLE_MAX_Z)]
+    if not len(low):
+        return np.zeros((0, 3))
+    cells, index, counts = np.unique(
+        np.floor(low[:, :2] / OBSTACLE_VOXEL).astype(np.int64), axis=0, return_inverse=True, return_counts=True
+    )
+    top = np.full(len(cells), -np.inf)
+    np.maximum.at(top, index.reshape(-1), low[:, 2])
+    keep = counts >= OBSTACLE_MIN_HITS
+    return np.column_stack([(cells[keep] + 0.5) * OBSTACLE_VOXEL, top[keep]])
+
+
 def lidar_scale(
     depth_m: np.ndarray, columns: np.ndarray, row: int, ranges_m: np.ndarray, band: int = 2
 ) -> float | None:
@@ -83,6 +132,32 @@ def lidar_scale(
     return median if math.isfinite(median) and spread <= 0.25 else None
 
 
+def lidar_scale_points(
+    depth_m: np.ndarray, points: np.ndarray, image_size: tuple[int, int], window: int = 1
+) -> float | None:
+    """Like `lidar_scale`, for LiDAR points the robot has already projected into its image: `points` is N x 3 of
+    (u, v, z) with u, v in the colour image's pixels (`image_size` = width, height) and z the point's distance along
+    the camera's forward axis. The LiDAR plane sits under the camera, so its points fall on a curve in the image, not
+    a row. Returns the median LiDAR/estimate ratio, or None with fewer than 20 usable points or a spread over 25 %."""
+    h, w = depth_m.shape
+    sx, sy = w / float(image_size[0]), h / float(image_size[1])
+    ratios = []
+    for u, v, z in np.asarray(points, dtype=np.float64).reshape(-1, 3):
+        c, r = round(u * sx), round(v * sy)
+        if not (window <= c < w - window and window <= r < h - window) or not (0.2 < z < 8.0):
+            continue
+        patch = depth_m[r - window : r + window + 1, c - window : c + window + 1]
+        values = patch[np.isfinite(patch) & (patch > 0)]
+        if values.size:
+            ratios.append(z / float(np.median(values)))
+    if len(ratios) < 20:
+        return None
+    found = np.asarray(ratios)
+    median = float(np.median(found))
+    spread = float(np.subtract(*np.percentile(found, [75, 25]))) / median
+    return median if math.isfinite(median) and spread <= 0.25 else None
+
+
 class PosedDepthEstimator:
     """Depth for one posed connection: newest frame wins, at most `hz` per second, never blocking the receive loop."""
 
@@ -107,6 +182,12 @@ class PosedDepthEstimator:
         self._ready = asyncio.Event()
         self.offered = self.estimated = self.skipped = self.failed = 0
         self.last_error = ""
+        self._obstacles: dict[str, Any] | None = None
+        self._replies: list[dict[str, Any]] = []
+        self._lidar: tuple[np.ndarray, tuple[int, int], float] | None = None  # points, image size, asked at
+        self.on_scale: Callable[[float], None] | None = None  # saves a measured scale (DepthScales)
+        self._obstacles_at = 0.0
+        self.obstacle_sets = 0
 
     def offer(self, frame: QueuedFrame) -> None:
         if self._latest is not None:
@@ -123,6 +204,7 @@ class PosedDepthEstimator:
             "skipped": self.skipped,
             "failed": self.failed,
             "depth_scale": self.depth_scale,
+            "obstacle_sets": self.obstacle_sets,
             "last_error": self.last_error,
         }
 
@@ -145,18 +227,107 @@ class PosedDepthEstimator:
                 logger.warning("Depth for posed frame of %s failed: %r", self.device, e)
             await asyncio.sleep(max(0.0, self.period - (time.monotonic() - started)))
 
+    def take_replies(self) -> list[dict[str, Any]]:
+        """Messages for the robot not yet sent: the newest obstacle set and any depth-scale result. The receive loop
+        sends them on the robot's socket."""
+        out, self._replies = self._replies, []
+        if self._obstacles is not None:
+            out.append(self._obstacles)
+            self._obstacles = None
+        return out
+
+    def measure_lidar(self, points: np.ndarray, image_size: tuple[int, int]) -> None:
+        """Measure the depth scale on the next estimated frame against these projected LiDAR points (the robot sends
+        them while standing still with the camera level, so that frame shows the same view)."""
+        self._lidar = (np.asarray(points, dtype=np.float64).reshape(-1, 3), image_size, time.monotonic())
+
+    def _check_lidar(self, raw: bytes, depth_header: dict[str, float]) -> None:
+        if self._lidar is None:
+            return
+        points, size, _ = self._lidar
+        self._lidar = None
+        w, h = int(depth_header["width"]), int(depth_header["height"])
+        depth_m = np.frombuffer(raw, "<u2").reshape(h, w).astype(np.float32) * float(depth_header["scale"])
+        ratio = lidar_scale_points(depth_m, points, size)
+        was = self.depth_scale
+        if ratio is None:
+            self._replies.append(
+                {"type": "lidar_scale", "ok": False, "scale": was, "why": "too few LiDAR points agree with the depth"}
+            )
+            return
+        self.depth_scale = round(was * ratio, 4)
+        if self.on_scale is not None:
+            self.on_scale(self.depth_scale)
+        self._replies.append({"type": "lidar_scale", "ok": True, "scale": self.depth_scale, "was": was, "why": ""})
+        logger.info("LiDAR depth scale of %s: %.3f (was %.3f)", self.device, self.depth_scale, was)
+
+    def _find_obstacles(self, frame: QueuedFrame, raw: bytes, depth_header: dict[str, float]) -> None:
+        h = frame.header
+        up = h.up or [0.0, 0.0, 1.0]
+        if h.pose is None or h.intrinsics is None or [round(float(x), 3) for x in up] != [0.0, 0.0, 1.0]:
+            return  # only a z-up map with the floor at 0 (the robot's) says what 'above the floor' means
+        now = time.monotonic()
+        if now - self._obstacles_at < OBSTACLES_EVERY_S:
+            return
+        self._obstacles_at = now
+        w, ht = int(depth_header["width"]), int(depth_header["height"])
+        depth_m = np.frombuffer(raw, "<u2").reshape(ht, w).astype(np.float32) * float(depth_header["scale"])
+        points = low_obstacles(depth_m, h.intrinsics, h.pose)
+        cam = np.asarray(h.pose, dtype=np.float64).reshape(4, 4)[:3, 3]
+        self._obstacles = {
+            "type": "obstacles",
+            "stamp": h.timestamp,
+            "world": h.world,
+            "camera": [round(float(c), 3) for c in cam],  # where the view was taken from (clearing, later)
+            "points": np.round(points, 3).tolist(),
+        }
+        self.obstacle_sets += 1
+
     async def process(self, frame: QueuedFrame) -> QueuedFrame:
         t0 = time.perf_counter()
         raw, header = await self.depth_fn(frame.jpeg, self.depth_width)
         ESTIMATE_SECONDS.labels("depth").observe(time.perf_counter() - t0)
         raw = scaled_depth(raw, header, self.depth_scale)
+        if self._lidar is not None:
+            was = self.depth_scale
+            self._check_lidar(raw, header)
+            if self.depth_scale != was:  # this frame already carries the measured scale
+                raw = scaled_depth(raw, header, self.depth_scale / was)
         done = replace(
             frame,
             header=replace(frame.header, depth=header, jpeg_bytes=len(frame.jpeg), estimated=True),
             depth=raw,
         )
         self.estimated += 1
+        self._find_obstacles(done, raw, header)
         world = frame.header.world
         session = self.session_of(world)
         self.sink(done, world or session, session)
         return done
+
+
+def robot_goal(
+    sightings: list[Any], device: str, map_world: str | None, home_world: str
+) -> tuple[list[float], Any] | None:
+    """Where the robot should drive for the best sighting it can reach, in its map's frame, and that sighting.
+
+    - A sighting in the robot's own map (`map_world`, robot-map) is used as it is.
+    - A sighting in the home room counts only when the room was built from this robot's scan: its session is
+      `scan_<device>_...` (basir.rebuild.home). That room is the robot's map turned +Y up
+      (basir.rebuild.walk.POSED_TO_ROOM), so it is turned back.
+    - Anything else (a phone's world) is not in the robot's frame: None.
+    """
+    from basir.rebuild.walk import POSED_TO_ROOM
+
+    back = np.linalg.inv(POSED_TO_ROOM)
+    for s in sightings:
+        position = getattr(s, "position", None)
+        if position is None:
+            continue
+        world = getattr(s, "world", None)
+        if map_world is not None and world == map_world:
+            return [float(v) for v in position], s
+        if world == home_world and str(getattr(s, "session", "")).startswith(f"scan_{device}_"):
+            p = back @ np.array([*position[:3], 1.0])
+            return [float(v) for v in p[:3]], s
+    return None

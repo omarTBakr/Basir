@@ -5,6 +5,15 @@
     -> fused like the live map (2 cm voxels, depth edges dropped) -> scored (free-space violations)
 
 `rebuild_recording` takes the model as a callable so tests run it with a fake; `VggtModel` is the real one.
+
+A recording whose every frame came with its own pose and no depth (the robot's, posed on its LiDAR map, docs/61) is
+built by `rebuild_posed` instead, with no multi-view model.
+- Those poses are already metric and consistent, about 10 cm in the Gazebo home. VGGT was not: on the simulated
+  home's plain walls its chunks joined with scales 0.45-1.34 and its camera path was 2.3 m (RMS) off the robot's,
+  so the free-space check failed at 82 %.
+- The robot's depth (Depth Anything V2 times the LiDAR-measured scale) is fused at the robot's poses.
+- The map is turned from z-up to +Y up without moving it: room = (x, z, -y) of the robot's map. That keeps the two
+  worlds one fixed turn apart for the robot's go-to (`POSED_TO_ROOM`).
 """
 
 from __future__ import annotations
@@ -116,6 +125,19 @@ def read_gravity(root: Path) -> dict[float, np.ndarray]:
         if np.linalg.norm(g) > 1e-6:
             out[float(v[0])] = g / np.linalg.norm(g)
     return out
+
+
+def read_world_up(root: Path) -> np.ndarray | None:
+    """The world up estimated.txt recorded (its last three columns), None without the file or when it changes."""
+    path = root / "estimated.txt"
+    if not path.exists():
+        return None
+    ups = {
+        tuple(round(float(x), 3) for x in line.split()[-3:])
+        for line in path.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    return np.array(next(iter(ups))) if len(ups) == 1 else None
 
 
 def read_estimated(root: Path) -> dict[float, Estimated]:
@@ -408,6 +430,83 @@ def rebuild_frames(
     return Rebuilt(report, timestamps, poses, xyz, rgb, half, list(joined.intrinsics), mesh)
 
 
+POSED_TO_ROOM = np.array([[1.0, 0, 0, 0], [0, 0, 1.0, 0], [0, -1.0, 0, 0], [0, 0, 0, 1.0]])  # z-up map -> +Y up room
+
+
+def is_posed(root: Path) -> bool:
+    """True for a recording where every frame brought its own pose and none brought depth (session.json): the
+    robot's, posed by its LiDAR map."""
+    try:
+        data = json.loads((root / "session.json").read_text())
+    except (OSError, ValueError):
+        return False
+    frames = int(data.get("frames") or 0)
+    return frames > 0 and data.get("pose_frames") == frames and not data.get("depth_frames")
+
+
+def rebuild_posed(
+    name: str,
+    frames: list[Frame],
+    reference: list[np.ndarray],
+    poses_by_time: dict[float, np.ndarray],
+    up: np.ndarray,
+    progress: Callable[[str, int, int], None] | None = None,
+    make_mesh: bool = True,
+    preview: Callable[[np.ndarray, np.ndarray], None] | None = None,
+) -> Rebuilt:
+    """Fuse each frame's metric depth at its own pose (no multi-view model); `up` is the poses' world up."""
+    step = progress or (lambda stage, done, total: None)
+    started = time.monotonic()
+    turn = np.eye(4)
+    if np.allclose(up, [0, 0, 1], atol=1e-3):
+        turn = POSED_TO_ROOM
+    elif not np.allclose(up, [0, 1, 0], atol=1e-3):
+        raise ValueError(f"posed frames with an unexpected world up {up.tolist()}")
+    rgbs = [f.rgb for f in frames]
+    poses = [turn @ poses_by_time[f.timestamp] for f in frames]
+    intrinsics = []
+    for f, depth in zip(frames, reference, strict=True):
+        k = f.intrinsics.K.copy()
+        k[0] *= depth.shape[1] / f.rgb.shape[1]
+        k[1] *= depth.shape[0] / f.rgb.shape[0]
+        intrinsics.append(k)
+    depths = [np.where((d > MIN_DEPTH_M) & (d < FAR_M), d, 0.0).astype(np.float32) for d in reference]
+    step("fuse", 0, 1)
+    t_fuse = time.monotonic()
+    xyz, rgb = fuse(depths, intrinsics, poses, rgbs)
+    timings = {"fuse": time.monotonic() - t_fuse}
+    if preview is not None and len(xyz):
+        preview(*thinned(xyz, rgb))
+    mesh = None
+    if make_mesh:
+        from basir.rebuild.mesh import tsdf_mesh
+
+        step("mesh", 0, len(depths))
+        t_mesh = time.monotonic()
+        mesh = tsdf_mesh(depths, intrinsics, poses, rgbs, lambda done, total: step("mesh", done, total))
+        timings["mesh"] = time.monotonic() - t_mesh
+    checks = list(zip(depths, intrinsics, poses, strict=True))[::CHECK_EVERY]
+    report = RebuildReport(
+        recording=name,
+        frames=len(frames),
+        chunk=0,
+        overlap=0,
+        seconds=round(time.monotonic() - started, 1),
+        metres_per_unit=1.0,
+        join_scale_min=1.0,
+        join_scale_max=1.0,
+        gravity_spread_deg=0.0,
+        points=len(xyz),
+        violations=round(free_space_violations(xyz, checks), 4),
+        timings={k: round(v, 1) for k, v in timings.items()},
+    )
+    if mesh is not None:
+        report.triangles = len(mesh.triangles)
+    half = [d.astype(np.float16) for d in depths]
+    timestamps = [f.timestamp for f in frames]
+    return Rebuilt(report, timestamps, poses, xyz, rgb, half, intrinsics, mesh)
+
+
 KEEP_TURN_DEG, KEEP_MOVE_M = 4.0, 0.08  # docs/57: a frame is new enough once the phone turned or moved this much
 
 
@@ -468,6 +567,10 @@ def rebuild_recording(
     if len(frames) < 2:
         raise ValueError(f"{root.name} has fewer than 2 frames to rebuild")
     reference = reference_depths(frames, root, settings, progress)
+    if is_posed(root) and estimated and (world_up := read_world_up(root)) is not None:
+        logger.info("%s: posed frames, fused at their own poses (no multi-view model)", root.name)
+        poses = {t: e.pose for t, e in estimated.items()}
+        return rebuild_posed(root.name, frames, reference, poses, world_up, progress, preview=preview)
     return rebuild_frames(root.name, frames, reference, model, estimated, chunk, overlap, progress, preview=preview)
 
 

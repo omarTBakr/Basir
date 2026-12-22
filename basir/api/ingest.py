@@ -563,9 +563,14 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
             elif needs_depth(frame) and state.posed is not None:
                 if posed is None:
                     posed = state.posed(device, memory_session, functools.partial(_fan_out, state), origins.session)
+                    owner = getattr(websocket.app.state, "console", websocket.app)
+                    if (scales := getattr(owner.state, "depth_scales", None)) is not None:
+                        posed.on_scale = functools.partial(_save_lidar_scale, scales, device)
                     state.posed_estimators[device] = posed
                     posed_task = asyncio.create_task(posed.run())
                 posed.offer(frame)  # depth for the newest, at most estimate_hz; this one goes on for its pose
+                for reply in posed.take_replies():  # docs/61: obstacles below the LiDAR plane, LiDAR depth scale
+                    await websocket.send_text(json.dumps(reply))
                 in_session = origins.session(header.world)
                 _fan_out(state, pose_only(frame), header.world or in_session, in_session)
             else:
@@ -905,6 +910,28 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             )
             return
         await websocket.send_text(json.dumps(reply))
+    elif kind == "locate":
+        # docs/61: the robot's "take me to it": the remembered object, in the robot's map frame, answered with
+        # {"type": "located", "q", "found", "position"?, "label"?, "message"}
+        await websocket.send_text(json.dumps(await _locate_for_robot(websocket, state, device, body.get("q"))))
+    elif kind == "lidar_scale":
+        # docs/61: the robot's LiDAR points projected into its image, `points` = [[u, v, z], ...]; measured on the
+        # next estimated frame, answered with {"type": "lidar_scale", "ok", "scale", "why"} after it
+        posed = state.posed_estimators.get(device)
+        points, size = body.get("points"), body.get("image_size")
+        if posed is None:
+            await websocket.send_text(json.dumps({"type": "lidar_scale", "ok": False, "why": "no posed frames yet"}))
+            return
+        try:
+            array = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+            width, height = (int(v) for v in size or ())
+            if not (0 < len(array) <= 2000 and width > 0 and height > 0):
+                raise ValueError("size")
+        except (TypeError, ValueError):
+            why = "'points' must be up to 2000 [u, v, z] and 'image_size' [width, height]"
+            await websocket.send_text(json.dumps({"type": "lidar_scale", "ok": False, "why": why}))
+            return
+        posed.measure_lidar(array, (width, height))
     elif kind == "calibration_status":
         estimator = state.estimators.get(device)
         scale = estimator.depth_scale if estimator is not None and estimator.depth_scale != 1.0 else None
@@ -981,6 +1008,43 @@ async def _people_list(state: IngestState, device: str) -> dict[str, Any]:
         "owner": await state.people.owner_known(device),
         "owner_name": await state.people.owner_name(device),  # docs/45: what Basir calls the owner
     }
+
+
+async def _locate_for_robot(websocket: WebSocket, state: IngestState, device: str, q: Any) -> dict[str, Any]:
+    from basir.api.posed import robot_goal
+
+    if not isinstance(q, str) or not q.strip() or len(q) > 200:
+        return {"type": "located", "q": q, "found": False, "message": "'q' must name a thing"}
+    owner = getattr(websocket.app.state, "console", websocket.app)
+    locator = getattr(getattr(owner.state, "ask", None), "locator", None)
+    if locator is None or not hasattr(locator, "find"):
+        return {"type": "located", "q": q, "found": False, "message": "the memory is not running"}
+    result = await locator.find(q.strip(), from_device=device)
+    current = state.poses.get(device)
+    settings = getattr(owner.state, "settings", None)
+    home_world = getattr(settings, "home_world", "home")
+    goal = robot_goal(result.sightings, device, current.world if current else None, home_world)
+    if goal is None:
+        why = result.message if result.status != "found" else "I remember it, but not on the robot's map."
+        return {"type": "located", "q": q, "found": False, "message": why}
+    position, sighting = goal
+    return {
+        "type": "located",
+        "q": q,
+        "found": True,
+        "position": [round(v, 3) for v in position],
+        "label": result.phrase_en or q,
+        "seen": getattr(sighting, "seen", ""),
+        "message": result.message,
+    }
+
+
+def _save_lidar_scale(scales: Any, device: str, scale: float) -> None:
+    """docs/61: the robot's depth scale, measured against its LiDAR; kept like a phone's calibration."""
+    try:
+        scales.set(device, scale, 0.0)
+    except OSError as e:
+        logger.warning("Could not save the LiDAR depth scale of %s: %s", device, e)
 
 
 async def _calibrate(

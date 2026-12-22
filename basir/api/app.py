@@ -81,6 +81,10 @@ def _build_home(app: FastAPI, device: str, folder: Path, frames: int) -> float:
         app.state.ingest._blur_later(folder)
     else:  # its faces are blurred once the worker is back (docs/48): the build reads the unblurred frames first
         app.state.map_rebuild_task.add_done_callback(lambda _: app.state.ingest._blur_later(folder))
+    from basir.rebuild.walk import is_posed
+
+    if is_posed(folder):  # docs/61: the robot's frames are fused at its own poses, no VGGT (16 s for 231 frames)
+        return 1.5 + frames / 1000
     return 2 + frames / FRAMES_PER_BUILD_MINUTE  # + loading the detector, SAM 2 and SigLIP for the objects
 
 

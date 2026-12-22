@@ -1,0 +1,3 @@
+# The sim image needs only this one file; above all keep sim/.robot-config (the pairing token) out of it.
+*
+!ros/deps.sh

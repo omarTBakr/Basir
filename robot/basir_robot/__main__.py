@@ -58,7 +58,7 @@ def make_camera(spec: str, width: int, height: int, fps: int, ros: Any = None) -
     raise SystemExit(f"no camera at {spec}")
 
 
-def make_pose(kind: str, world: str, sim_time: bool = False) -> PoseSource:
+def make_pose(kind: str, world: str, sim_time: bool = False, camera_latency_s: float = 0.0) -> PoseSource:
     if kind == "none":
         return NoPose()
     if kind == "fixed":  # a bench test: camera 0.6 m up, looking along the map's x axis
@@ -68,7 +68,7 @@ def make_pose(kind: str, world: str, sim_time: bool = False) -> PoseSource:
     if kind == "ros":
         from basir_robot.ros_pose import RosLink  # needs rclpy (ROS 2 on the Pi, or the simulator's container)
 
-        return RosLink(world=world, sim_time=sim_time)
+        return RosLink(world=world, sim_time=sim_time, camera_latency_s=camera_latency_s)
     raise SystemExit(f"unknown pose source {kind}")
 
 
@@ -89,6 +89,12 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--pose", choices=["none", "fixed", "ros"], default="none")
     p.add_argument("--world", default="robot-map", help="the world name of the robot's map poses")
     p.add_argument("--sim-time", action="store_true", help="use the simulator's clock for ROS (Gazebo only)")
+    p.add_argument(
+        "--camera-latency",
+        type=float,
+        default=None,
+        help="seconds between the picture and the grab, for its pose (default 0.08 for a USB camera, 0 for ros:)",
+    )
     p.add_argument("--web-port", type=int, default=8090, help="the robot screen helper on localhost")
     p.add_argument("--config", type=Path, default=CONFIG_DIR)
     p.add_argument("-v", "--verbose", action="store_true")
@@ -101,7 +107,10 @@ async def run(args: argparse.Namespace) -> int:
         print("Not paired yet: run with --pair https://<laptop>:18001", file=sys.stderr)
         return 2
     width, height = (int(v) for v in args.size.lower().split("x"))
-    pose = make_pose(args.pose, args.world, args.sim_time)
+    latency = args.camera_latency
+    if latency is None:
+        latency = 0.0 if args.camera.startswith("ros:") else 0.08
+    pose = make_pose(args.pose, args.world, args.sim_time, latency)
     ros: Any = pose if args.pose == "ros" else None
     camera = make_camera(args.camera, width, height, args.camera_fps, ros)
     streamer = Streamer(
@@ -126,12 +135,38 @@ async def run(args: argparse.Namespace) -> int:
             "pose": pose.status(),
             "link": streamer.telemetry.public(),
             "map": {"available": bool(ros is not None and ros.map_available())},
+            "obstacles": {
+                "sets": streamer.obstacle_sets,
+                "points": getattr(ros, "obstacle_points", 0),
+                "depth_scale_measured": streamer.depth_scale_ok,
+            },
         }
 
     loop = asyncio.get_running_loop()
 
     async def control(message: dict[str, Any]) -> bool:
-        """The screen's control messages: a scan also starts or stops the robot's driving (docs/60)."""
+        """The screen's control messages: a scan also starts or stops the robot's driving (docs/60); `pantilt`
+        moves the camera from the Camera tab and stays on the robot (docs/61)."""
+        if message.get("type") == "pantilt":
+            if ros is None:
+                return False
+            pan, tilt = ros.pantilt_target
+            if message.get("centre"):
+                pan, tilt = 0.0, 0.0
+            pan = float(message.get("pan", pan)) + float(message.get("pan_by", 0.0))
+            tilt = float(message.get("tilt", tilt)) + float(message.get("tilt_by", 0.0))
+            ros.aim(pan, tilt)
+            return True
+        if message.get("type") == "goto":  # "take me to it": the laptop says where, the robot drives (docs/61)
+            q = message.get("q")
+            if ros is None or not isinstance(q, str) or not q.strip():
+                return False
+            return await streamer.send_control({"type": "locate", "q": q.strip()})
+        if message.get("type") == "goto_stop":
+            if ros is None:
+                return False
+            ros.stop_scan()
+            return True
         if ros is not None and message.get("type") == "scan":
             if message.get("on"):
                 ros.start_scan()
@@ -148,6 +183,49 @@ async def run(args: argparse.Namespace) -> int:
                 asyncio.run_coroutine_threadsafe(streamer.send_control({"type": "scan", "on": False}), loop)
 
         ros.on_scan_state = scan_state
+        streamer.on_obstacles = ros.publish_obstacles  # docs/61: the laptop's low obstacles -> Nav2
+
+        def located(reply: dict[str, Any]) -> None:
+            if reply.get("found") and reply.get("position"):
+                ros.goto(reply["position"], str(reply.get("label") or reply.get("q") or ""))
+
+        streamer.handlers["located"] = located
+        measured = {"scan": False}
+
+        def scan_state_and_scale(state: dict[str, Any]) -> None:
+            scan_state(state)
+            if state.get("state") == "looking" and not measured["scan"]:
+                measured["scan"] = True  # once per program run: the first stop's level, centred view
+                asyncio.run_coroutine_threadsafe(measure_depth_scale(), loop)
+            elif state.get("state") in ("done", "failed", "stopped"):
+                measured["scan"] = streamer.depth_scale_ok
+
+        ros.on_scan_state = scan_state_and_scale
+
+        async def measure_depth_scale() -> None:
+            """Send the LiDAR scan projected into the camera image once the camera is level and centred; the laptop
+            measures its depth scale on the next frame (docs/61)."""
+            for _ in range(30):
+                now = ros.pantilt_now
+                if now is None or (abs(now[0]) < 0.03 and abs(now[1]) < 0.03):
+                    break
+                await asyncio.sleep(0.2)
+            await asyncio.sleep(0.6)  # settled
+            shot = camera.latest()
+            if shot is None:
+                return
+            points = ros.lidar_points(streamer.frame_intrinsics(shot.width, shot.height))
+            if points is None or len(points) < 20:
+                streamer.telemetry.last_error = "depth scale: too few LiDAR points in the camera's view"
+                return
+            await streamer.send_control(
+                {
+                    "type": "lidar_scale",
+                    "image_size": [shot.width, shot.height],
+                    "points": np.round(points[:: max(1, len(points) // 400)], 3).tolist(),
+                }
+            )
+
     web = RobotWeb(
         camera,
         status,

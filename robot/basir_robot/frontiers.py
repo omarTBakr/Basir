@@ -172,3 +172,20 @@ def approach_pose(
         return robot_x, robot_y, yaw
     k = (distance - standoff_m) / distance
     return robot_x + dx * k, robot_y + dy * k, yaw
+
+
+def aim_at(
+    object_xyz: tuple[float, float, float],
+    robot: tuple[float, float, float],
+    camera_height_m: float = 0.62,
+    pan_limit: float = math.pi / 2,
+    tilt_range: tuple[float, float] = (-0.6, 0.9),
+) -> tuple[float, float]:
+    """Pan and tilt (radians; a positive tilt looks down) that point the camera at an object from the robot's pose
+    (x, y, yaw), the pan axis taken as the robot's centre."""
+    ox, oy, oz = object_xyz
+    x, y, yaw = robot
+    bearing = math.atan2(oy - y, ox - x) - yaw
+    bearing = math.atan2(math.sin(bearing), math.cos(bearing))
+    tilt = math.atan2(camera_height_m - oz, max(0.1, math.hypot(ox - x, oy - y)))
+    return max(-pan_limit, min(pan_limit, bearing)), max(tilt_range[0], min(tilt_range[1], tilt))

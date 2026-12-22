@@ -5,7 +5,7 @@
 //   GET  helper/status     camera, link to the laptop, pose source, scan replies (polled every second)
 //   GET  helper/feed.mjpg  the raw camera, so the Camera tab works while the laptop is away
 //   GET  helper/link       the robot's device id and token, for the voice socket below
-//   POST helper/control    a control message the robot program forwards on its stream socket (scan start/stop)
+//   POST helper/control    scan start/stop (forwarded on the robot's stream socket) and pantilt (kept on the robot)
 // Voice and typed questions go straight to the laptop: /ws/ask/<device>, the phone's Ask socket, through the shared
 // /static/ask/voice.js. The answer plays on the screen's own speaker (HDMI audio).
 
@@ -68,6 +68,9 @@ function render() {
   set("p-src", pose.source || "–");
   set("p-count", `${s.link.posed} / ${s.link.unposed}`);
   set("scan-sent", num(s.link.sent));
+  const pt = pose.pantilt;
+  const deg = (r) => `${Math.round((r * 180) / Math.PI)}°`;
+  set("c-aim", pt ? (pt.now ? `${deg(pt.now[0])} / ${deg(pt.now[1])}` : `${deg(pt.target[0])} / ${deg(pt.target[1])} (asked)`) : "–");
   set("c-err", [s.camera.error, s.link.last_error, s.link.closed_reason, pose.last_error].filter(Boolean).join(" · "));
   for (const reply of s.link.replies || []) onReply(reply);
 }
@@ -76,7 +79,12 @@ let seenReplies = 0;
 function onReply(reply) {
   if (!reply.at || reply.at <= seenReplies) return;
   seenReplies = reply.at;
-  if (reply.type === "scan_progress") {
+  if (reply.type === "located" && !reply.found) {
+    set("state", reply.message || "I don't know where that is on the robot's map.");
+  } else if (reply.type === "robot_scan" && reply.goto !== undefined && GOTO_TEXT[reply.state]) {
+    set("state", GOTO_TEXT[reply.state](reply));
+    $("go-stop").hidden = reply.state !== "going";
+  } else if (reply.type === "scan_progress") {
     set("scan-covered", `${Math.round((reply.covered || 0) * 100)} %`);
   } else if (reply.type === "scan") {
     if (reply.state === "building") { scanning = false; set("scan-text", `Building the room: about ${Math.round(reply.minutes || 0)} minutes.`); }
@@ -120,6 +128,15 @@ $("scan-start").addEventListener("click", async () => {
 $("scan-stop").addEventListener("click", async () => {
   await control({ type: "scan", on: false });
 });
+
+// ---- Camera: pan/tilt for debugging (the robot clamps to its calibrated limits) ----
+for (const b of document.querySelectorAll(".aim button")) {
+  b.addEventListener("click", async () => {
+    const message = b.dataset.centre ? { type: "pantilt", centre: true }
+      : { type: "pantilt", pan_by: Number(b.dataset.pan || 0), tilt_by: Number(b.dataset.tilt || 0) };
+    if (!(await control(message))) set("c-err", "The robot did not move the camera: is ROS running?");
+  });
+}
 
 async function pollBuild() {  // the laptop's room build (the phone's waiting page reads the same)
   try {
@@ -210,13 +227,30 @@ function onEvent(e) {
   }
 }
 
+let lastPhrase = "";
 function showSighting(e) {
+  lastPhrase = e.phrase_en || e.phrase || "";
   const where = e.directions ? ` · ${e.directions}` : "";
   set("sighting-text", `${e.phrase || ""} · seen ${e.seen || ""}${where}`);
   if (e.image) $("sighting-img").src = e.image;
   $("sighting-img").hidden = !e.image;
   $("sighting").hidden = false;
 }
+
+// "Take me there" (docs/61): the robot asks the laptop where it is on the robot's map and drives in front of it
+$("go").addEventListener("click", async () => {
+  if (!lastPhrase) return;
+  set("state", `Asking where the ${lastPhrase} is…`);
+  if (!(await control({ type: "goto", q: lastPhrase }))) set("state", "The robot is not connected to the laptop.");
+});
+$("go-stop").addEventListener("click", () => control({ type: "goto_stop" }));
+const GOTO_TEXT = {
+  going: (r) => `Driving to the ${r.goto}…`,
+  arrived: (r) => `Here is the ${r.goto}.`,
+  unreachable: (r) => `I can't get to the ${r.goto}: ${r.why || "no way there"}.`,
+  stopped: () => "Stopped.",
+  busy: () => "The robot is busy scanning.",
+};
 
 async function startTalk(ev) {
   ev.preventDefault();

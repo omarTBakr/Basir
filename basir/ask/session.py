@@ -557,6 +557,7 @@ class AskSession:
         event: dict[str, Any] = {
             "type": "sighting",
             "phrase": result.phrase,
+            "phrase_en": result.phrase_en,  # what the robot's "take me there" asks for (docs/61)
             "seen": best.seen,
             "seen_s_ago": best.seen_seconds_ago,
             "device": best.device,

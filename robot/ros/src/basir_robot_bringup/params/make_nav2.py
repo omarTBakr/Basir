@@ -7,6 +7,15 @@
 Changes: base_footprint as the robot frame (no wheel odometry: the EKF's odom), a 0.24 m radius (0.32 m body,
 wheels 0.36 m apart outside), slow speeds for a home (0.35 m/s, 1.5 rad/s; the motors give ~0.48 m/s), the
 Smac 2D planner, Regulated Pure Pursuit with in-place turns, and the obstacle layers fed by the LD06 /scan.
+
+Camera obstacles (docs/61): a second obstacle layer, `camera_layer`, takes /camera_obstacles. These are the points
+the laptop found 4-30 cm above the floor in the tilted camera's depth, below the LiDAR plane.
+- It is a layer of its own because an obstacle layer clears with every clearing source over the whole 2D grid. The
+  LiDAR's rays pass over a coffee table, so in a shared layer they would erase the table at once.
+- The camera only marks:
+  - in the rolling local costmap its marks leave with the window;
+  - in the global costmap they stay for the run, as furniture does.
+- No Collision Monitor source: a camera source that goes quiet (the laptop busy building) would stop the robot.
 """
 
 import sys
@@ -67,6 +76,26 @@ def patch(p: dict) -> dict:
         # a steep fall-off: with the default 3.0 the whole of a 1 m doorway cost so much that MPPI crept through
         # it at 3 cm/s and the progress check gave up (sim, 2026-12-22)
         c["inflation_layer"].update({"inflation_radius": 0.55, "cost_scaling_factor": 10.0})
+        c["camera_layer"] = {
+            "plugin": "nav2_costmap_2d::ObstacleLayer",
+            "enabled": True,
+            "observation_sources": "camera",
+            "camera": {
+                "topic": "/camera_obstacles",
+                "data_type": "PointCloud2",
+                "marking": True,
+                "clearing": False,
+                "min_obstacle_height": 0.03,
+                "max_obstacle_height": 0.31,
+                "obstacle_max_range": 4.0,  # from the robot; the laptop already limits it to 2.5 m from the camera
+                "obstacle_min_range": 0.0,
+                "observation_persistence": 0.0,
+                "expected_update_rate": 0.0,
+                "inf_is_valid": False,
+            },
+        }
+        plugins = c["plugins"]
+        plugins.insert(plugins.index("inflation_layer"), "camera_layer")
     p["planner_server"]["ros__parameters"]["GridBased"] = {
         "plugin": "nav2_smac_planner::SmacPlanner2D",
         "tolerance": 0.25,

@@ -69,6 +69,7 @@
     .sighting { display: grid; grid-template-columns: 1fr; gap: var(--space-2); min-height: 0; }
     .sighting img { max-width: 100%; max-height: 300px; object-fit: contain; border-radius: var(--radius);
       background: var(--surface-2); }
+    .go-row { display: flex; gap: var(--space-2); }
     #state { font-size: var(--text-sm); color: var(--muted); text-align: center; }
     /* Camera */
     #tab-camera { grid-template-columns: 1fr 280px; }
@@ -79,6 +80,10 @@
     .cam-side { overflow-y: auto; }
     .cam-side h3 { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-sm); color: var(--muted);
       text-transform: uppercase; letter-spacing: 0.04em; }
+    .aim { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-1); margin: var(--space-1) 0; }
+    .aim button { min-height: 56px; border: 0; border-radius: var(--radius); background: var(--surface-2);
+      color: var(--text); font: inherit; font-size: var(--text-lg); cursor: pointer; }
+    .aim button.mid { font-size: var(--text-sm); font-weight: 600; }
     .err { color: var(--danger, #ef4444); font-size: var(--text-sm); word-break: break-word; }
   </style>
 </head>
@@ -133,7 +138,8 @@
       <div class="card answer">
         <div id="heard" class="muted" dir="auto"></div>
         <div id="answer" dir="auto" aria-live="polite">Ask where something is. Basir answers out loud.</div>
-        <div class="sighting" id="sighting" hidden><img id="sighting-img" alt="Where it was seen"><div id="sighting-text" class="muted" dir="auto"></div></div>
+        <div class="sighting" id="sighting" hidden><img id="sighting-img" alt="Where it was seen"><div id="sighting-text" class="muted" dir="auto"></div>
+          <div class="go-row"><button class="big primary" id="go">Take me there</button><button class="big" id="go-stop" hidden>Stop</button></div></div>
       </div>
     </section>
     <section class="tab" id="tab-camera" role="tabpanel" aria-labelledby="b-camera">
@@ -144,6 +150,13 @@
         <div class="stat"><span>Rate</span><b id="c-fps">–</b></div>
         <div class="stat"><span>Size</span><b id="c-size">–</b></div>
         <div class="stat"><span>Calibrated</span><b id="c-cal">–</b></div>
+        <h3>Pan / tilt</h3>
+        <div class="aim" role="group" aria-label="Point the camera">
+          <span></span><button data-tilt="-0.15" aria-label="Tilt up">▲</button><span></span>
+          <button data-pan="0.15" aria-label="Pan left">◀</button><button class="mid" data-centre="1">Centre</button><button data-pan="-0.15" aria-label="Pan right">▶</button>
+          <span></span><button data-tilt="0.15" aria-label="Tilt down">▼</button><span></span>
+        </div>
+        <div class="stat"><span>Pan / tilt</span><b id="c-aim">–</b></div>
         <h3>Laptop link</h3>
         <div class="stat"><span>Sending</span><b id="l-fps">–</b></div>
         <div class="stat"><span>Sent / answered</span><b id="l-sent">–</b></div>

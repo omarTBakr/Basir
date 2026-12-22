@@ -128,3 +128,35 @@ def test_robot_page_is_served(lan_server: LanServer) -> None:
     script = httpx.get(f"{lan_server.phone_url}/robot/robot.js", timeout=5)
     assert script.status_code == 200 and "createAsk" in script.text
     assert script.headers["cache-control"] == "no-cache"
+
+
+def test_lidar_scale_message_before_frames_is_refused(lan_server: LanServer) -> None:
+    state = lan_server.console.state.ingest
+    token = state.tokens.create("robot-2")
+    ws_url = lan_server.phone_url.replace("http", "ws")
+    with connect(f"{ws_url}/ws/stream/robot-2") as ws:
+        ws.send(json.dumps({"type": "auth", "token": token}))
+        ws.send(json.dumps({"type": "lidar_scale", "points": [[1, 2, 3]], "image_size": [64, 48]}))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            body = json.loads(ws.recv(timeout=5))
+            if body.get("type") == "lidar_scale":
+                assert body == {"type": "lidar_scale", "ok": False, "why": "no posed frames yet"}
+                return
+        raise AssertionError("no lidar_scale reply")
+
+
+def test_locate_refuses_an_empty_name(lan_server: LanServer) -> None:
+    state = lan_server.console.state.ingest
+    token = state.tokens.create("robot-3")
+    ws_url = lan_server.phone_url.replace("http", "ws")
+    with connect(f"{ws_url}/ws/stream/robot-3") as ws:
+        ws.send(json.dumps({"type": "auth", "token": token}))
+        ws.send(json.dumps({"type": "locate", "q": "  "}))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            body = json.loads(ws.recv(timeout=5))
+            if body.get("type") == "located":
+                assert body["found"] is False and "name" in body["message"]
+                return
+        raise AssertionError("no located reply")

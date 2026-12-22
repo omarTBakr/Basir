@@ -9,7 +9,9 @@ services:
   sim:
     image: basir-robot-sim:jazzy
     restart: "no"
-    build: .
+    build:
+      context: ..
+      dockerfile: sim/Dockerfile
     network_mode: host
     ipc: host
     environment:
