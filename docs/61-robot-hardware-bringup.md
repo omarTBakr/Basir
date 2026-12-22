@@ -119,10 +119,12 @@ checks that the learnt fix drives them forward.
 - **Low obstacles:** the LD06 sees one plane at 32 cm. A coffee table, a shoe or a bag lower than that was invisible
   to it: the 25 cm table in the Gazebo home never reached the map. Now:
   1. the laptop already estimates depth for the robot's frames (Depth Anything V2 × the robot's depth scale);
-  2. `basir.api.posed.low_obstacles` keeps the points 4–30 cm above the floor, within 2.5 m. A 5 cm floor cell needs
-     two samples to count. This runs at most twice a second;
+  2. `basir.api.posed.low_obstacles` fits the floor in each frame (RANSAC), rescales that frame's depth so the floor
+     sits at the camera's known height, and keeps the points 5–30 cm above that floor, within 1.5 m. A 5 cm floor
+     cell needs three samples. This runs at most twice a second;
   3. the result goes back on the robot's socket as `{"type": "obstacles", "points": [...]}`;
-  4. the robot program publishes it as a PointCloud2 on `/camera_obstacles`;
+  4. the robot program publishes it as a PointCloud2 on `/camera_obstacles`, with every cell it marked in the last
+     10 minutes (a costmap reset or resize would otherwise lose a table the camera no longer sees);
   5. Nav2 takes it into a separate `camera_layer` in both costmaps.
   - The layer is separate because the LiDAR clears the cells its rays cross. Its rays pass *over* the table and would
     erase it.
@@ -133,14 +135,27 @@ checks that the learnt fix drives them forward.
     image (`basir_robot.pose.project_scan`) and sends them as `{"type": "lidar_scale", ...}`;
   - the laptop compares them with the next frame's depth (`lidar_scale_points`, the median ratio) and saves the scale
     like a phone's calibration.
-  - The scale has to be right: a depth 20 % short lifts the far floor into the obstacle band. A test covers exactly
-    that.
+  - The first version measured heights from z = 0 of the map. On a Gazebo scan the depth's floor, a few percent off in
+    scale and slightly bent, rose into the band everywhere: 146,519 obstacle points on empty floor over 255 tilted
+    frames. Measured from each frame's own fitted floor, within 1.5 m: 2,828, and 98.5 % of all points within 25 cm of
+    a real wall or piece of furniture. The coffee table was seen in 228 of the 255 frames. The floor fit's scale
+    (1.013) agreed with the LiDAR's.
+  - Those false points had filled the costmap: the scan before the fix failed 8 goals and could not drive home. The
+    next one took 1.6 min, explored 95 % and saved its map.
+  - With the robot beside the coffee table, all 45 of its cells were lethal in both costmaps. After a fresh scan
+    with the 10-minute memory (2.1 min, 3 stops), all 45 were still lethal in the global costmap when it ended.
 
 ## The room build from the robot's frames
-- **The robot's frames are fused at its own poses** (`basir.rebuild.walk.rebuild_posed`), with no VGGT.
+- **The robot's frames are fused at its own poses** (`basir.rebuild.walk.rebuild_posed`), with no VGGT, and only the
+  level look-around views. The tilted driving views are mostly floor, and a monocular floor bends slightly: with them
+  the free-space check gave 38 %, with only the level ones 10 %.
   - On the simulated home's plain walls, VGGT's chunks joined at scales from 0.45 to 1.34. Its camera path was 2.3 m
     (RMS) away from the robot's, so 82 % of the points violated free space, and the build took 243 s.
   - With the robot's poses, the same recording builds in **16 s** (fuse 0.6 s, mesh 12 s).
+  - **End to end in Gazebo** (2026-12-22), two scans: 1.6 and 2.1 min; rooms built from 37 and 70 level frames in
+    under 6 s with **8.6 %** and **18.2 %** violations (target ≤ 25 %); ready about 1.5 min after Done (most of it the
+    depth model and the object catalogue). It found
+    the green bottle (as "trash can") 0.2 m from where it stands and the coffee table (as "desk") 0.14 m off.
 - **Each frame's pose is looked up for the moment the picture was taken.** It used to be the newest one.
   - With the newest pose, frames taken while turning landed up to ~15° off. The check showed 35 % violations with
     all frames, against **6.7 %** with only the frames taken standing still (target ≤ 25 %).
@@ -148,6 +163,27 @@ checks that the learnt fix drives them forward.
     (`--camera-latency`).
 - The room keeps the robot's map, only turned +Y up: room (x, y, z) = map (x, z, −y), `POSED_TO_ROOM`. Objects found
   in the room are therefore in the robot's own coordinates for go-to.
+- **The robot's scan becomes the home room**, like a phone's scan: it replaces the home scan stored before (in the
+  Gazebo test it replaced the phone's, which was then built again from its recording). Disconnect the simulator's
+  robot from a laptop that keeps a real home.
+
+## Go-to ("Take me there" on the Find tab)
+- The robot asks the laptop for the thing (`{"type": "locate", "q": ...}`). The laptop answers from **the room built
+  from this robot's scan** first, turned back into the robot's map; only if that has none, from the memory's live
+  sightings in the robot's map.
+  - The memory's own search keeps to a device's own world, and the robot's is robot-map, so it never offered the
+    built room. In Gazebo the live sighting it gave was 1.7 m from the green bottle; the room's object 0.2 m.
+- The scan node drives to a point 0.6 m in front of it (then 0.9 m, 1.2 m if that is blocked) and points the camera at
+  it. In Gazebo it stopped 0.77 m from the bottle's position in the room (0.9 m stand-off: the bed was in the way)
+  with the camera turned to it.
+
+## Starting up
+- `slam_toolbox` is a lifecycle node. A short loop asks its state and sends configure or activate until it is
+  active. The event chain in slam_toolbox's own launch file missed a quick configure: no map, Nav2 gave up (one Gazebo
+  start in three). With the loop, 5 of 5 cold starts came up.
+- Start on the screen while ROS is still starting is refused with "The robot's navigation is still starting" (the
+  scan node is not listening yet) instead of being lost.
+- The saved map loads at the next start (`maps/home.posegraph`): in Gazebo the map was there at once, 7.1 × 5.1 m.
 
 ## Measure on the built robot
 Change these in `robot/ros/src/basir_robot_description/urdf/basir_robot.urdf.xacro` and run the installer again:
@@ -165,10 +201,13 @@ Change these in `robot/ros/src/basir_robot_description/urdf/basir_robot.urdf.xac
   - the wiring helper, IMU decoding and gyro offset.
 - `tests/test_robot_obstacles.py`:
   - a flat floor gives no obstacles; a low table is found where it stands;
-  - a wrong scale shows up;
+  - a depth 20 % short, a floor leaning sideways and a view with no floor give no false obstacles;
+  - remembered camera cells are republished, then forgotten after 10 minutes;
   - LiDAR projection and its scale;
   - the estimator sends obstacles and measures the scale.
-- `tests/test_rebuild_posed.py`: known poses fuse cleanly and turn to +Y up; a wrong view shows as violations.
+- `tests/test_rebuild_posed.py`: known poses fuse cleanly and turn to +Y up; a wrong view shows as violations; the
+  level views are kept; a recording whose first frame came before the first pose still counts as posed.
+- `tests/test_posed_frames.py`: the room object for go-to, turned back into the robot's map; a phone's room refused.
 - `tests/test_robot_selftest.py`: the self-test's decisions, the saved files, the kiosk's certificate pin.
 - **Without hardware, in the sim container:**
   - the real base node ran against a fake ESP32 and a fake I2C bus: 20 SPEED frames a second with the right side

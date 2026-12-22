@@ -74,9 +74,10 @@ Found and fixed on the way:
 
 ## Open
 
-- **The room build from the robot's frames.** Find whether the depth (the depth model on flat, untextured simulated
-  walls) or the pose convention breaks the free-space check, then build the room live from the known poses (TSDF
-  during the scan) so that Done takes under 30 s.
-- **Obstacles below the LiDAR plane** (the 25 cm coffee table) are invisible to the map and costmaps. On the real
-  robot, add the camera's depth or a bumper to the local costmap.
-- The go-to and search nodes; the LiDAR depth-scale message; the Pi setup scripts and `robot.launch.py`.
+- Done in [docs/61](61-robot-hardware-bringup.md): the room build from robot frames (fused at the robot's own poses,
+  8.6–18 % violations in Gazebo), obstacles below the LiDAR plane (the tilted camera's depth into a `camera_layer`),
+  the LiDAR depth scale, go-to, the Pi setup scripts, `robot.launch.py` and the guided self-test.
+  - The live TSDF during the scan is no longer needed: the posed build takes under 6 s.
+  - No Collision Monitor source for the camera: if the laptop went quiet, the robot would stop dead.
+- The search node (frontiers scored by how much the views look like the thing asked for).
+- Everything on the real robot: the measurements in docs/61, then the same tests as in Gazebo.

@@ -1,0 +1,98 @@
+@startuml
+!include ../_style.iuml
+title Robot navigation, pan/tilt and the self-test (as built, docs/60, docs/61)
+
+package "robot/basir_robot" {
+  class ServoConfig {
+    channel, min_rad, max_rad
+    centre_us, us_per_rad, direction
+    clamp(radians)
+    pulse_us(radians)
+  }
+  class PanTiltConfig {
+    pan, tilt : ServoConfig
+    max_speed_rad_s = 1.5
+    settle_s = 0.25
+    load(path) / save(path)
+  }
+  interface PwmOut {
+    pulse(channel, us)
+    off(channel)
+  }
+  class Pca9685 {
+    50 Hz, prescale 121
+  }
+  class PanTilt {
+    aim(pan, tilt)
+    step(dt)
+    angles
+    settled
+    relax()
+  }
+  class "selftest" as selftest <<module>> {
+    step_esp32 / imu / lidar / camera
+    step_servos / wheels / link
+    imu_upright(), yaw_rate_sign()
+    lidar_yaw(), wiring()
+    writes base.yaml, robot.env, selftest.json
+  }
+  class RosLink {
+    locate(taken) : pose at capture time
+    aim(pan, tilt)
+    publish_obstacles(points)
+    lidar_points(intrinsics)
+    goto(position, label)
+  }
+  class "frontiers" as frontiers <<module>> {
+    find_frontiers(), choose()
+    approach_pose(), aim_at()
+  }
+}
+
+package "robot/ros basir_robot_nav" {
+  class Base <<Node>> {
+    port, track_m, max_speed_mps
+    invert_left/right, swap_sides
+    imu_mount_yaw, pantilt_config
+    /cmd_vel -> ESP32 SPEED frames
+    /imu (gyro bias removed)
+    /joint_states, /pantilt/settled
+    stop()
+  }
+  class Scan <<Node>> {
+    look_hold_s, drive_tilt, map_file
+    /basir/scan_cmd, /basir/goto
+    _look_around(): 5 level + 3 low
+    _drive_look() every 0.5 s
+    _goto(): standoff 0.6/0.9/1.2 m
+    _save_map()
+  }
+}
+
+package "basir/api" {
+  class PosedDepthEstimator {
+    on_scale
+    measure_lidar(), take_replies()
+    obstacle_sets
+  }
+  class "posed" as posed <<module>> {
+    floor_plane() (RANSAC)
+    low_obstacles()
+    lidar_scale_points()
+    robot_goal()
+  }
+}
+
+PanTiltConfig *-- "2" ServoConfig
+PanTilt --> PanTiltConfig
+PanTilt --> PwmOut
+Pca9685 ..|> PwmOut
+Base *-- PanTilt
+Base --> Pca9685
+Scan ..> frontiers
+Scan ..> Base : /pan_cmd /tilt_cmd /cmd_vel (via Nav2)
+selftest ..> Base : parameters
+RosLink ..> Scan : /basir/goto
+PosedDepthEstimator ..> posed
+RosLink ..> PosedDepthEstimator : obstacles / lidar_scale over the socket
+@enduml
