@@ -313,14 +313,14 @@ class RosLink:
     def search_ready(self) -> bool:
         return bool(self._search.get_subscription_count())
 
-    def search(self, label: str, target: list[float] | None = None) -> bool:
-        """Look for something (docs/61), or with `target` (map frame) make sure where a remembered one is and go to
-        it; False while no scan node listens yet."""
+    def search(self, label: str, target: list[float] | None = None, seen_from: list[float] | None = None) -> bool:
+        """Look for something (docs/61), or with `target` (map frame, seen from the camera at `seen_from`) make sure
+        where a remembered one is and go to it; False while no scan node listens yet."""
         from std_msgs.msg import String
 
         if self._search.get_subscription_count() == 0:
             return False
-        self._search.publish(String(data=json.dumps({"label": label, "target": target})))
+        self._search.publish(String(data=json.dumps({"label": label, "target": target, "from": seen_from})))
         return True
 
     def search_hint(self, hint: dict[str, Any]) -> None:

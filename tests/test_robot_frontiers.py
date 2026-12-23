@@ -13,6 +13,9 @@ from basir_robot.frontiers import (
     explored_share,
     find_frontiers,
     frontier_mask,
+    height_at,
+    side_viewpoints,
+    triangulate,
     unvisited,
     view_gains,
     viewpoints,
@@ -126,3 +129,34 @@ def test_view_gains_ignore_noise_and_far_points() -> None:
     assert view_gains([p], [View(0, 0, 0, 0.100), View(0, 0, math.pi, 0.105)]) == [0.0]  # spread under 0.02
     assert view_gains([Frontier(9.0, 0.0, 0.0, 1)], [View(0, 0, 0, 0.2), View(0, 0, math.pi, 0.0)]) == [0.0]
     assert view_gains([p], []) == [0.0]
+
+
+def test_triangulate_finds_the_thing_whatever_the_distances_said() -> None:
+    truth = (1.2, 1.9)
+    # seen from the start with a distance 3x too short, then from the side with one too long: the bearings are right
+    a = (0.0, 0.0, 0.0 + 0.33 * 1.2, 0.0 + 0.33 * 1.9)
+    b = (2.4, 1.0, 2.4 + 1.6 * (1.2 - 2.4), 1.0 + 1.6 * (1.9 - 1.0))
+    x, y = triangulate([a, b]) or (0.0, 0.0)
+    assert math.hypot(x - truth[0], y - truth[1]) < 1e-6
+
+
+def test_triangulate_refuses_parallel_or_behind() -> None:
+    assert triangulate([(0, 0, 1, 0)]) is None
+    assert triangulate([(0, 0, 1, 0), (0, 0.1, 2, 0.1)]) is None  # the same direction: no crossing
+    assert triangulate([(0, 0, 1, 0), (2, -1, 2, -2)]) is None  # crossing behind the second camera
+
+
+def test_side_viewpoints_face_the_target_from_either_side() -> None:
+    places = side_viewpoints((1.0, 0.0), (0.0, 0.0), radius_m=1.0, turn=math.pi / 2)
+    assert len(places) == 2
+    for x, y, yaw in places:
+        assert abs(math.hypot(x - 1.0, y) - 1.0) < 1e-9
+        assert abs(math.atan2(-y, 1.0 - x) - yaw) < 1e-9
+    assert sorted(round(p[1], 6) for p in places) == [-1.0, 1.0]
+
+
+def test_height_at_follows_the_seen_angle() -> None:
+    # a ball (z 0.12) 2.29 m away seen from a camera at 0.605 m, its distance estimated 0.78 m
+    k = 0.78 / 2.29
+    estimate = (2.29 * k, 0.0, 0.605 + (0.12 - 0.605) * k)
+    assert abs(height_at((0.0, 0.0, 0.605), estimate, (2.29, 0.0)) - 0.12) < 1e-9

@@ -27,9 +27,10 @@ class FakeRos:
     def goto(self, position: list[float], label: str) -> None:
         self.gotos.append((position, label))
 
-    def search(self, label: str, target: list[float] | None = None) -> bool:
+    def search(self, label: str, target: list[float] | None = None, seen_from: list[float] | None = None) -> bool:
         if self.listening:
             self.searches.append((label, target))
+            self.seen_from = seen_from
         return self.listening
 
     def search_hint(self, hint: dict[str, Any]) -> None:
@@ -64,9 +65,20 @@ def test_a_remembered_thing_is_made_sure_of_without_searching() -> None:
     assert asyncio.run(relay.start(" keys "))
     assert sent == [{"type": "locate", "q": "keys", "sure": True}]
     assert (
-        relay.located({"type": "located", "q": "keys", "found": True, "position": [1, 2, 0.3], "label": "keys"}) is None
+        relay.located(
+            {
+                "type": "located",
+                "q": "keys",
+                "found": True,
+                "position": [1, 2, 0.3],
+                "label": "keys",
+                "from": [0, 0, 0.6],
+            }
+        )
+        is None
     )
     assert ros.searches == [("keys", [1.0, 2.0, 0.3])] and ros.gotos == []  # the scan node closes in on it
+    assert ros.seen_from == [0, 0, 0.6]
     relay.located({"type": "located", "q": "cup", "found": True, "position": [3, 1, 0.8], "label": "cup"})
     assert ros.gotos == [([3, 1, 0.8], "cup")]  # "Take me there": straight to it
 
@@ -107,10 +119,19 @@ def test_a_stops_views_go_to_the_laptop_and_its_answer_to_ros() -> None:
     assert base64.b64decode(message["views"][0]["jpeg"]) == JPEG
     assert relay.views == []
     relay.answered({"type": "search_look", "q": "keys", "found": False, "scores": [[1.0, 2.0, 0.0, 0.11]]})
-    relay.answered({"type": "search_look", "q": "keys", "found": True, "position": [3, 4, 0.5], "label": "keys"})
+    relay.answered(
+        {
+            "type": "search_look",
+            "q": "keys",
+            "found": True,
+            "position": [3, 4, 0.5],
+            "label": "keys",
+            "from": [1, 2, 0.6],
+        }
+    )
     assert ros.hints == [
         {"scores": [[1.0, 2.0, 0.0, 0.11]], "found": None},
-        {"scores": [], "found": {"x": 3.0, "y": 4.0, "z": 0.5, "label": "keys"}},
+        {"scores": [], "found": {"x": 3.0, "y": 4.0, "z": 0.5, "label": "keys", "from": [1.0, 2.0, 0.6]}},
     ]
 
 
@@ -179,11 +200,14 @@ def test_search_look_scores_each_view_against_the_thing() -> None:
 def test_search_look_reports_a_sighting_on_the_robots_map() -> None:
     from basir.api.ingest import _search_look
 
-    seen = SimpleNamespace(position=(3.0, 4.0, 0.5), world="robot-map", session="robot-1_x", seen="just now")
+    seen = SimpleNamespace(
+        position=(3.0, 4.0, 0.5), world="robot-map", session="robot-1_x", seen="just now", seen_from=[1, 2, 0.6]
+    )
     state = SimpleNamespace(poses={"robot-1": SimpleNamespace(world="robot-map")})
     body = {"type": "search_look", "q": "keys", "views": _views()}
     reply = asyncio.run(_search_look(_socket(FakeLocator([seen])), state, "robot-1", body))  # type: ignore[arg-type]
     assert reply["found"] is True and reply["position"] == [3.0, 4.0, 0.5] and reply["label"] == "keys"
+    assert reply["from"] == [1.0, 2.0, 0.6]
     doubtful = FakeLocator([seen], checked="unsure")  # the picture check doubted it: keep looking
     reply = asyncio.run(_search_look(_socket(doubtful), state, "robot-1", body))  # type: ignore[arg-type]
     assert reply["found"] is False and len(reply["scores"]) == 2

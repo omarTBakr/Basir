@@ -48,6 +48,9 @@ from basir_robot.frontiers import (
     choose,
     explored_share,
     find_frontiers,
+    height_at,
+    side_viewpoints,
+    triangulate,
     unvisited,
     view_gains,
     viewpoints,
@@ -71,8 +74,15 @@ PAN_ANGLES = (0.0, -1.2, -0.6, 0.6, 1.2)  # looked at level in this order at eac
 LOW_PANS = (0.6, 0.0, -0.6)  # then at `drive_tilt`: the floor and low tables
 DRIVE_PAN_LIMIT = 0.6  # while driving the camera turns at most this far toward the goal
 CLOSE_IN_STANDOFF_M = 1.2  # a found thing is looked at again from about this far
-CLOSE_IN_AGREE_M = 0.5  # two estimates this close: that is where it is
 CLOSE_IN_TRIES = 3
+CAMERA_HEIGHT_M = 0.62  # when the laptop does not say where the camera stood
+
+
+def _xyz(value: object) -> tuple[float, float, float] | None:
+    """[x, y, z] from a JSON message, or None."""
+    if not isinstance(value, list | tuple) or len(value) < 3:
+        return None
+    return float(value[0]), float(value[1]), float(value[2])
 
 
 def _yaw(q: object) -> float:
@@ -145,12 +155,13 @@ class Scan(Node):
         self.worker.start()
 
     def _on_search(self, msg: String) -> None:
-        known = None
+        known = known_from = None
         try:
             body = json.loads(msg.data)
             label = str(body["label"]).strip()
             if body.get("target") is not None:
-                known = tuple(float(v) for v in body["target"][:3])
+                known = _xyz(body["target"])
+                known_from = _xyz(body.get("from"))
         except (ValueError, KeyError, TypeError, IndexError):
             label = ""
         if not label:
@@ -160,7 +171,7 @@ class Scan(Node):
             self._say("busy", search=label)
             return
         self.stop_flag.clear()
-        self.worker = threading.Thread(target=self._search, args=(label, known), daemon=True)
+        self.worker = threading.Thread(target=self._search, args=(label, known, known_from), daemon=True)
         self.worker.start()
 
     def _on_hint(self, msg: String) -> None:
@@ -327,21 +338,30 @@ class Scan(Node):
         return self.hint
 
     def _close_in(
-        self, label: str, target: tuple[float, float, float]
+        self, label: str, target: tuple[float, float, float], seen_from: tuple[float, float, float] | None = None
     ) -> tuple[tuple[float, float, float], bool] | None:
-        """Where the thing really is: drive towards the estimate, look at it again from nearer, until two estimates
-        agree within `CLOSE_IN_AGREE_M`. The bearing of a find is good, its distance from monocular depth is not: in
-        the Gazebo home a red ball 2.3 m away behind a coffee table took the table's depth and was placed 0.8 m
-        away (2026-12-23). Near views are much better. Returns the place and whether a look from here saw it; None
-        when stopped."""
+        """Where the thing really is. The bearing of a find is good, its distance (monocular depth) is not: in the
+        Gazebo home a red ball 2.3 m away behind a coffee table took the table's depth and was placed 0.7 m away,
+        the same again when looked at from the same spot (2026-12-23). So it is looked at again from somewhere else,
+        nearer first when it is far, then from the side, and the place is where the bearing lines cross
+        (`triangulate`). Returns the place and whether a look here saw it; None when stopped."""
+        rays: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        if seen_from is not None:
+            rays.append((seen_from, target))
         seen = False
-        for _ in range(CLOSE_IN_TRIES):
+        for attempt in range(CLOSE_IN_TRIES):
             robot = self._robot()
             if robot is None or self.stop_flag.is_set():
                 break
-            if math.hypot(target[0] - robot[0], target[1] - robot[1]) > CLOSE_IN_STANDOFF_M + 0.3:
-                x, y, yaw = approach_pose(target[0], target[1], robot[0], robot[1], CLOSE_IN_STANDOFF_M)
-                if not self._go(x, y, yaw) and self.stop_flag.is_set():
+            far = math.hypot(target[0] - robot[0], target[1] - robot[1]) > CLOSE_IN_STANDOFF_M + 0.3
+            if attempt == 0 and far:
+                places = [approach_pose(target[0], target[1], robot[0], robot[1], CLOSE_IN_STANDOFF_M)]
+            else:  # a new bearing on it
+                places = side_viewpoints((target[0], target[1]), (robot[0], robot[1]), CLOSE_IN_STANDOFF_M)
+            for x, y, yaw in places:
+                if self._go(x, y, yaw):
+                    break
+                if self.stop_flag.is_set():
                     return None
             here = self._robot() or robot
             pan, tilt = aim_at(target, here)
@@ -353,16 +373,26 @@ class Scan(Node):
                 return None
             found = (hint or {}).get("found")
             if not found:
-                break  # not seen from here: keep the last estimate
+                continue  # not seen from here: another side
             seen = True
             new = (float(found["x"]), float(found["y"]), float(found.get("z", 0.0)))
-            moved = math.hypot(new[0] - target[0], new[1] - target[1])
+            camera = found.get("from") or [here[0], here[1], CAMERA_HEIGHT_M]
+            rays.append(((float(camera[0]), float(camera[1]), float(camera[2])), new))
             target = new
-            if moved < CLOSE_IN_AGREE_M:
+            crossed = triangulate([(f[0], f[1], e[0], e[1]) for f, e in rays])
+            if crossed is not None:
+                z = height_at(rays[-1][0], rays[-1][1], crossed)
+                target = (crossed[0], crossed[1], max(0.0, z))
+                self.get_logger().info(f"search: {label} triangulated at {target} from {len(rays)} looks")
                 break
         return target, seen
 
-    def _search(self, label: str, known: tuple[float, float, float] | None = None) -> None:
+    def _search(
+        self,
+        label: str,
+        known: tuple[float, float, float] | None = None,
+        known_from: tuple[float, float, float] | None = None,
+    ) -> None:
         """Drive to the most promising unvisited place, look round, ask the laptop; until it sees the thing, nothing
         is left to visit, or the time is up (docs/61)."""
         self.stops = 0
@@ -376,7 +406,7 @@ class Scan(Node):
         views: list[View] = []
         refused = 0
         at_stop = True  # look from where it stands first
-        if known is not None and self._found(label, known, label, remembered=True):
+        if known is not None and self._found(label, known, label, remembered=True, seen_from=known_from):
             return  # the laptop remembered it and a nearer look agreed
         while not self.stop_flag.is_set() and time.monotonic() < deadline:
             robot = self._robot()
@@ -391,7 +421,7 @@ class Scan(Node):
                 found = (hint or {}).get("found")
                 if found:
                     target = (float(found["x"]), float(found["y"]), float(found.get("z", 0.0)))
-                    self._found(label, target, str(found.get("label") or label))
+                    self._found(label, target, str(found.get("label") or label), seen_from=_xyz(found.get("from")))
                     return
                 for row in (hint or {}).get("scores") or []:
                     try:
@@ -424,11 +454,18 @@ class Scan(Node):
             return
         self._say("not_found", search=label, why="I ran out of time")
 
-    def _found(self, label: str, target: tuple[float, float, float], name: str, remembered: bool = False) -> bool:
+    def _found(
+        self,
+        label: str,
+        target: tuple[float, float, float],
+        name: str,
+        remembered: bool = False,
+        seen_from: tuple[float, float, float] | None = None,
+    ) -> bool:
         """Close in on a find and go to it. False (nothing done) for a remembered place no look from near it saw: the
         search goes on instead."""
         self._say("found", search=label, target=[round(v, 2) for v in target], label=name)
-        closed = self._close_in(label, target)
+        closed = self._close_in(label, target, seen_from)
         if closed is None:
             self._say("stopped", search=label)
             return True

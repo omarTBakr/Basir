@@ -70,7 +70,8 @@ class SearchRelay:
         self.pending = None
         # remembered: the search only makes sure where (a remembered place's distance can be far off)
         target = [float(v) for v in reply["position"][:3]] if found else None
-        if not self.ros.search(q, target):
+        seen_from = reply.get("from") if found else None
+        if not self.ros.search(q, target, seen_from):
             return "The robot's navigation is still starting. Try again in a few seconds."
         self.label, self.views = q, []
         return None
@@ -137,4 +138,6 @@ class SearchRelay:
         if reply.get("found") and reply.get("position"):
             x, y, z = (float(v) for v in reply["position"][:3])
             found = {"x": x, "y": y, "z": z, "label": str(reply.get("label") or reply.get("q") or "")}
+            if reply.get("from"):
+                found["from"] = [float(v) for v in reply["from"][:3]]
         self.ros.search_hint({"scores": reply.get("scores") or [], "found": found})

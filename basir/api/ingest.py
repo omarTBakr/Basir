@@ -1044,6 +1044,7 @@ async def _locate_for_robot(
         "position": [round(v, 3) for v in position],
         "label": result.phrase_en or q,
         "seen": getattr(sighting, "seen", ""),
+        "from": _seen_from(sighting, home_world),
         "message": result.message,
     }
 
@@ -1075,6 +1076,14 @@ async def _live_goal(
         return result, None
     current = state.poses.get(device)
     return result, robot_goal(result.sightings, device, current.world if current else None, home_world)
+
+
+def _seen_from(sighting: Any, home_world: str) -> list[float] | None:
+    """Where the camera stood for a sighting in the robot's map (the robot triangulates with it, docs/61)."""
+    where = getattr(sighting, "seen_from", None)
+    if where is None or getattr(sighting, "world", None) == home_world or len(where) < 3:
+        return None
+    return [round(float(v), 3) for v in where[:3]]
 
 
 SEARCH_MAX_VIEWS = 8
@@ -1135,6 +1144,7 @@ async def _search_look(websocket: WebSocket, state: IngestState, device: str, bo
             "position": [round(float(v), 3) for v in position],
             "label": label,
             "seen": getattr(sighting, "seen", ""),
+            "from": _seen_from(sighting, home_world),
         }
     perception = getattr(locator, "perception", None)
     if perception is None:

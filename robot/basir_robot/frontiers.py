@@ -275,3 +275,65 @@ def view_gains(
             best = max(best, float(n))
         gains.append(weight * best)
     return gains
+
+
+def triangulate(
+    rays: list[tuple[float, float, float, float]], min_angle: float = 0.25, max_miss_m: float = 0.4
+) -> tuple[float, float] | None:
+    """Where bearing lines cross: each ray is (from x, from y, towards x, towards y), a camera position and the
+    estimate it saw the thing at. Only the directions count, not the distances (monocular depth, the unreliable
+    part). None when the lines are too near parallel (less than `min_angle` between the most different two), when
+    the point is behind a camera, or when a line misses it by more than `max_miss_m`."""
+    if len(rays) < 2:
+        return None
+    dirs, origins = [], []
+    for fx, fy, tx, ty in rays:
+        d = np.array([tx - fx, ty - fy], dtype=np.float64)
+        n = float(np.linalg.norm(d))
+        if n < 1e-6:
+            continue
+        dirs.append(d / n)
+        origins.append(np.array([fx, fy], dtype=np.float64))
+    if len(dirs) < 2:
+        return None
+    spread = max(math.acos(max(-1.0, min(1.0, float(a @ b)))) for i, a in enumerate(dirs) for b in dirs[i + 1 :])
+    if min(spread, math.pi - spread) < min_angle:
+        return None
+    a_sum, b_sum = np.zeros((2, 2)), np.zeros(2)
+    for o, d in zip(origins, dirs, strict=True):
+        p = np.eye(2) - np.outer(d, d)  # the distance from a point to this line
+        a_sum += p
+        b_sum += p @ o
+    point = np.linalg.solve(a_sum, b_sum)
+    for o, d in zip(origins, dirs, strict=True):
+        along = float((point - o) @ d)
+        miss = float(np.linalg.norm(point - (o + along * d)))
+        if along <= 0.1 or miss > max_miss_m:
+            return None
+    return float(point[0]), float(point[1])
+
+
+def side_viewpoints(
+    target: tuple[float, float], robot: tuple[float, float], radius_m: float = 1.2, turn: float = 0.9
+) -> list[tuple[float, float, float]]:
+    """Places to look at `target` from again, `radius_m` from it and `turn` radians round it either side of where
+    the robot stands, facing it (x, y, yaw): a second bearing for `triangulate`."""
+    away = math.atan2(robot[1] - target[1], robot[0] - target[0])
+    places = []
+    for side in (turn, -turn):
+        a = away + side
+        x, y = target[0] + radius_m * math.cos(a), target[1] + radius_m * math.sin(a)
+        places.append((x, y, math.atan2(target[1] - y, target[0] - x)))
+    return places
+
+
+def height_at(
+    seen_from: tuple[float, float, float], estimate: tuple[float, float, float], xy: tuple[float, float]
+) -> float:
+    """The height of the line from the camera through a monocular estimate, where it is above `xy`: the estimate's
+    angle below or above level is right even when its distance is not."""
+    run = math.hypot(estimate[0] - seen_from[0], estimate[1] - seen_from[1])
+    if run < 1e-6:
+        return estimate[2]
+    slope = (estimate[2] - seen_from[2]) / run
+    return seen_from[2] + slope * math.hypot(xy[0] - seen_from[0], xy[1] - seen_from[1])
