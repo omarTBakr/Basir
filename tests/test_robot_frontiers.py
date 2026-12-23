@@ -14,6 +14,8 @@ from basir_robot.frontiers import (
     find_frontiers,
     frontier_mask,
     height_at,
+    ray_estimate,
+    ray_hit,
     side_viewpoints,
     triangulate,
     unvisited,
@@ -21,6 +23,7 @@ from basir_robot.frontiers import (
     viewpoints,
 )
 import numpy as np
+import pytest
 
 
 def _room() -> Grid:
@@ -160,3 +163,22 @@ def test_height_at_follows_the_seen_angle() -> None:
     k = 0.78 / 2.29
     estimate = (2.29 * k, 0.0, 0.605 + (0.12 - 0.605) * k)
     assert abs(height_at((0.0, 0.0, 0.605), estimate, (2.29, 0.0)) - 0.12) < 1e-9
+
+
+def test_ray_hit_stops_at_the_first_wall() -> None:
+    data = np.zeros((80, 80), np.int8)
+    data[:, 60] = 100  # a wall at x = 3.0-3.05 m
+    grid = Grid(data, 0.05, 0.0, 0.0)
+    assert ray_hit(grid, 1.0, 2.0, 0.0) == pytest.approx(2.0, abs=0.05)
+    assert ray_hit(grid, 1.0, 2.0, math.pi / 2, max_m=1.5) is None  # nothing up to 1.5 m
+    assert ray_hit(grid, 1.0, 2.0, math.pi) is None  # leaves the map
+
+
+def test_ray_estimate_stays_short_of_the_wall_or_guesses() -> None:
+    data = np.zeros((80, 80), np.int8)
+    data[:, 60] = 100
+    grid = Grid(data, 0.05, 0.0, 0.0)
+    x, y, z = ray_estimate(grid, (1.0, 2.0, 0.0))
+    assert x == pytest.approx(2.8, abs=0.05) and y == pytest.approx(2.0) and z == 0.3
+    x, y, _ = ray_estimate(None, (1.0, 2.0, math.pi / 2))
+    assert x == pytest.approx(1.0) and y == pytest.approx(4.0)

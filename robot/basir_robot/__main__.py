@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 from pathlib import Path
 import platform
 import signal
@@ -195,7 +196,13 @@ async def run(args: argparse.Namespace) -> int:
         ros.on_scan_state = scan_state
         streamer.on_obstacles = ros.publish_obstacles  # docs/61: the laptop's low obstacles -> Nav2
 
-        relay = SearchRelay(camera, ros, streamer.send_control, loop)
+        def hfov_deg() -> float:  # the calibrated fx when there is one
+            k = streamer.intrinsics
+            if k is None:
+                return float(streamer.hfov_deg)
+            return math.degrees(2 * math.atan(k.width / (2 * k.fx)))
+
+        relay = SearchRelay(camera, ros, streamer.send_control, loop, hfov_deg)
 
         def located(reply: dict[str, Any]) -> None:
             why = relay.located(reply)

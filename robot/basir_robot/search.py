@@ -44,8 +44,10 @@ class SearchRelay:
         ros: Any,
         send: Callable[[dict[str, Any]], Awaitable[bool]],
         loop: asyncio.AbstractEventLoop | None = None,
+        hfov_deg: Callable[[], float] | None = None,
     ) -> None:
         self.camera, self.ros, self.send, self.loop = camera, ros, send, loop
+        self.hfov_deg = hfov_deg  # the camera's horizontal field of view, so the laptop turns a box into a bearing
         self.pending: str | None = None  # the search waiting for its `located` answer
         self.label: str | None = None  # the search running
         self.views: list[TakenView] = []
@@ -122,6 +124,7 @@ class SearchRelay:
             "q": label,
             # the laptop counts only what it saw since this stop began, not a place remembered from before
             "since_s": round(time.monotonic() - first + 3.0, 1) if first is not None else 30.0,
+            **({"hfov_deg": round(float(self.hfov_deg()), 2)} if self.hfov_deg is not None else {}),
             "views": [
                 {"x": v.x, "y": v.y, "bearing": v.bearing, "jpeg": base64.b64encode(v.jpeg).decode("ascii")}
                 for v in views
@@ -140,4 +143,7 @@ class SearchRelay:
             found = {"x": x, "y": y, "z": z, "label": str(reply.get("label") or reply.get("q") or "")}
             if reply.get("from"):
                 found["from"] = [float(v) for v in reply["from"][:3]]
+        elif reply.get("found") and reply.get("ray"):  # seen in this stop's pictures: a bearing, the map gives the rest
+            x, y, bearing = (float(v) for v in reply["ray"][:3])
+            found = {"ray": [x, y, bearing], "label": str(reply.get("label") or reply.get("q") or "")}
         self.ros.search_hint({"scores": reply.get("scores") or [], "found": found})

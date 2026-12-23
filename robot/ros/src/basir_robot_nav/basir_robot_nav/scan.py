@@ -51,6 +51,7 @@ from basir_robot.frontiers import (
     explored_share,
     find_frontiers,
     height_at,
+    ray_estimate,
     side_viewpoints,
     triangulate,
     unvisited,
@@ -342,7 +343,22 @@ class Scan(Node):
         deadline = time.monotonic() + self.hint_timeout_s
         while not self.hint_event.is_set() and time.monotonic() < deadline and not self.stop_flag.is_set():
             time.sleep(0.05)
-        return self.hint
+        return self._placed(self.hint)
+
+    def _placed(self, hint: dict | None) -> dict | None:
+        """A find seen in a stop's own pictures comes as a bearing (`ray`): placed along it by the map, from the
+        camera there (docs/61)."""
+        found = (hint or {}).get("found")
+        if not found or "ray" not in found:
+            return hint
+        try:
+            x, y, bearing = (float(v) for v in found["ray"][:3])
+        except (TypeError, ValueError):
+            return {**(hint or {}), "found": None}
+        ex, ey, ez = ray_estimate(self.grid, (x, y, bearing))
+        self.get_logger().info(f"search: seen along bearing {bearing:.2f} from ({x:.2f}, {y:.2f})")
+        placed = {"x": ex, "y": ey, "z": ez, "label": found.get("label"), "from": [x, y, CAMERA_HEIGHT_M]}
+        return {**(hint or {}), "found": placed}
 
     def _close_in(
         self, label: str, target: tuple[float, float, float], seen_from: tuple[float, float, float] | None = None

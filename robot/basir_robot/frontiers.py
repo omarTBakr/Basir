@@ -338,3 +338,32 @@ def height_at(
         return estimate[2]
     slope = (estimate[2] - seen_from[2]) / run
     return seen_from[2] + slope * math.hypot(xy[0] - seen_from[0], xy[1] - seen_from[1])
+
+
+def ray_hit(grid: Grid, x: float, y: float, bearing: float, max_m: float = 4.0) -> float | None:
+    """How far along `bearing` from (x, y) the first occupied cell of the map is, or None within `max_m` (or when
+    the ray leaves the map)."""
+    step = grid.resolution / 2
+    h, w = grid.data.shape
+    c, s = math.cos(bearing), math.sin(bearing)
+    d = step
+    while d <= max_m:
+        row, col = grid.to_cell(x + d * c, y + d * s)
+        if not (0 <= row < h and 0 <= col < w):
+            return None
+        if grid.data[row, col] >= OCCUPIED_MIN:
+            return d
+        d += step
+    return None
+
+
+def ray_estimate(
+    grid: Grid | None, ray: tuple[float, float, float], default_m: float = 2.0, max_m: float = 4.0, z: float = 0.3
+) -> tuple[float, float, float]:
+    """A first guess of where a thing seen along `ray` (x, y, bearing) is: just before what the map has in that
+    direction (it can be no farther than a wall), else `default_m` away. Only where to stand for the next look
+    depends on it: the bearing is exact, and two bearings place it (`triangulate`)."""
+    x, y, bearing = ray
+    hit = ray_hit(grid, x, y, bearing, max_m) if grid is not None else None
+    d = max(0.3, hit - 0.2) if hit is not None else default_m
+    return x + d * math.cos(bearing), y + d * math.sin(bearing), z

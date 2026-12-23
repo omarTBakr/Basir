@@ -13,6 +13,7 @@ from typing import Any
 from basir_robot.camera import Shot
 from basir_robot.search import SearchRelay
 import numpy as np
+import pytest
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 32
 
@@ -222,3 +223,92 @@ def test_search_look_refuses_a_bad_body() -> None:
     for views in ([], _views(9), [{"x": 0, "y": 0, "jpeg": "AAAA"}], not_jpeg, "x"):
         reply = asyncio.run(_search_look(socket, state, "robot-1", {"q": "keys", "views": views}))  # type: ignore[arg-type]
         assert reply["found"] is False and reply["scores"] == [] and "views" in reply["message"]
+
+
+# ---- every picture of a stop (not only the kept keyframes) ----
+def _real_views(bearings: tuple[float, ...] = (0.0, 0.6)) -> list[dict[str, Any]]:
+    import cv2
+
+    ok, jpeg = cv2.imencode(".jpg", np.zeros((100, 200, 3), np.uint8))
+    assert ok
+    data = base64.b64encode(jpeg.tobytes()).decode()
+    return [{"x": 1.0, "y": 2.0, "bearing": b, "jpeg": data} for b in bearings]
+
+
+class DetectingPerception(FakePerception):
+    def __init__(self, boxes: list[list[dict[str, Any]]]) -> None:
+        self.boxes = boxes
+
+    async def detect(self, jpegs: list[bytes], phrase: str) -> list[list[dict[str, Any]]]:
+        assert phrase == "keys"
+        return self.boxes[: len(jpegs)]
+
+
+class FakeReranker:
+    top = 4
+
+    def __init__(self, outcome: str, pick: int | None = 0) -> None:
+        self.outcome, self.pick, self.asked = outcome, pick, 0
+
+    async def choose(self, crops: list[np.ndarray], description: str) -> Any:
+        self.asked = len(crops)
+        return SimpleNamespace(outcome=self.outcome, pick=self.pick, why="")
+
+
+def _detecting(boxes: list[list[dict[str, Any]]], reranker: Any = None) -> FakeLocator:
+    locator = FakeLocator([])
+    locator.perception = DetectingPerception(boxes)  # type: ignore[assignment]
+    locator.det_min, locator.confident, locator.reranker = 0.35, 0.6, reranker  # type: ignore[attr-defined]
+    return locator
+
+
+def test_search_look_sees_the_thing_in_a_stops_own_picture_as_a_bearing() -> None:
+    import math
+
+    from basir.api.ingest import _search_look
+
+    state = SimpleNamespace(poses={"robot-1": SimpleNamespace(world="robot-map")})
+    # 90 degrees wide, 200 px: a box centred at x = 150 is 26.6 degrees right of the view, which is clockwise
+    boxes: list[list[dict[str, Any]]] = [[], [{"box": [140, 40, 160, 60], "score": 0.5}]]
+    reranker = FakeReranker("pick", 0)
+    body = {"q": "keys", "views": _real_views(), "hfov_deg": 90}
+    reply = asyncio.run(_search_look(_socket(_detecting(boxes, reranker)), state, "robot-1", body))  # type: ignore[arg-type]
+    assert reply["found"] is True and reply["label"] == "keys" and "position" not in reply
+    assert reply["ray"][:2] == [1.0, 2.0]
+    assert reply["ray"][2] == pytest.approx(0.6 - math.atan(0.5), abs=1e-3)
+    assert reranker.asked == 1
+    json.dumps(reply)
+
+
+def test_search_look_needs_the_picture_check_or_a_sure_box() -> None:
+    from basir.api.ingest import _search_look
+
+    state = SimpleNamespace(poses={"robot-1": SimpleNamespace(world="robot-map")})
+    body = {"q": "keys", "views": _real_views()}
+    weak: list[list[dict[str, Any]]] = [[{"box": [90, 40, 110, 60], "score": 0.5}], []]
+    # the picture check says none of the crops shows it: keep looking (scores as before)
+    reply = asyncio.run(_search_look(_socket(_detecting(weak, FakeReranker("none", None))), state, "robot-1", body))  # type: ignore[arg-type]
+    assert reply["found"] is False and len(reply["scores"]) == 2
+    reply = asyncio.run(_search_look(_socket(_detecting(weak, FakeReranker("timeout", None))), state, "robot-1", body))  # type: ignore[arg-type]
+    assert reply["found"] is False
+    # no picture check: a box under `confident` is not enough, one over it is
+    reply = asyncio.run(_search_look(_socket(_detecting(weak)), state, "robot-1", body))  # type: ignore[arg-type]
+    assert reply["found"] is False
+    sure: list[list[dict[str, Any]]] = [[{"box": [90, 40, 110, 60], "score": 0.8}], []]
+    reply = asyncio.run(_search_look(_socket(_detecting(sure)), state, "robot-1", body))  # type: ignore[arg-type]
+    assert reply["found"] is True and reply["ray"][2] == pytest.approx(0.0, abs=1e-3)  # centred: the view's bearing
+
+
+def test_the_relay_sends_the_field_of_view_and_passes_a_ray_on() -> None:
+    ros = FakeRos()
+    sent: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> bool:
+        sent.append(message)
+        return True
+
+    relay = SearchRelay(FakeCamera(), ros, send, None, lambda: 70.0)
+    asyncio.run(relay.looked("keys"))
+    assert sent[-1]["hfov_deg"] == 70.0
+    relay.answered({"type": "search_look", "q": "keys", "found": True, "ray": [1, 2, 0.5], "label": "keys"})
+    assert ros.hints[-1] == {"scores": [], "found": {"ray": [1.0, 2.0, 0.5], "label": "keys"}}

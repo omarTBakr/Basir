@@ -1112,6 +1112,75 @@ def _search_views(raw: Any) -> list[tuple[float, float, float, bytes]] | None:
     return views
 
 
+SEARCH_HFOV_DEG = 78.0  # the robot camera's, when a search_look does not say
+
+
+async def _seen_in_views(
+    locator: Any, views: list[tuple[float, float, float, bytes]], phrase: str, hfov_deg: float
+) -> tuple[str, list[float]] | None:
+    """docs/61: the thing in one of a search stop's own pictures, as (label, [x, y, bearing] of the ray to it).
+
+    The memory keeps only some of the robot's frames as keyframes (2-17 a minute in Gazebo), so a stop could miss
+    what its pictures showed. Detection runs on every view; the picture check must pick one (a doubtful find costs
+    a drive to it). Only a bearing: the robot's map gives the distance, two bearings the place."""
+    import cv2
+
+    from basir.memory import describe as dsc
+
+    perception = getattr(locator, "perception", None)
+    if perception is None or not hasattr(perception, "detect"):
+        return None
+    try:
+        found = await perception.detect([v[3] for v in views], phrase)
+    except Exception as e:  # the search goes on by its views
+        logger.warning("Robot search: detecting %r failed: %s", phrase, e)
+        return None
+    det_min = float(getattr(locator, "det_min", 0.35))
+    best: list[tuple[float, int, list[float]]] = []
+    for i, boxes in enumerate(found):
+        ok = [b for b in boxes or [] if float(b.get("score", 0.0)) >= det_min]
+        if ok:
+            b = max(ok, key=lambda b: float(b["score"]))
+            best.append((float(b["score"]), i, [float(v) for v in b["box"]]))
+    if not best:
+        return None
+    best.sort(reverse=True)
+    reranker = getattr(locator, "reranker", None)
+    if reranker is None:  # no picture check: only a sure detection
+        if best[0][0] < float(getattr(locator, "confident", 0.6)):
+            return None
+        chosen = best[0]
+    else:
+        pool = best[: int(getattr(reranker, "top", 4))]
+        images = [cv2.imdecode(np.frombuffer(views[i][3], np.uint8), cv2.IMREAD_COLOR) for _, i, _ in pool]
+        if any(im is None for im in images):
+            return None
+        verdict = await reranker.choose(
+            [dsc.crop(im, box) for im, (_, _, box) in zip(images, pool, strict=True)], phrase
+        )
+        logger.info(
+            "Robot search: picture check %r over %d views: %s %s (%s)",
+            phrase,
+            len(pool),
+            verdict.outcome,
+            verdict.pick,
+            verdict.why,
+        )
+        if verdict.outcome != "pick" or verdict.pick is None or not 0 <= verdict.pick < len(pool):
+            return None
+        chosen = pool[verdict.pick]
+    _, i, box = chosen
+    image = cv2.imdecode(np.frombuffer(views[i][3], np.uint8), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        return None
+    width = image.shape[1]
+    fx = (width / 2) / math.tan(math.radians(hfov_deg) / 2)
+    x, y, bearing, _ = views[i]
+    off = math.atan(((box[0] + box[2]) / 2 - width / 2) / fx)  # right of centre is clockwise: yaw goes down
+    turned = math.atan2(math.sin(bearing - off), math.cos(bearing - off))
+    return phrase, [round(x, 3), round(y, 3), round(turned, 4)]
+
+
 async def _search_look(websocket: WebSocket, state: IngestState, device: str, body: dict[str, Any]) -> dict[str, Any]:
     """docs/61: one stop of the robot's search. Is the thing seen now (the views streamed at this stop are keyframes
     already)? If not, how much each view looked like it (SigLIP 2, picture against "a photo of a <thing>"), so the
@@ -1130,6 +1199,17 @@ async def _search_look(websocket: WebSocket, state: IngestState, device: str, bo
     if locator is None or not hasattr(locator, "find"):
         return reply | {"message": "the memory is not running"}
     home_world = getattr(getattr(owner.state, "settings", None), "home_world", "home")
+    hfov = body.get("hfov_deg", SEARCH_HFOV_DEG)
+    hfov_deg = (
+        min(150.0, max(30.0, float(hfov)))
+        if isinstance(hfov, int | float) and not isinstance(hfov, bool) and math.isfinite(hfov)
+        else SEARCH_HFOV_DEG
+    )
+    seen = await _seen_in_views(locator, views, q.strip(), hfov_deg)
+    if seen is not None:  # every picture of the stop, not only those the memory kept as keyframes
+        label, ray = seen
+        logger.info("Robot %s search: saw the %s, bearing %.2f from %s", device, label, ray[2], ray[:2])
+        return reply | {"found": True, "label": label, "ray": ray, "seen": "just now"}
     try:
         result, goal = await _live_goal(locator, state, device, q, home_world, sure=True, since_s=since_s)
     except Exception as e:  # the search goes on by its views
