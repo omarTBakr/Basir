@@ -206,10 +206,35 @@ For something Basir has not seen, or not where the robot can get to.
     The place is where the two bearing lines cross (`frontiers.triangulate`, which needs at least 26° between
     them: at 20° the ball came out 0.43 m off), and the height is read off the last look's angle (`height_at`);
   - then the go-to above: in front of it, camera on it.
-- **In Gazebo (2026-12-23):**
-  - "red ball", remembered 1.6 m from where it is: one side look, triangulated 0.20 m from the ball, and the robot
-    stopped 0.77 m from it with the camera aimed, 28 s after Search;
-  - UMBRELLA_RESULT.
+- **A find needs a second look:** a find counts only once a nearer look sees it again. The picture check once took
+  Gazebo's green bottle for an umbrella ("a green cone-shaped canopy"); none of the three nearer looks agreed, and the
+  search went on. Finds within 0.7 m of a rejected one are ignored.
+- **In Gazebo (2026-12-23), the ball is 2.3 m from the start behind the coffee table:**
+
+  | Search | Result |
+  | --- | --- |
+  | "red ball", remembered 1.6 m from where it is | one side look, triangulated 0.20 m from the ball; the robot stopped 0.77 m from it, camera aimed, 28 s |
+  | "red ball", from the far side | seen at the first stop; triangulated 0.43 m off (bearings 20° apart, so now at least 26°); stopped 0.37 m from it, 37 s |
+  | "umbrella" (not in the house) | `not_found` after 6.0 min, 15 stops out of 20 goals |
+  | "red ball", remembered at a wrong place | the nearer looks round the wrong place did not see the ball 2.4 m beyond; ran out of time (10 min, 5 stops) |
+
+- **Camera obstacles over a long search:** before the fixes below the robot got walled in. The umbrella search
+  reached 2 of 19 goals: 65 % of the remembered camera cells were more than 25 cm from anything real (floor noise
+  of 6–9 cm). Each fix:
+  - a cell counts once seen from two views;
+  - the floor threshold went from 5 to 8 cm;
+  - no cell is kept where the robot stands;
+  - cells within 1 m are forgotten after two failed goals.
+
+  After them, 5 % were false, the coffee table kept 145 cells, and the same search reached 15 of 20 goals.
+- **Open:**
+  - a stop's found check sees only the views the memory kept as keyframes. It keeps distinct views, so 2–17 a
+    minute here, and a stop can miss what its pictures showed. Next: `search_look` runs the detector and the
+    picture check on the stop's own pictures;
+  - the gains: SigLIP scores of views here differed by under 0.02 for "umbrella" (noise, so no gain); for a thing in
+    view, the views' spread was 0.02–0.04.
+- **Restarts:** a frame without its ROS pose is no longer sent. One sent while ROS was starting put a memory
+  session in a world of its own, and nothing seen in it was on the robot's map.
 
 ## Starting up
 - `slam_toolbox` is a lifecycle node. A short loop asks its state and sends configure or activate until it is
