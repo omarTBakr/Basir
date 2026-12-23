@@ -62,7 +62,7 @@ def test_a_remembered_thing_is_driven_to_without_searching() -> None:
     ros = FakeRos()
     relay, sent = _relay(ros)
     assert asyncio.run(relay.start(" keys "))
-    assert sent == [{"type": "locate", "q": "keys"}]
+    assert sent == [{"type": "locate", "q": "keys", "sure": True}]
     assert (
         relay.located({"type": "located", "q": "keys", "found": True, "position": [1, 2, 0.3], "label": "keys"}) is None
     )
@@ -143,13 +143,15 @@ class FakePerception:
 
 
 class FakeLocator:
-    def __init__(self, sightings: list[Any]) -> None:
-        self.sightings = sightings
+    def __init__(self, sightings: list[Any], checked: str = "confirmed") -> None:
+        self.sightings, self.checked = sightings, checked
         self.perception = FakePerception()
 
     async def find(self, q: str, from_device: str | None = None) -> Any:
         status = "found" if self.sightings else "not_found"
-        return SimpleNamespace(sightings=self.sightings, phrase_en="keys", status=status, message="")
+        return SimpleNamespace(
+            sightings=self.sightings, phrase_en="keys", status=status, message="", checked=self.checked
+        )
 
 
 def _views(n: int = 2) -> list[dict[str, Any]]:
@@ -177,6 +179,9 @@ def test_search_look_reports_a_sighting_on_the_robots_map() -> None:
     body = {"type": "search_look", "q": "keys", "views": _views()}
     reply = asyncio.run(_search_look(_socket(FakeLocator([seen])), state, "robot-1", body))  # type: ignore[arg-type]
     assert reply["found"] is True and reply["position"] == [3.0, 4.0, 0.5] and reply["label"] == "keys"
+    doubtful = FakeLocator([seen], checked="unsure")  # the picture check doubted it: keep looking
+    reply = asyncio.run(_search_look(_socket(doubtful), state, "robot-1", body))  # type: ignore[arg-type]
+    assert reply["found"] is False and len(reply["scores"]) == 2
 
 
 def test_search_look_refuses_a_bad_body() -> None:

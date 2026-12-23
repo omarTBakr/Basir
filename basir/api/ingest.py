@@ -914,7 +914,9 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
     elif kind == "locate":
         # docs/61: the robot's "take me to it": the remembered object, in the robot's map frame, answered with
         # {"type": "located", "q", "found", "position"?, "label"?, "message"}
-        await websocket.send_text(json.dumps(await _locate_for_robot(websocket, state, device, body.get("q"))))
+        await websocket.send_text(
+            json.dumps(await _locate_for_robot(websocket, state, device, body.get("q"), sure=body.get("sure") is True))
+        )
     elif kind == "search_look":
         # docs/61: a stop of the robot's search, its views' pictures; answered with {"type": "search_look", "q",
         # "found", "position"?, "label"?, "scores": [[x, y, bearing, score], ...]}
@@ -1015,7 +1017,9 @@ async def _people_list(state: IngestState, device: str) -> dict[str, Any]:
     }
 
 
-async def _locate_for_robot(websocket: WebSocket, state: IngestState, device: str, q: Any) -> dict[str, Any]:
+async def _locate_for_robot(
+    websocket: WebSocket, state: IngestState, device: str, q: Any, sure: bool = False
+) -> dict[str, Any]:
 
     if not isinstance(q, str) or not q.strip() or len(q) > 200:
         return {"type": "located", "q": q, "found": False, "message": "'q' must name a thing"}
@@ -1028,7 +1032,7 @@ async def _locate_for_robot(websocket: WebSocket, state: IngestState, device: st
     room = await _robot_room_object(locator, device, q, home_world)
     if room is not None:
         return room
-    result, goal = await _live_goal(locator, state, device, q, home_world)
+    result, goal = await _live_goal(locator, state, device, q, home_world, sure=sure)
     if goal is None:
         why = result.message if result.status != "found" else "I remember it, but not on the robot's map."
         return {"type": "located", "q": q, "found": False, "message": why}
@@ -1044,11 +1048,21 @@ async def _locate_for_robot(websocket: WebSocket, state: IngestState, device: st
     }
 
 
-async def _live_goal(locator: Any, state: IngestState, device: str, q: str, home_world: str) -> tuple[Any, Any]:
-    """The locator's answer and, from its sightings, where the robot should drive (None: not on its map)."""
+UNSURE_CHECKS = ("unsure", "no_match")  # the picture check did not confirm the find (basir.memory.locator)
+
+
+async def _live_goal(
+    locator: Any, state: IngestState, device: str, q: str, home_world: str, sure: bool = False
+) -> tuple[Any, Any]:
+    """The locator's answer and, from its sightings, where the robot should drive (None: not on its map).
+
+    `sure`: only a find the picture check did not doubt. A search keeps looking rather than drive to a doubtful one:
+    in the Gazebo home the first unsure "red ball" was 2.3 m from the ball (2026-12-23)."""
     from basir.api.posed import robot_goal
 
     result = await locator.find(q.strip(), from_device=device)
+    if sure and getattr(result, "checked", "") in UNSURE_CHECKS:
+        return result, None
     current = state.poses.get(device)
     return result, robot_goal(result.sightings, device, current.world if current else None, home_world)
 
@@ -1094,7 +1108,7 @@ async def _search_look(websocket: WebSocket, state: IngestState, device: str, bo
         return reply | {"message": "the memory is not running"}
     home_world = getattr(getattr(owner.state, "settings", None), "home_world", "home")
     try:
-        result, goal = await _live_goal(locator, state, device, q, home_world)
+        result, goal = await _live_goal(locator, state, device, q, home_world, sure=True)
     except Exception as e:  # the search goes on by its views
         logger.warning("Robot search: locating %r failed: %s", q, e)
         result, goal = None, None

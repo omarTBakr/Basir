@@ -53,7 +53,7 @@ class SearchRelay:
     async def start(self, q: str) -> bool:
         """Ask the laptop whether it already knows where it is; `located` goes on from there."""
         self.pending = q.strip()
-        return await self.send({"type": "locate", "q": self.pending})
+        return await self.send({"type": "locate", "q": self.pending, "sure": True})  # a doubtful find: search
 
     def located(self, reply: dict[str, Any]) -> str | None:
         """The answer to a `locate`: drive to it when found (also for "Take me there"), else start the search when one
