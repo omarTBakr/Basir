@@ -77,6 +77,7 @@ LOW_PANS = (0.6, 0.0, -0.6)  # then at `drive_tilt`: the floor and low tables
 DRIVE_PAN_LIMIT = 0.6  # while driving the camera turns at most this far toward the goal
 CLOSE_IN_STANDOFF_M = 1.2  # a found thing is looked at again from about this far
 CLOSE_IN_TRIES = 3
+REJECTED_RADIUS_M = 0.7  # a later find this near one no nearer look confirmed is the same mistake
 CAMERA_HEIGHT_M = 0.62  # when the laptop does not say where the camera stood
 
 
@@ -84,7 +85,10 @@ def _xyz(value: object) -> tuple[float, float, float] | None:
     """[x, y, z] from a JSON message, or None."""
     if not isinstance(value, list | tuple) or len(value) < 3:
         return None
-    return float(value[0]), float(value[1]), float(value[2])
+    try:
+        return float(value[0]), float(value[1]), float(value[2])
+    except (TypeError, ValueError):
+        return None
 
 
 def _yaw(q: object) -> float:
@@ -408,9 +412,12 @@ class Scan(Node):
         failed: list[tuple[float, float]] = []
         views: list[View] = []
         refused = in_a_row = 0
+        rejected: list[tuple[float, float]] = []  # finds no nearer look confirmed
         at_stop = True  # look from where it stands first
-        if known is not None and self._found(label, known, label, remembered=True, seen_from=known_from):
-            return  # the laptop remembered it and a nearer look agreed
+        if known is not None:
+            if self._found(label, known, label, remembered=True, seen_from=known_from):
+                return  # the laptop remembered it and a nearer look agreed
+            rejected.append((known[0], known[1]))
         while not self.stop_flag.is_set() and time.monotonic() < deadline:
             robot = self._robot()
             if robot is None or self.grid is None:
@@ -422,10 +429,17 @@ class Scan(Node):
                 if self.stop_flag.is_set():
                     break
                 found = (hint or {}).get("found")
-                if found:
-                    target = (float(found["x"]), float(found["y"]), float(found.get("z", 0.0)))
-                    self._found(label, target, str(found.get("label") or label), seen_from=_xyz(found.get("from")))
-                    return
+                target_xyz = _xyz([found.get("x"), found.get("y"), found.get("z", 0.0)]) if found else None
+                if target_xyz is not None and not any(
+                    math.hypot(target_xyz[0] - x, target_xyz[1] - y) < REJECTED_RADIUS_M for x, y in rejected
+                ):
+                    name = str(found.get("label") or label)
+                    if self._found(label, target_xyz, name, seen_from=_xyz(found.get("from"))):
+                        return
+                    rejected.append((target_xyz[0], target_xyz[1]))
+                    here = self._robot()
+                    if here is not None:
+                        visited.append((here[0], here[1]))
                 for row in (hint or {}).get("scores") or []:
                     try:
                         views.append(View(*(float(v) for v in row[:4])))
@@ -473,16 +487,18 @@ class Scan(Node):
         remembered: bool = False,
         seen_from: tuple[float, float, float] | None = None,
     ) -> bool:
-        """Close in on a find and go to it. False (nothing done) for a remembered place no look from near it saw: the
-        search goes on instead."""
+        """Close in on a find and go to it. False when no nearer look saw it again: the search goes on. One look is not
+        enough: the picture check took Gazebo's green bottle for "a green cone-shaped canopy", an umbrella, and three
+        nearer looks did not (2026-12-23)."""
         self._say("found", search=label, target=[round(v, 2) for v in target], label=name)
         closed = self._close_in(label, target, seen_from)
         if closed is None:
             self._say("stopped", search=label)
             return True
         sure, seen = closed
-        if remembered and not seen:
-            self._say("searching", search=label, why="not where it was remembered")
+        if not seen:
+            why = "not where it was remembered" if remembered else "a nearer look did not see it"
+            self._say("searching", search=label, why=why)
             return False
         self._goto(sure, name)
         return True
