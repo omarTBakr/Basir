@@ -230,7 +230,8 @@ For something Basir has not seen, or not where the robot can get to.
   | "red ball", remembered at a wrong place (before the stop's own pictures were checked) | the nearer looks round the wrong place did not see the ball 2.4 m beyond; ran out of time (10 min, 5 stops) |
   | the same, checking the stop's own pictures | seen in both nearer looks; the bearings crossed 0.12 m from the ball; stopped 0.79 m from it, 49 s |
   | "red ball" from the start, nothing remembered there | seen at the first stop, 9 s; bearing 0.97 rad, the ball is at 1.01 |
-  | UMBRELLA2 |
+  | "red ball" from the far side, checking the stop's own pictures | one look from 0.6 m west of the ball crossed the remembered bearing 0.10 m from it; stopped 0.81 m from it, 25 s |
+  | "umbrella", checking the stop's own pictures | `not_found` after 6.3 min, 14 stops, "nowhere left to look". In the run before, the picture check twice took something for an umbrella (a dark shape, then the red ball through the memory); the nearer looks rejected both, but they cost 3 minutes, so the memory is no longer asked once the pictures were checked |
 
 - **Camera obstacles over a long search:** before the fixes below the robot got walled in. The umbrella search
   reached 2 of 19 goals: 65 % of the remembered camera cells were more than 25 cm from anything real (floor noise
