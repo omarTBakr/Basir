@@ -16,6 +16,8 @@ Topics:
                        searching, looking (one per settled view, with "view", "x", "y", "bearing"), looked,
                        found, checking (a nearer look), not_found, stopped, then the go-to's states
     /map               nav_msgs/OccupancyGrid in (slam_toolbox)
+    /basir/forget_obstacles std_msgs/String out, JSON {"x", "y", "radius"}: two search goals failed in a row, the
+                       robot program forgets the camera obstacles near it
     /pan_cmd /tilt_cmd std_msgs/Float64 out: the camera's pan/tilt (radians; a positive tilt looks down)
     /pantilt/settled   std_msgs/Bool in (the real robot's base node); in simulation /joint_states reaching the
                        target stands in for it
@@ -121,6 +123,7 @@ class Scan(Node):
         self.state_pub = self.create_publisher(String, "/basir/scan_state", latched)
         self.pan_pub = self.create_publisher(Float64, "/pan_cmd", 10)
         self.tilt_pub = self.create_publisher(Float64, "/tilt_cmd", 10)
+        self.forget_pub = self.create_publisher(String, "/basir/forget_obstacles", 10)
         self.grid: Grid | None = None
         self.stop_flag = threading.Event()
         self.worker: threading.Thread | None = None
@@ -404,7 +407,7 @@ class Scan(Node):
         visited: list[tuple[float, float]] = []
         failed: list[tuple[float, float]] = []
         views: list[View] = []
-        refused = 0
+        refused = in_a_row = 0
         at_stop = True  # look from where it stands first
         if known is not None and self._found(label, known, label, remembered=True, seen_from=known_from):
             return  # the laptop remembered it and a nearer look agreed
@@ -440,6 +443,7 @@ class Scan(Node):
             if reached:
                 self.stops += 1
                 at_stop = True
+                in_a_row = 0
             elif reached is None:
                 refused += 1
                 if refused >= 10:
@@ -449,6 +453,13 @@ class Scan(Node):
             else:
                 failed.append((target.x, target.y))
                 visited.append((target.x, target.y))
+                in_a_row += 1
+                if in_a_row >= 2:  # maybe camera noise fenced the robot in: the LiDAR still sees the walls
+                    self.forget_pub.publish(String(data=json.dumps({"x": robot[0], "y": robot[1], "radius": 1.0})))
+                    self.get_logger().info(
+                        "search: two goals failed in a row, camera obstacles near the robot forgotten"
+                    )
+                    in_a_row = 0
         if self.stop_flag.is_set():
             self._say("stopped", search=label)
             return

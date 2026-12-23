@@ -120,11 +120,15 @@ checks that the learnt fix drives them forward.
   to it: the 25 cm table in the Gazebo home never reached the map. Now:
   1. the laptop already estimates depth for the robot's frames (Depth Anything V2 × the robot's depth scale);
   2. `basir.api.posed.low_obstacles` fits the floor in each frame (RANSAC), rescales that frame's depth so the floor
-     sits at the camera's known height, and keeps the points 5–30 cm above that floor, within 1.5 m. A 5 cm floor
-     cell needs three samples. This runs at most twice a second;
+     sits at the camera's known height, and keeps the points 8–30 cm above that floor, within 1.5 m. A 5 cm floor
+     cell needs three samples. This runs at most twice a second. (It was 5 cm: over a 7-minute search the false
+     cells had a median height of 8 cm; from 8 cm half of them go and 81 % of the table's cells stay);
   3. the result goes back on the robot's socket as `{"type": "obstacles", "points": [...]}`;
   4. the robot program publishes it as a PointCloud2 on `/camera_obstacles`, with every cell it marked in the last
-     10 minutes (a costmap reset or resize would otherwise lose a table the camera no longer sees);
+     10 minutes (a costmap reset or resize would otherwise lose a table the camera no longer sees). A cell counts
+     only once seen from two views (the robot 0.25 m elsewhere or the camera turned 0.3 rad): depth noise mostly
+     comes from one view. Nothing is kept within 0.3 m of where the robot stands, and when two goals in a row fail
+     the cells within 1 m are forgotten (a fence of noise);
   5. Nav2 takes it into a separate `camera_layer` in both costmaps.
   - The layer is separate because the LiDAR clears the cells its rays cross. Its rays pass *over* the table and would
     erase it.

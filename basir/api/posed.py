@@ -57,7 +57,10 @@ def scaled_depth(raw: bytes, header: dict[str, float], scale: float) -> bytes:
     return np.clip(np.rint(depth), 0, 65535).astype("<u2").tobytes()
 
 
-OBSTACLE_MIN_Z, OBSTACLE_MAX_Z = 0.05, 0.30  # metres above the floor: under the LiDAR plane, over floor noise
+# metres above the floor: under the LiDAR plane, over floor noise. 8 cm, not 5: over a 7-minute Gazebo search the
+# camera cells more than 25 cm from anything real had a median height of 8 cm; from 8 cm half of them go, while 81 %
+# of the coffee table's stay (2026-12-23).
+OBSTACLE_MIN_Z, OBSTACLE_MAX_Z = 0.08, 0.30
 # metres along the floor from the camera. The depth's error grows with distance: on a Gazebo scan's 255 tilted
 # frames, the share of obstacle points more than 25 cm from any real wall or furniture was 9 % at 2 m, 1.5 % at
 # 1.5 m. 1.5 m is over 4 s of warning at the robot's 0.35 m/s.

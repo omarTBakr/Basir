@@ -26,7 +26,7 @@ loop until no frontier of 0.5 m or more is left
   par while driving
     scan -> base : tilt down 0.45 rad, pan toward the path (every 0.5 s)
     robot -> ingest : frames + map pose at capture time
-    ingest -> ingest : depth x scale; low_obstacles: fit the floor,\nkeep 5-30 cm above it within 1.5 m
+    ingest -> ingest : depth x scale; low_obstacles: fit the floor,\nkeep 8-30 cm above it within 1.5 m
     ingest --> robot : {type: obstacles, points} (at most 2/s)
     robot -> nav : PointCloud2 /camera_obstacles (camera_layer marks)
   end

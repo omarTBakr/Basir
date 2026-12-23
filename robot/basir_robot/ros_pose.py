@@ -19,6 +19,7 @@ Needs rclpy, tf2_ros and the ROS message packages (ROS 2 Jazzy on the Pi, or the
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import json
 import math
 import threading
@@ -35,35 +36,79 @@ from basir_robot.wire import Intrinsics
 OBSTACLE_CELL_M = 0.05  # the laptop's obstacle cell (basir.api.posed.OBSTACLE_VOXEL)
 OBSTACLE_MEMORY_S = 600.0  # how long a cell the camera marked is republished (a bag moved away goes after this)
 OBSTACLE_CLEAR_M = 0.3  # the robot's radius (0.24 m) and a margin: no camera obstacle there
+OBSTACLE_VIEW_MOVE_M = 0.25  # a cell counts once seen from two views this far apart...
+OBSTACLE_VIEW_TURN = 0.3  # ...or with the camera turned this much (radians)
+
+
+@dataclass
+class ObstacleCell:
+    z: float
+    seen: float  # when last marked
+    views: list[tuple[float, float, float]] = field(
+        default_factory=list
+    )  # (robot x, y, camera bearing) it was seen from
+    confirmed: bool = False
+
+
+def _other_view(a: tuple[float, float, float], b: tuple[float, float, float]) -> bool:
+    turn = abs(math.atan2(math.sin(a[2] - b[2]), math.cos(a[2] - b[2])))
+    return math.hypot(a[0] - b[0], a[1] - b[1]) >= OBSTACLE_VIEW_MOVE_M or turn >= OBSTACLE_VIEW_TURN
 
 
 def remember_obstacles(
-    cells: dict[tuple[int, int], tuple[float, float]],
+    cells: dict[tuple[int, int], ObstacleCell],
     points: list[list[float]],
     now: float,
     robot_xy: tuple[float, float] | None = None,
+    view: tuple[float, float, float] | None = None,
 ) -> list[tuple[float, float, float]]:
-    """Add `points` (map x, y, z) to `cells` (5 cm cell -> (height, last seen)), forget cells older than
-    OBSTACLE_MEMORY_S, and return every remembered cell as a point to publish.
+    """Add `points` (map x, y, z) to `cells` (5 cm cell -> ObstacleCell), forget cells older than OBSTACLE_MEMORY_S,
+    and return every confirmed cell as a point to publish.
 
-    Nothing can be where the robot stands: points and remembered cells within OBSTACLE_CLEAR_M of `robot_xy` are
-    dropped. With the camera tilted steeply down at a find, one point 15 cm from the robot's centre (its own body, or
-    the floor fit) put it inside an obstacle in Gazebo, and Nav2 could neither drive nor turn (2026-12-23)."""
+    - A cell is confirmed once it was marked from two different views (`view` = robot x, y and the camera's map
+      bearing; another view is OBSTACLE_VIEW_MOVE_M away or turned OBSTACLE_VIEW_TURN). Monocular depth noise near
+      the floor mostly comes from one view and is not seen again: over a 10-minute Gazebo search 65 % of the cells
+      remembered from single sets were more than 25 cm from anything real, and they walled the robot in
+      (2026-12-23). A set with no `view` confirms at once.
+    - Nothing can be where the robot stands: points and cells within OBSTACLE_CLEAR_M of `robot_xy` are dropped. With
+      the camera tilted steeply down at a find, one point 15 cm from the robot's centre put it inside an obstacle
+      and Nav2 could neither drive nor turn.
+    """
 
     def clear(x: float, y: float) -> bool:
         return robot_xy is not None and math.hypot(x - robot_xy[0], y - robot_xy[1]) < OBSTACLE_CLEAR_M
 
     for p in points:
         x, y, z = (float(c) for c in p[:3])
-        if not clear(x, y):
-            cells[(round(x / OBSTACLE_CELL_M), round(y / OBSTACLE_CELL_M))] = (z, now)
+        if clear(x, y):
+            continue
+        key = (round(x / OBSTACLE_CELL_M), round(y / OBSTACLE_CELL_M))
+        cell = cells.get(key)
+        if cell is None:
+            cell = cells[key] = ObstacleCell(z, now)
+        cell.z, cell.seen = z, now
+        if view is None:
+            cell.confirmed = True
+        elif not cell.confirmed:
+            if any(_other_view(view, v) for v in cell.views):
+                cell.confirmed = True
+            elif len(cell.views) < 8:
+                cell.views.append(view)
     for key in [
         k
-        for k, (_, seen) in cells.items()
-        if now - seen > OBSTACLE_MEMORY_S or clear(k[0] * OBSTACLE_CELL_M, k[1] * OBSTACLE_CELL_M)
+        for k, c in cells.items()
+        if now - c.seen > OBSTACLE_MEMORY_S or clear(k[0] * OBSTACLE_CELL_M, k[1] * OBSTACLE_CELL_M)
     ]:
         del cells[key]
-    return [(i * OBSTACLE_CELL_M, j * OBSTACLE_CELL_M, z) for (i, j), (z, _) in cells.items()]
+    return [(i * OBSTACLE_CELL_M, j * OBSTACLE_CELL_M, c.z) for (i, j), c in cells.items() if c.confirmed]
+
+
+def forget_obstacles(cells: dict[tuple[int, int], ObstacleCell], xy: tuple[float, float], radius: float) -> int:
+    """Forget the remembered camera cells within `radius` of `xy`; how many went."""
+    near = [k for k in cells if math.hypot(k[0] * OBSTACLE_CELL_M - xy[0], k[1] * OBSTACLE_CELL_M - xy[1]) < radius]
+    for k in near:
+        del cells[k]
+    return len(near)
 
 
 def draw_map(data: np.ndarray, robot_cell: tuple[float, float] | None, heading: float | None, scale: int = 3) -> bytes:
@@ -139,10 +184,11 @@ class RosLink:
         self.node.create_subscription(LaserScan, "/scan", self._on_scan, qos_profile_sensor_data)
         self._obstacles_pub = self.node.create_publisher(PointCloud2, "/camera_obstacles", 10)
         self.obstacle_points = 0
-        self._obstacle_cells: dict[tuple[int, int], tuple[float, float]] = {}  # 5 cm cell -> (height, last seen)
+        self._obstacle_cells: dict[tuple[int, int], ObstacleCell] = {}  # 5 cm cell -> what the camera marked there
         self.scan_state: dict[str, Any] = {"state": "unknown"}
         self.on_scan_state: Any = None  # callback(dict), set by the robot program
         self.node.create_subscription(String, "/basir/scan_state", self._on_scan_state, latched)
+        self.node.create_subscription(String, "/basir/forget_obstacles", self._on_forget_obstacles, 10)
         self._map: tuple[np.ndarray, float, float, float] | None = None
         self._map_png: bytes | None = None
         self._map_png_at = 0.0
@@ -225,22 +271,29 @@ class RosLink:
 
         if message.get("world") not in (None, self.world):
             return
-        robot = self._robot_xy()
-        points = remember_obstacles(self._obstacle_cells, message.get("points", []), time.monotonic(), robot)
+        pose = self._robot_pose()
+        robot = (pose[0], pose[1]) if pose is not None else None
+        view = None
+        if pose is not None and self.pantilt_now is not None:
+            view = (pose[0], pose[1], pose[2] + self.pantilt_now[0])
+        points = remember_obstacles(self._obstacle_cells, message.get("points", []), time.monotonic(), robot, view)
         header = Header()
         header.frame_id = self.map_frame
         header.stamp = self.node.get_clock().now().to_msg()
         self._obstacles_pub.publish(point_cloud2.create_cloud_xyz32(header, points))
         self.obstacle_points = len(points)
 
-    def _robot_xy(self) -> tuple[float, float] | None:
+    def _robot_pose(self) -> tuple[float, float, float] | None:
+        """The robot's map x, y and yaw now, or None."""
         from rclpy.time import Time
 
         try:
             t = self.buffer.lookup_transform(self.map_frame, self.base_frame, Time())
         except Exception:
             return None
-        return float(t.transform.translation.x), float(t.transform.translation.y)
+        q = t.transform.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        return float(t.transform.translation.x), float(t.transform.translation.y), yaw
 
     def lidar_points(self, intrinsics: Intrinsics, laser_frame: str = "laser_link") -> np.ndarray | None:
         """The newest LiDAR scan as (u, v, z) in the camera image, or None without a scan or the transform."""
@@ -313,6 +366,17 @@ class RosLink:
         return self._map_png
 
     # ---- scan ----
+    def _on_forget_obstacles(self, msg: Any) -> None:
+        """The scan node's `{"x", "y", "radius"}`: two goals in a row failed, maybe a fence of camera noise."""
+        try:
+            body = json.loads(msg.data)
+            x, y, radius = float(body["x"]), float(body["y"]), float(body.get("radius", 1.0))
+        except (ValueError, KeyError, TypeError):
+            return
+        gone = forget_obstacles(self._obstacle_cells, (x, y), radius)
+        if gone:
+            self.last_error = f"forgot {gone} camera obstacle cells near the robot"
+
     def _on_scan_state(self, msg: Any) -> None:
         try:
             self.scan_state = json.loads(msg.data)

@@ -170,9 +170,9 @@ def test_aim_at_and_robot_goal() -> None:
 
 
 def test_camera_obstacles_are_remembered_then_forgotten() -> None:
-    from basir_robot.ros_pose import OBSTACLE_MEMORY_S, remember_obstacles
+    from basir_robot.ros_pose import OBSTACLE_MEMORY_S, ObstacleCell, remember_obstacles
 
-    cells: dict[tuple[int, int], tuple[float, float]] = {}
+    cells: dict[tuple[int, int], ObstacleCell] = {}
     assert len(remember_obstacles(cells, [[0.2, 0.9, 0.25], [0.21, 0.91, 0.2]], now=0.0)) == 1  # one 5 cm cell
     kept = remember_obstacles(cells, [], now=10.0)  # an empty set (looking elsewhere) keeps the table
     assert kept == [(pytest.approx(0.2), pytest.approx(0.9), 0.2)]
@@ -182,11 +182,33 @@ def test_camera_obstacles_are_remembered_then_forgotten() -> None:
 
 
 def test_nothing_is_remembered_where_the_robot_stands() -> None:
-    from basir_robot.ros_pose import remember_obstacles
+    from basir_robot.ros_pose import ObstacleCell, remember_obstacles
 
-    cells: dict[tuple[int, int], tuple[float, float]] = {}
+    cells: dict[tuple[int, int], ObstacleCell] = {}
     remember_obstacles(cells, [[1.2, 1.6, 0.3]], now=0.0)  # in front of where the robot will stop
     kept = remember_obstacles(cells, [[1.05, 1.1, 0.08], [0.7, 0.9, 0.26]], now=1.0, robot_xy=(1.2, 1.13))
     assert sorted((round(x, 2), round(y, 2)) for x, y, _ in kept) == [(0.7, 0.9), (1.2, 1.6)]
     kept = remember_obstacles(cells, [], now=2.0, robot_xy=(1.2, 1.5))  # it drove onto a remembered cell: forgotten
     assert [(round(x, 2), round(y, 2)) for x, y, _ in kept] == [(0.7, 0.9)]
+
+
+def test_a_camera_obstacle_counts_once_seen_from_a_second_view() -> None:
+    from basir_robot.ros_pose import ObstacleCell, remember_obstacles
+
+    cells: dict[tuple[int, int], ObstacleCell] = {}
+    table, noise = [0.7, 0.9, 0.26], [2.0, 0.2, 0.06]
+    assert remember_obstacles(cells, [table, noise], now=0.0, view=(0.0, 0.0, 0.5)) == []
+    assert remember_obstacles(cells, [table, noise], now=0.5, view=(0.05, 0.0, 0.55)) == []  # the same view again
+    kept = remember_obstacles(cells, [table], now=1.0, view=(0.4, 0.0, 0.6))  # the robot moved: the table again
+    assert [(round(x, 2), round(y, 2)) for x, y, _ in kept] == [(0.7, 0.9)]
+    kept = remember_obstacles(cells, [], now=2.0, view=(0.4, 0.0, 2.0))  # confirmed cells stay
+    assert len(kept) == 1
+
+
+def test_camera_cells_near_the_robot_can_be_forgotten() -> None:
+    from basir_robot.ros_pose import ObstacleCell, forget_obstacles, remember_obstacles
+
+    cells: dict[tuple[int, int], ObstacleCell] = {}
+    remember_obstacles(cells, [[1.0, 1.0, 0.1], [1.5, 1.0, 0.1], [3.0, 1.0, 0.25]], now=0.0)
+    assert forget_obstacles(cells, (1.0, 1.2), 1.0) == 2
+    assert [(round(x, 2), round(y, 2)) for x, y, _ in remember_obstacles(cells, [], now=1.0)] == [(3.0, 1.0)]
