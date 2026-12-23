@@ -114,11 +114,16 @@ class Streamer:
             return self.intrinsics.scaled(width, height)
         return self.intrinsics
 
-    def message(self, seq: int, taken: float, jpeg: bytes, width: int, height: int) -> bytes:
-        """One frame's message: the JPEG with the pose for `taken` (when known), gravity and intrinsics."""
+    def message(self, seq: int, taken: float, jpeg: bytes, width: int, height: int) -> bytes | None:
+        """One frame's message: the JPEG with the pose for `taken` (when known), gravity and intrinsics. None for a
+        frame without its pose from a pose source that always gives one (ROS starting): such a frame would go the
+        phone's way, colour-only tracking, and the memory session it starts would stay in a world of its own, so
+        nothing the robot sees there would be on its map (a restart in Gazebo, 2026-12-23)."""
         located = self.pose.locate(taken)
         if located is None:
             self.telemetry.unposed += 1
+            if getattr(self.pose, "posed_only", False):
+                return None
             return encode(seq, taken, jpeg, intrinsics=self.frame_intrinsics(width, height))
         self.telemetry.posed += 1
         return encode(
@@ -192,11 +197,13 @@ class Streamer:
             shot = self.camera.latest()
             if shot is not None and shot.number != last_number:
                 last_number = shot.number
-                self._seq += 1
-                self._sent_at[self._seq] = time.perf_counter()
-                await socket.send(self.message(self._seq, shot.taken, shot.jpeg, shot.width, shot.height))
-                self.telemetry.sent += 1
-                window_sent += 1
+                message = self.message(self._seq + 1, shot.taken, shot.jpeg, shot.width, shot.height)
+                if message is not None:
+                    self._seq += 1
+                    self._sent_at[self._seq] = time.perf_counter()
+                    await socket.send(message)
+                    self.telemetry.sent += 1
+                    window_sent += 1
             if (span := time.monotonic() - window_start) >= 2.0:
                 self.telemetry.send_fps = round(window_sent / span, 1)
                 window_start, window_sent = time.monotonic(), 0

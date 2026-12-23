@@ -197,3 +197,12 @@ def test_streamer_with_a_wrong_token_is_refused(lan_server: LanServer) -> None:
     asyncio.run(go())
     assert streamer.telemetry.closed_reason.startswith("1008")
     assert streamer.telemetry.results == 0
+
+
+def test_a_pose_source_that_always_poses_sends_no_unposed_frame() -> None:
+    class Starting(NoPose):
+        posed_only = True  # like RosLink while ROS is still starting
+
+    streamer = Streamer(Link("http://127.0.0.1:1", "robot-1", "t", ""), StillCamera(), Starting())
+    assert streamer.message(1, 0.0, b"j", 640, 480) is None
+    assert streamer.telemetry.unposed == 1

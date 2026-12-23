@@ -132,6 +132,8 @@ def draw_map(data: np.ndarray, robot_cell: tuple[float, float] | None, heading: 
 
 
 class RosLink:
+    posed_only = True  # a frame without its map pose is not sent (Streamer.message)
+
     """The robot's ROS 2 node: pose source (`locate`, `status`), camera topic, map picture and scan commands."""
 
     def __init__(
