@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 import functools
 import json
 import logging
+import math
 from pathlib import Path
 import time
 from typing import Any
@@ -914,6 +915,10 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         # docs/61: the robot's "take me to it": the remembered object, in the robot's map frame, answered with
         # {"type": "located", "q", "found", "position"?, "label"?, "message"}
         await websocket.send_text(json.dumps(await _locate_for_robot(websocket, state, device, body.get("q"))))
+    elif kind == "search_look":
+        # docs/61: a stop of the robot's search, its views' pictures; answered with {"type": "search_look", "q",
+        # "found", "position"?, "label"?, "scores": [[x, y, bearing, score], ...]}
+        await websocket.send_text(json.dumps(await _search_look(websocket, state, device, body)))
     elif kind == "lidar_scale":
         # docs/61: the robot's LiDAR points projected into its image, `points` = [[u, v, z], ...]; measured on the
         # next estimated frame, answered with {"type": "lidar_scale", "ok", "scale", "why"} after it
@@ -1011,7 +1016,6 @@ async def _people_list(state: IngestState, device: str) -> dict[str, Any]:
 
 
 async def _locate_for_robot(websocket: WebSocket, state: IngestState, device: str, q: Any) -> dict[str, Any]:
-    from basir.api.posed import robot_goal
 
     if not isinstance(q, str) or not q.strip() or len(q) > 200:
         return {"type": "located", "q": q, "found": False, "message": "'q' must name a thing"}
@@ -1024,9 +1028,7 @@ async def _locate_for_robot(websocket: WebSocket, state: IngestState, device: st
     room = await _robot_room_object(locator, device, q, home_world)
     if room is not None:
         return room
-    result = await locator.find(q.strip(), from_device=device)
-    current = state.poses.get(device)
-    goal = robot_goal(result.sightings, device, current.world if current else None, home_world)
+    result, goal = await _live_goal(locator, state, device, q, home_world)
     if goal is None:
         why = result.message if result.status != "found" else "I remember it, but not on the robot's map."
         return {"type": "located", "q": q, "found": False, "message": why}
@@ -1040,6 +1042,91 @@ async def _locate_for_robot(websocket: WebSocket, state: IngestState, device: st
         "seen": getattr(sighting, "seen", ""),
         "message": result.message,
     }
+
+
+async def _live_goal(locator: Any, state: IngestState, device: str, q: str, home_world: str) -> tuple[Any, Any]:
+    """The locator's answer and, from its sightings, where the robot should drive (None: not on its map)."""
+    from basir.api.posed import robot_goal
+
+    result = await locator.find(q.strip(), from_device=device)
+    current = state.poses.get(device)
+    return result, robot_goal(result.sightings, device, current.world if current else None, home_world)
+
+
+SEARCH_MAX_VIEWS = 8
+SEARCH_MAX_JPEG = 400_000  # base64 characters per view
+
+
+def _search_views(raw: Any) -> list[tuple[float, float, float, bytes]] | None:
+    """A `search_look`'s views as (x, y, bearing, jpeg), or None when the body is wrong."""
+    import base64
+    import binascii
+
+    if not isinstance(raw, list) or not 0 < len(raw) <= SEARCH_MAX_VIEWS:
+        return None
+    views = []
+    for v in raw:
+        if not isinstance(v, dict) or not isinstance(v.get("jpeg"), str) or len(v["jpeg"]) > SEARCH_MAX_JPEG:
+            return None
+        try:
+            x, y, bearing = (float(v[k]) for k in ("x", "y", "bearing"))
+            jpeg = base64.b64decode(v["jpeg"], validate=True)
+        except (KeyError, TypeError, ValueError, binascii.Error):
+            return None
+        if not all(math.isfinite(n) for n in (x, y, bearing)) or not jpeg.startswith(b"\xff\xd8"):
+            return None
+        views.append((x, y, bearing, jpeg))
+    return views
+
+
+async def _search_look(websocket: WebSocket, state: IngestState, device: str, body: dict[str, Any]) -> dict[str, Any]:
+    """docs/61: one stop of the robot's search. Is the thing seen now (the views streamed at this stop are keyframes
+    already)? If not, how much each view looked like it (SigLIP 2, picture against "a photo of a <thing>"), so the
+    robot goes on towards the most alike."""
+    q = body.get("q")
+    reply: dict[str, Any] = {"type": "search_look", "q": q, "found": False, "scores": []}
+    views = _search_views(body.get("views"))
+    if not isinstance(q, str) or not q.strip() or len(q) > 200 or views is None:
+        return reply | {"message": f"'q' must name a thing and 'views' be 1 to {SEARCH_MAX_VIEWS} pictures"}
+    owner = getattr(websocket.app.state, "console", websocket.app)
+    locator = getattr(getattr(owner.state, "ask", None), "locator", None)
+    if locator is None or not hasattr(locator, "find"):
+        return reply | {"message": "the memory is not running"}
+    home_world = getattr(getattr(owner.state, "settings", None), "home_world", "home")
+    try:
+        result, goal = await _live_goal(locator, state, device, q, home_world)
+    except Exception as e:  # the search goes on by its views
+        logger.warning("Robot search: locating %r failed: %s", q, e)
+        result, goal = None, None
+    if goal is not None:
+        position, sighting = goal
+        label = getattr(result, "phrase_en", "") or q
+        logger.info("Robot %s search: saw the %s at %s", device, label, [round(v, 2) for v in position])
+        return reply | {
+            "found": True,
+            "position": [round(float(v), 3) for v in position],
+            "label": label,
+            "seen": getattr(sighting, "seen", ""),
+        }
+    perception = getattr(locator, "perception", None)
+    if perception is None:
+        return reply | {"message": "no picture model"}
+    phrase = (getattr(result, "phrase_en", "") or q).strip()
+    try:
+        images = np.asarray(await perception.embed_images([v[3] for v in views]), dtype=np.float64)
+        text = np.asarray(await perception.embed_text([f"a photo of a {phrase}"]), dtype=np.float64)[0]
+    except Exception as e:
+        logger.warning("Robot search: scoring views failed: %s", e)
+        return reply | {"message": "could not score the views"}
+    images /= np.linalg.norm(images, axis=1, keepdims=True) + 1e-9
+    text /= np.linalg.norm(text) + 1e-9
+    scores = images @ text
+    reply["scores"] = [
+        [round(x, 3), round(y, 3), round(b, 3), round(float(s), 4)]
+        for (x, y, b, _), s in zip(views, scores, strict=True)
+    ]
+    logger.info("Robot %s search for %r: view scores %s", device, phrase, [round(float(s), 3) for s in scores])
+    return reply
 
 
 async def _robot_room_object(locator: Any, device: str, q: str, home_world: str) -> dict[str, Any] | None:

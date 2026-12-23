@@ -10,6 +10,11 @@ position of cell (0, 0)'s corner, `resolution` metres per cell.
 `choose()` ranks frontiers by travel cost (straight-line distance plus a turn penalty) divided by `1 + gain`, where
 gain is an optional semantic score per frontier (VLFM-style search: how well the camera's view towards it matches the
 thing being looked for). With no scores it is plain nearest-frontier exploration.
+
+The search (docs/61) uses the same `choose()`. After a scan the saved map is all known, so there are almost no
+frontiers left: the search also visits `viewpoints()`, free spots spread over the known map, skipping the ones near
+its earlier stops (`unvisited()`). `view_gains()` turns the laptop's SigLIP scores of the views taken at each stop
+into gains, so spots the camera saw something like the thing towards come first.
 """
 
 from __future__ import annotations
@@ -189,3 +194,84 @@ def aim_at(
     bearing = math.atan2(math.sin(bearing), math.cos(bearing))
     tilt = math.atan2(camera_height_m - oz, max(0.1, math.hypot(ox - x, oy - y)))
     return max(-pan_limit, min(pan_limit, bearing)), max(tilt_range[0], min(tilt_range[1], tilt))
+
+
+def viewpoints(grid: Grid, spacing_m: float = 1.0, clearance_m: float = 0.35) -> list[Frontier]:
+    """Free cells on a lattice `spacing_m` apart, at least `clearance_m` from anything occupied or unknown: places a
+    search can stop and look from. Shaped as `Frontier` (size 0), so `choose()` takes them as they are."""
+    data = grid.data.astype(np.int16)
+    free = (data >= 0) & (data < FREE_MAX)
+    radius = math.ceil(clearance_m / grid.resolution)
+    blocked = _dilate((data >= OCCUPIED_MIN) | (data < 0), radius)
+    open_ = free & ~blocked
+    step = max(1, round(spacing_m / grid.resolution))
+    found = []
+    h, w = data.shape
+    for r in range(step // 2, h, step):
+        for c in range(step // 2, w, step):
+            window = open_[max(0, r - step // 2) : r + step // 2 + 1, max(0, c - step // 2) : c + step // 2 + 1]
+            if not window.any():
+                continue
+            if open_[r, c]:  # the lattice point itself, else the open cell nearest it in its square
+                rr, cc = r, c
+            else:
+                cells = np.argwhere(window)
+                rr0, cc0 = max(0, r - step // 2), max(0, c - step // 2)
+                k = int(np.argmin(((cells - [r - rr0, c - cc0]) ** 2).sum(axis=1)))
+                rr, cc = int(cells[k][0]) + rr0, int(cells[k][1]) + cc0
+            x, y = grid.to_world(rr, cc)
+            found.append(Frontier(x, y, 0.0, 1))
+    return found
+
+
+def unvisited(points: list[Frontier], visited: list[tuple[float, float]], radius_m: float = 0.9) -> list[Frontier]:
+    """The points farther than `radius_m` from every place already looked from."""
+    return [p for p in points if not _too_close(p, visited, radius_m)]
+
+
+@dataclass(frozen=True)
+class View:
+    """One camera view taken during a search: where from, which way (map yaw) and how much it looked like the thing
+    (the laptop's SigLIP 2 cosine between the picture and "a photo of a <thing>")."""
+
+    x: float
+    y: float
+    bearing: float
+    score: float
+
+
+def view_gains(
+    points: list[Frontier],
+    views: list[View],
+    half_fov: float = 0.5,
+    weight: float = 2.0,
+    min_range: float = 0.02,
+    max_range_m: float = 6.0,
+) -> list[float]:
+    """Per point: `weight` x the best normalised score among the views looking towards it (its bearing from the
+    view's position within `half_fov` of the view's, and within `max_range_m`).
+
+    Scores are normalised over all the views of the search (0 for the least alike, 1 for the most). SigLIP cosines of
+    unrelated views differ by about 0.01, so when the spread is under `min_range` every gain is 0: no view stood out.
+    """
+    if not views:
+        return [0.0] * len(points)
+    scores = np.array([v.score for v in views], dtype=np.float64)
+    spread = float(scores.max() - scores.min())
+    if spread < min_range:
+        return [0.0] * len(points)
+    norm = (scores - scores.min()) / spread
+    gains = []
+    for p in points:
+        best = 0.0
+        for v, n in zip(views, norm, strict=True):
+            distance = math.hypot(p.x - v.x, p.y - v.y)
+            if distance > max_range_m:
+                continue
+            if distance > 0.3:
+                off = math.atan2(p.y - v.y, p.x - v.x) - v.bearing
+                if abs(math.atan2(math.sin(off), math.cos(off))) > half_fov:
+                    continue
+            best = max(best, float(n))
+        gains.append(weight * best)
+    return gains

@@ -134,12 +134,17 @@
           <input id="ask-text" maxlength="300" placeholder="Or type: where is the remote?" aria-label="Question">
           <button class="big primary" type="submit">Ask</button>
         </form>
+        <form class="ask-form" id="search-form" autocomplete="off">
+          <input id="search-text" maxlength="120" placeholder="Or let the robot look for: keys" aria-label="Thing to look for">
+          <button class="big" type="submit">Search</button>
+          <button class="big" type="button" id="search-stop" hidden>Stop</button>
+        </form>
       </div>
       <div class="card answer">
         <div id="heard" class="muted" dir="auto"></div>
         <div id="answer" dir="auto" aria-live="polite">Ask where something is. Basir answers out loud.</div>
         <div class="sighting" id="sighting" hidden><img id="sighting-img" alt="Where it was seen"><div id="sighting-text" class="muted" dir="auto"></div>
-          <div class="go-row"><button class="big primary" id="go">Take me there</button><button class="big" id="go-stop" hidden>Stop</button></div></div>
+          <div class="go-row"><button class="big primary" id="go">Take me there</button><button class="big" id="go-search">Look again</button><button class="big" id="go-stop" hidden>Stop</button></div></div>
       </div>
     </section>
     <section class="tab" id="tab-camera" role="tabpanel" aria-labelledby="b-camera">

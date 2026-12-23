@@ -30,6 +30,7 @@ from basir_robot.camera import Camera, FileCamera, UvcCamera
 from basir_robot.link import CONFIG_DIR, Link, pair
 from basir_robot.local_web import RobotWeb
 from basir_robot.pose import FixedPose, NoPose, PoseSource
+from basir_robot.search import SearchRelay
 from basir_robot.stream import Streamer
 from basir_robot.wire import Intrinsics
 
@@ -143,6 +144,7 @@ async def run(args: argparse.Namespace) -> int:
         }
 
     loop = asyncio.get_running_loop()
+    relay: SearchRelay | None = None
 
     async def control(message: dict[str, Any]) -> bool | str:
         """The screen's control messages: a scan also starts or stops the robot's driving (docs/60); `pantilt`
@@ -162,6 +164,13 @@ async def run(args: argparse.Namespace) -> int:
             if ros is None or not isinstance(q, str) or not q.strip():
                 return False
             return await streamer.send_control({"type": "locate", "q": q.strip()})
+        if message.get("type") == "search":  # look for it: remembered things are driven to, others searched for
+            q = message.get("q")
+            if relay is None or not isinstance(q, str) or not q.strip() or len(q) > 200:
+                return False
+            if ros is not None and not ros.search_ready():
+                return "The robot's navigation is still starting. Try again in a few seconds."
+            return await relay.start(q)
         if message.get("type") == "goto_stop":
             if ros is None:
                 return False
@@ -186,15 +195,21 @@ async def run(args: argparse.Namespace) -> int:
         ros.on_scan_state = scan_state
         streamer.on_obstacles = ros.publish_obstacles  # docs/61: the laptop's low obstacles -> Nav2
 
+        relay = SearchRelay(camera, ros, streamer.send_control, loop)
+
         def located(reply: dict[str, Any]) -> None:
-            if reply.get("found") and reply.get("position"):
-                ros.goto(reply["position"], str(reply.get("label") or reply.get("q") or ""))
+            why = relay.located(reply)
+            if why is not None:
+                state = {"type": "robot_scan", "state": "not_found", "search": reply.get("q"), "why": why}
+                streamer.telemetry.replies.append({"at": time.time(), **state})
 
         streamer.handlers["located"] = located
+        streamer.handlers["search_look"] = relay.answered
         measured = {"scan": False}
 
         def scan_state_and_scale(state: dict[str, Any]) -> None:
             scan_state(state)
+            relay.on_state(state)
             if state.get("state") == "looking" and not measured["scan"]:
                 measured["scan"] = True  # once per program run: the first stop's level, centred view
                 asyncio.run_coroutine_threadsafe(measure_depth_scale(), loop)

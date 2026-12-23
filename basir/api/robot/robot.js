@@ -84,6 +84,10 @@ function onReply(reply) {
   } else if (reply.type === "robot_scan" && reply.goto !== undefined && GOTO_TEXT[reply.state]) {
     set("state", GOTO_TEXT[reply.state](reply));
     $("go-stop").hidden = reply.state !== "going";
+    if (reply.state !== "going") $("search-stop").hidden = true; // a search that found it ends with the go-to
+  } else if (reply.type === "robot_scan" && reply.search !== undefined && SEARCH_TEXT[reply.state]) {
+    set("state", SEARCH_TEXT[reply.state](reply));
+    $("search-stop").hidden = !["searching", "looking", "looked", "found"].includes(reply.state);
   } else if (reply.type === "scan_progress") {
     set("scan-covered", `${Math.round((reply.covered || 0) * 100)} %`);
   } else if (reply.type === "scan") {
@@ -249,6 +253,30 @@ $("go").addEventListener("click", async () => {
   if (!(await control({ type: "goto", q: lastPhrase }))) set("state", "The robot is not connected to the laptop.");
 });
 $("go-stop").addEventListener("click", () => control({ type: "goto_stop" }));
+
+// Search (docs/61): something Basir has not seen. The robot goes to it if the laptop remembers it, else drives from
+// place to place looking, towards the views that looked most like it, until the laptop sees it.
+async function search(q) {
+  q = (q || "").trim();
+  if (!q) return;
+  set("state", `Looking for the ${q}…`);
+  if (!(await control({ type: "search", q }))) set("state", controlError || "The robot is not connected to the laptop.");
+}
+$("search-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  search($("search-text").value);
+});
+$("go-search").addEventListener("click", () => search(lastPhrase));
+$("search-stop").addEventListener("click", () => control({ type: "goto_stop" }));
+const SEARCH_TEXT = {
+  searching: (r) => `Looking for the ${r.search}… ${r.stops || 0} places so far.`,
+  looking: (r) => `Looking around for the ${r.search}…`,
+  looked: (r) => `Checking what I saw for the ${r.search}…`,
+  found: (r) => `I can see the ${r.label || r.search}. Going there.`,
+  not_found: (r) => `I didn't find the ${r.search}: ${r.why || "I looked everywhere I could reach"}.`,
+  stopped: () => "Stopped.",
+  busy: () => "The robot is busy.",
+};
 const GOTO_TEXT = {
   going: (r) => `Driving to the ${r.goto}…`,
   arrived: (r) => `Here is the ${r.goto}.`,

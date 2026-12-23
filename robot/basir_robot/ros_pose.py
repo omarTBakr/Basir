@@ -105,6 +105,8 @@ class RosLink:
         )
         self._scan_cmd = self.node.create_publisher(String, "/basir/scan_cmd", 10)
         self._goto = self.node.create_publisher(String, "/basir/goto", 10)
+        self._search = self.node.create_publisher(String, "/basir/search", 10)
+        self._search_hint = self.node.create_publisher(String, "/basir/search_hint", 10)
         from sensor_msgs.msg import JointState
         from std_msgs.msg import Float64
 
@@ -307,6 +309,24 @@ class RosLink:
 
         x, y, z = (float(v) for v in position[:3])
         self._goto.publish(String(data=json.dumps({"x": x, "y": y, "z": z, "label": label})))
+
+    def search_ready(self) -> bool:
+        return bool(self._search.get_subscription_count())
+
+    def search(self, label: str) -> bool:
+        """Look for something Basir does not remember (docs/61); False while no scan node listens yet."""
+        from std_msgs.msg import String
+
+        if self._search.get_subscription_count() == 0:
+            return False
+        self._search.publish(String(data=json.dumps({"label": label})))
+        return True
+
+    def search_hint(self, hint: dict[str, Any]) -> None:
+        """The laptop's answer to a search stop's views: scores per view, or where the thing is."""
+        from std_msgs.msg import String
+
+        self._search_hint.publish(String(data=json.dumps(hint)))
 
     def stop_scan(self) -> None:
         from std_msgs.msg import String

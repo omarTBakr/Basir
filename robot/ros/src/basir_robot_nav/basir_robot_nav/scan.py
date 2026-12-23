@@ -4,9 +4,16 @@ Topics:
     /basir/scan_cmd    std_msgs/String in: "start" | "stop" (the robot program forwards the screen's Start/Stop)
     /basir/goto        std_msgs/String in, JSON {"x", "y", "z", "label"}: drive to an object Basir remembers, in the
                        map frame, stop in front of it and point the camera at it (docs/61); "stop" on scan_cmd ends it
+    /basir/search      std_msgs/String in, JSON {"label"}: look for something Basir does not remember (docs/61):
+                       drive between frontiers and viewpoints, look around at each stop, go to it once the laptop
+                       sees it; "stop" on scan_cmd ends it
+    /basir/search_hint std_msgs/String in, JSON {"scores": [[x, y, bearing, score], ...], "found": {x, y, z,
+                       label} | null}: the laptop's answer to a stop's views, relayed by the robot program
     /basir/scan_state  std_msgs/String out, JSON: {"state", "explored", "stops", "goal"?, "why"?}
                        states: idle, choosing, driving, looking, returning, done, stopped, failed; for a go-to
-                       (with "goto": label): going, arrived, unreachable
+                       (with "goto": label): going, arrived, unreachable; for a search (with "search": label):
+                       searching, looking (one per settled view, with "view", "x", "y", "bearing"), looked,
+                       found, not_found, stopped, then the go-to's states
     /map               nav_msgs/OccupancyGrid in (slam_toolbox)
     /pan_cmd /tilt_cmd std_msgs/Float64 out: the camera's pan/tilt (radians; a positive tilt looks down)
     /pantilt/settled   std_msgs/Bool in (the real robot's base node); in simulation /joint_states reaching the
@@ -32,7 +39,18 @@ import threading
 import time
 
 from action_msgs.msg import GoalStatus
-from basir_robot.frontiers import Grid, aim_at, approach_pose, choose, explored_share, find_frontiers
+from basir_robot.frontiers import (
+    Grid,
+    View,
+    aim_at,
+    approach_pose,
+    choose,
+    explored_share,
+    find_frontiers,
+    unvisited,
+    view_gains,
+    viewpoints,
+)
 from geometry_msgs.msg import PoseStamped
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
@@ -66,6 +84,8 @@ class Scan(Node):
         self.map_file = str(self.declare_parameter("map_file", "").value)  # where a finished scan saves the map
         self.goal_timeout_s = self.declare_parameter("goal_timeout_s", 60.0).value
         self.max_minutes = self.declare_parameter("max_minutes", 20.0).value
+        self.search_max_minutes = self.declare_parameter("search_max_minutes", 10.0).value
+        self.hint_timeout_s = self.declare_parameter("hint_timeout_s", 15.0).value  # the laptop's answer per stop
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
         self.nav = ActionClient(self, NavigateToPose, "navigate_to_pose")
@@ -75,6 +95,10 @@ class Scan(Node):
         self.create_subscription(OccupancyGrid, "/map", self._on_map, latched)
         self.create_subscription(String, "/basir/scan_cmd", self._on_cmd, 10)
         self.create_subscription(String, "/basir/goto", self._on_goto, 10)
+        self.create_subscription(String, "/basir/search", self._on_search, 10)
+        self.create_subscription(String, "/basir/search_hint", self._on_hint, 10)
+        self.hint: dict | None = None
+        self.hint_event = threading.Event()
         self.create_subscription(Bool, "/pantilt/settled", self._on_settled, 10)
         self.create_subscription(JointState, "/joint_states", self._on_joints, 10)
         self.settled_msg: tuple[float, bool] | None = None  # (when, value) from the real base node
@@ -115,6 +139,28 @@ class Scan(Node):
         self.stop_flag.clear()
         self.worker = threading.Thread(target=self._goto, args=(target, str(body.get("label", ""))), daemon=True)
         self.worker.start()
+
+    def _on_search(self, msg: String) -> None:
+        try:
+            label = str(json.loads(msg.data)["label"]).strip()
+        except (ValueError, KeyError, TypeError):
+            label = ""
+        if not label:
+            self.get_logger().warning(f"bad search: {msg.data!r}")
+            return
+        if self.worker is not None and self.worker.is_alive():
+            self._say("busy", search=label)
+            return
+        self.stop_flag.clear()
+        self.worker = threading.Thread(target=self._search, args=(label,), daemon=True)
+        self.worker.start()
+
+    def _on_hint(self, msg: String) -> None:
+        try:
+            self.hint = json.loads(msg.data)
+        except ValueError:
+            return
+        self.hint_event.set()
 
     def _on_cmd(self, msg: String) -> None:
         command = msg.data.strip().lower()
@@ -245,6 +291,93 @@ class Scan(Node):
                 self._say("arrived", goto=label, pan=round(pan, 2), tilt=round(tilt, 2))
                 return
         self._say("unreachable", goto=label, why="no free place to stop near it")
+
+    # ---- search ----
+    def _search_look(self, label: str) -> dict | None:
+        """Look round level at a stop, telling the robot program each settled view (it keeps the picture), then
+        wait for the laptop's answer: view scores, or where the thing is. None when no answer came in time."""
+        robot = self._robot()
+        self.hint, self.hint_event = None, threading.Event()
+        for i, angle in enumerate(PAN_ANGLES):
+            if self.stop_flag.is_set():
+                return None
+            self._look(angle, 0.0)
+            here = self._robot() or robot
+            if here is None:
+                continue
+            bearing = math.atan2(math.sin(here[2] + angle), math.cos(here[2] + angle))
+            self._say(
+                "looking", search=label, view=i, x=round(here[0], 3), y=round(here[1], 3), bearing=round(bearing, 3)
+            )
+            time.sleep(0.3)  # the robot program takes the next frame after this message
+        self._pan(0.0, self.drive_tilt)
+        self._say("looked", search=label)
+        deadline = time.monotonic() + self.hint_timeout_s
+        while not self.hint_event.is_set() and time.monotonic() < deadline and not self.stop_flag.is_set():
+            time.sleep(0.05)
+        return self.hint
+
+    def _search(self, label: str) -> None:
+        """Drive to the most promising unvisited place, look round, ask the laptop; until it sees the thing, nothing
+        is left to visit, or the time is up (docs/61)."""
+        self.stops = 0
+        if not self.nav.wait_for_server(timeout_sec=30):
+            self._say("not_found", search=label, why="Nav2 is not running")
+            return
+        started = time.monotonic()
+        deadline = started + 60 * self.search_max_minutes
+        visited: list[tuple[float, float]] = []
+        failed: list[tuple[float, float]] = []
+        views: list[View] = []
+        refused = 0
+        at_stop = True  # look from where it stands first
+        while not self.stop_flag.is_set() and time.monotonic() < deadline:
+            robot = self._robot()
+            if robot is None or self.grid is None:
+                time.sleep(0.5)
+                continue
+            if at_stop:
+                visited.append((robot[0], robot[1]))
+                hint = self._search_look(label)
+                if self.stop_flag.is_set():
+                    break
+                found = (hint or {}).get("found")
+                if found:
+                    target = (float(found["x"]), float(found["y"]), float(found.get("z", 0.0)))
+                    name = str(found.get("label") or label)
+                    self._say("found", search=label, target=[round(v, 2) for v in target], label=name)
+                    self._goto(target, name)
+                    return
+                for row in (hint or {}).get("scores") or []:
+                    try:
+                        views.append(View(*(float(v) for v in row[:4])))
+                    except (TypeError, ValueError):
+                        continue
+                at_stop = False
+            self._say("searching", search=label)
+            candidates = find_frontiers(self.grid, self.min_frontier_m) + unvisited(viewpoints(self.grid), visited)
+            target = choose(candidates, *robot, gains=view_gains(candidates, views), failed=failed)
+            if target is None:
+                self._say("not_found", search=label, why="nowhere left to look")
+                return
+            self._say("searching", search=label, goal=[round(target.x, 2), round(target.y, 2)])
+            reached = self._go(target.x, target.y)
+            if reached:
+                self.stops += 1
+                at_stop = True
+            elif reached is None:
+                refused += 1
+                if refused >= 10:
+                    self._say("not_found", search=label, why="Nav2 keeps refusing goals")
+                    return
+                time.sleep(2.0)
+            else:
+                failed.append((target.x, target.y))
+                visited.append((target.x, target.y))
+        if self.stop_flag.is_set():
+            self._say("stopped", search=label)
+            return
+        self._say("not_found", search=label, why="I ran out of time")
 
     def _save_map(self) -> bool:
         """slam_toolbox's pose graph to `map_file`, so the next start carries on in the same map (docs/61)."""
