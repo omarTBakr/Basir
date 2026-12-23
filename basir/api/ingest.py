@@ -592,12 +592,6 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
             await _cancel_and_wait(estimator_task)
         if posed_task is not None:
             await _cancel_and_wait(posed_task)
-        # a distance calibration measures this stream's frames: with the stream gone it cannot finish, and left
-        # running it raced the connection's teardown (a test failed 1 run in 30)
-        calibration = state.calibrations.get(device)
-        if calibration is not None and estimator is not None and not calibration.done():
-            del state.calibrations[device]
-            await _cancel_and_wait(calibration)
 
 
 async def _cancel_and_wait(task: asyncio.Task[Any]) -> None:
