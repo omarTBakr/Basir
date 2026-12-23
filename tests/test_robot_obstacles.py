@@ -179,3 +179,14 @@ def test_camera_obstacles_are_remembered_then_forgotten() -> None:
     assert remember_obstacles(cells, [[3.0, 1.0, 0.1]], now=OBSTACLE_MEMORY_S + 1) == [
         (pytest.approx(3.0), pytest.approx(1.0), 0.1)
     ]
+
+
+def test_nothing_is_remembered_where_the_robot_stands() -> None:
+    from basir_robot.ros_pose import remember_obstacles
+
+    cells: dict[tuple[int, int], tuple[float, float]] = {}
+    remember_obstacles(cells, [[1.2, 1.6, 0.3]], now=0.0)  # in front of where the robot will stop
+    kept = remember_obstacles(cells, [[1.05, 1.1, 0.08], [0.7, 0.9, 0.26]], now=1.0, robot_xy=(1.2, 1.13))
+    assert sorted((round(x, 2), round(y, 2)) for x, y, _ in kept) == [(0.7, 0.9), (1.2, 1.6)]
+    kept = remember_obstacles(cells, [], now=2.0, robot_xy=(1.2, 1.5))  # it drove onto a remembered cell: forgotten
+    assert [(round(x, 2), round(y, 2)) for x, y, _ in kept] == [(0.7, 0.9)]

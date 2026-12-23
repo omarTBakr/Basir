@@ -79,5 +79,6 @@ Found and fixed on the way:
   the LiDAR depth scale, go-to, the Pi setup scripts, `robot.launch.py` and the guided self-test.
   - The live TSDF during the scan is no longer needed: the posed build takes under 6 s.
   - No Collision Monitor source for the camera: if the laptop went quiet, the robot would stop dead.
-- The search node (frontiers scored by how much the views look like the thing asked for).
+- Done in docs/61 as well: the search (frontiers and viewpoints scored by how much the views look like the thing,
+  and a find placed where two bearings cross).
 - Everything on the real robot: the measurements in docs/61, then the same tests as in Gazebo.

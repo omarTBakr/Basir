@@ -177,6 +177,36 @@ checks that the learnt fix drives them forward.
   it. In Gazebo it stopped 0.77 m from the bottle's position in the room (0.9 m stand-off: the bed was in the way)
   with the camera turned to it.
 
+## Search ("Search" on the Find tab)
+For something Basir has not seen, or not where the robot can get to.
+- **First the laptop is asked** (`locate` with `sure`). If it remembers the thing, the robot goes there to make sure
+  (below) instead of driving round the house. A find the picture check doubted counts as not found.
+- **Otherwise the robot looks from place to place:**
+  - the places are the map's frontiers, plus free spots 1 m apart over the known map (`frontiers.viewpoints`), at
+    least 0.35 m from walls, skipping those within 0.9 m of a spot it already looked from. After a scan the map is
+    all known, so frontiers alone would end the search at once;
+  - at each stop it looks round level (5 views). The robot program sends the 5 pictures to the laptop in one
+    `search_look` message;
+  - the laptop asks the memory for the thing in what it saw since that stop began (`since_s`), so an old
+    remembered place does not count. If the memory doesn't see it there, SigLIP 2 scores each picture against
+    "a photo of a <thing>";
+  - the next place is the cheapest by distance plus turning, divided by `1 + gain`. A place gets a gain (up to 2)
+    when a high-scoring view looked towards it (`frontiers.view_gains`; scores are normalised over the search, and
+    all gains are 0 when the scores differ by under 0.02, which is SigLIP noise);
+  - it ends `not_found` when no place is left, or after 10 minutes. Stop on the screen ends it at once.
+- **Making sure where it is (`_close_in`):**
+  - the direction of a find is good, but its distance comes from monocular depth. In Gazebo the red ball, 2.3 m away
+    behind the coffee table, took the table's depth: it was placed 0.7 m away, and the same again when looked at
+    from the same spot;
+  - so the robot looks at it again from somewhere else: nearer first when it is far, then from 1.2 m to one side.
+    The place is where the two bearing lines cross (`frontiers.triangulate`, which needs at least 14° between
+    them), and the height is read off the last look's angle (`height_at`);
+  - then the go-to above: in front of it, camera on it.
+- **In Gazebo (2026-12-23):**
+  - "red ball", remembered 1.6 m from where it is: one side look, triangulated 0.20 m from the ball, and the robot
+    stopped 0.77 m from it with the camera aimed, 28 s after Search;
+  - UMBRELLA_RESULT.
+
 ## Starting up
 - `slam_toolbox` is a lifecycle node. A short loop asks its state and sends configure or activate until it is
   active. The event chain in slam_toolbox's own launch file missed a quick configure: no map, Nav2 gave up (one Gazebo
@@ -208,6 +238,12 @@ Change these in `robot/ros/src/basir_robot_description/urdf/basir_robot.urdf.xac
 - `tests/test_rebuild_posed.py`: known poses fuse cleanly and turn to +Y up; a wrong view shows as violations; the
   level views are kept; a recording whose first frame came before the first pose still counts as posed.
 - `tests/test_posed_frames.py`: the room object for go-to, turned back into the robot's map; a phone's room refused.
+- `tests/test_robot_frontiers.py`: frontiers, viewpoints over a known room, places already looked from, view gains,
+  the bearing crossing and the height along a look.
+- `tests/test_robot_search.py`:
+  - the robot program's relay: a remembered thing is made sure of, an unknown one is searched for, a stop's
+    pictures go to the laptop and its answer to ROS, no laptop means distance only;
+  - the laptop's `search_look`: the scores, a find on the robot's map, a doubted find ignored, bad bodies refused.
 - `tests/test_robot_selftest.py`: the self-test's decisions, the saved files, the kiosk's certificate pin.
 - **Without hardware, in the sim container:**
   - the real base node ran against a fake ESP32 and a fake I2C bus: 20 SPEED frames a second with the right side

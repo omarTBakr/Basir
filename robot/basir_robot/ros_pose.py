@@ -34,17 +34,34 @@ from basir_robot.wire import Intrinsics
 
 OBSTACLE_CELL_M = 0.05  # the laptop's obstacle cell (basir.api.posed.OBSTACLE_VOXEL)
 OBSTACLE_MEMORY_S = 600.0  # how long a cell the camera marked is republished (a bag moved away goes after this)
+OBSTACLE_CLEAR_M = 0.3  # the robot's radius (0.24 m) and a margin: no camera obstacle there
 
 
 def remember_obstacles(
-    cells: dict[tuple[int, int], tuple[float, float]], points: list[list[float]], now: float
+    cells: dict[tuple[int, int], tuple[float, float]],
+    points: list[list[float]],
+    now: float,
+    robot_xy: tuple[float, float] | None = None,
 ) -> list[tuple[float, float, float]]:
     """Add `points` (map x, y, z) to `cells` (5 cm cell -> (height, last seen)), forget cells older than
-    OBSTACLE_MEMORY_S, and return every remembered cell as a point to publish."""
+    OBSTACLE_MEMORY_S, and return every remembered cell as a point to publish.
+
+    Nothing can be where the robot stands: points and remembered cells within OBSTACLE_CLEAR_M of `robot_xy` are
+    dropped. With the camera tilted steeply down at a find, one point 15 cm from the robot's centre (its own body, or
+    the floor fit) put it inside an obstacle in Gazebo, and Nav2 could neither drive nor turn (2026-12-23)."""
+
+    def clear(x: float, y: float) -> bool:
+        return robot_xy is not None and math.hypot(x - robot_xy[0], y - robot_xy[1]) < OBSTACLE_CLEAR_M
+
     for p in points:
         x, y, z = (float(c) for c in p[:3])
-        cells[(round(x / OBSTACLE_CELL_M), round(y / OBSTACLE_CELL_M))] = (z, now)
-    for key in [k for k, (_, seen) in cells.items() if now - seen > OBSTACLE_MEMORY_S]:
+        if not clear(x, y):
+            cells[(round(x / OBSTACLE_CELL_M), round(y / OBSTACLE_CELL_M))] = (z, now)
+    for key in [
+        k
+        for k, (_, seen) in cells.items()
+        if now - seen > OBSTACLE_MEMORY_S or clear(k[0] * OBSTACLE_CELL_M, k[1] * OBSTACLE_CELL_M)
+    ]:
         del cells[key]
     return [(i * OBSTACLE_CELL_M, j * OBSTACLE_CELL_M, z) for (i, j), (z, _) in cells.items()]
 
@@ -208,12 +225,22 @@ class RosLink:
 
         if message.get("world") not in (None, self.world):
             return
-        points = remember_obstacles(self._obstacle_cells, message.get("points", []), time.monotonic())
+        robot = self._robot_xy()
+        points = remember_obstacles(self._obstacle_cells, message.get("points", []), time.monotonic(), robot)
         header = Header()
         header.frame_id = self.map_frame
         header.stamp = self.node.get_clock().now().to_msg()
         self._obstacles_pub.publish(point_cloud2.create_cloud_xyz32(header, points))
         self.obstacle_points = len(points)
+
+    def _robot_xy(self) -> tuple[float, float] | None:
+        from rclpy.time import Time
+
+        try:
+            t = self.buffer.lookup_transform(self.map_frame, self.base_frame, Time())
+        except Exception:
+            return None
+        return float(t.transform.translation.x), float(t.transform.translation.y)
 
     def lidar_points(self, intrinsics: Intrinsics, laser_frame: str = "laser_link") -> np.ndarray | None:
         """The newest LiDAR scan as (u, v, z) in the camera image, or None without a scan or the transform."""

@@ -42,9 +42,23 @@ package "robot/basir_robot" {
     publish_obstacles(points)
     lidar_points(intrinsics)
     goto(position, label)
+    search(label, target?, from?)
+    search_hint(hint)
+  }
+  class SearchRelay {
+    start(q) : locate, sure
+    located(reply)
+    on_state(state): view / looked
+    view(): the next picture
+    looked(): search_look to the laptop
+    answered(reply) -> search_hint
   }
   class "frontiers" as frontiers <<module>> {
     find_frontiers(), choose()
+    viewpoints(), unvisited()
+    view_gains(points, views)
+    triangulate(rays), side_viewpoints()
+    height_at()
     approach_pose(), aim_at()
   }
 }
@@ -62,7 +76,10 @@ package "robot/ros basir_robot_nav" {
   class Scan <<Node>> {
     look_hold_s, drive_tilt, map_file
     /basir/scan_cmd, /basir/goto
+    /basir/search, /basir/search_hint
     _look_around(): 5 level + 3 low
+    _search(): places by (distance + turn) / (1 + gain)
+    _close_in(): a second bearing, triangulate
     _drive_look() every 0.5 s
     _goto(): standoff 0.6/0.9/1.2 m
     _save_map()
@@ -81,6 +98,12 @@ package "basir/api" {
     lidar_scale_points()
     robot_goal()
   }
+  class "ingest (robot controls)" as ingest <<module>> {
+    locate: _locate_for_robot(sure)
+    search_look: _search_look()
+    _live_goal(sure, since_s)
+    _seen_from()
+  }
 }
 
 PanTiltConfig *-- "2" ServoConfig
@@ -92,7 +115,9 @@ Base --> Pca9685
 Scan ..> frontiers
 Scan ..> Base : /pan_cmd /tilt_cmd /cmd_vel (via Nav2)
 selftest ..> Base : parameters
-RosLink ..> Scan : /basir/goto
+RosLink ..> Scan : /basir/goto, /basir/search
+SearchRelay --> RosLink
+SearchRelay ..> ingest : locate, search_look
 PosedDepthEstimator ..> posed
 RosLink ..> PosedDepthEstimator : obstacles / lidar_scale over the socket
 @enduml

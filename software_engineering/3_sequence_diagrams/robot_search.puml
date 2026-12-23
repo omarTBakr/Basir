@@ -1,0 +1,52 @@
+@startuml
+!include ../_style.iuml
+title Robot search: looking for something until the laptop sees it (as built, docs/61)
+autonumber "<b>0"
+
+actor User as user
+participant "Robot screen\n(/robot/ Find tab)" as page
+participant "Robot program\n(SearchRelay, RosLink)" as robot
+participant "Scan node\n(_search, _close_in)" as scan
+participant "Nav2" as nav
+participant "Phone listener\n(locate, search_look)" as ingest
+participant "Memory\n(MemoryLocator)" as memory
+participant "GPU worker\n(SigLIP 2)" as gpu
+
+user -> page : Search "red ball"
+page -> robot : POST /control {type: search, q}
+robot -> ingest : {type: locate, q, sure: true}
+ingest -> memory : find (a doubted find counts as not found)
+ingest --> robot : {type: located, found, position?, from?}
+robot -> scan : /basir/search {label, target?, from?}
+alt the laptop remembers it
+  scan -> scan : make sure where (below)
+else not known
+  loop until seen, no place left, 10 minutes or Stop
+    scan -> scan : look round level, 5 views
+    note right of scan : each settled view: /basir/scan_state looking {x, y, bearing}
+    robot -> robot : keep the next camera picture per view
+    robot -> ingest : {type: search_look, q, since_s, views: pictures + x, y, bearing}
+    ingest -> memory : find, only what was seen since this stop began
+    alt seen and the picture check agrees
+      ingest --> robot : {found: true, position, from}
+    else
+      ingest -> gpu : embed pictures, "a photo of a red ball"
+      ingest --> robot : {found: false, scores per view}
+    end
+    robot -> scan : /basir/search_hint
+    scan -> scan : places = frontiers + viewpoints 1 m apart not yet looked from;\nchoose (distance + turn) / (1 + gain from views looking at them)
+    scan -> nav : NavigateToPose (place)
+  end
+end
+group make sure where (_close_in)
+  scan -> nav : nearer if far, else 1.2 m to one side
+  scan -> robot : look at it and along its bearing (4 views)
+  robot -> ingest : search_look
+  ingest --> robot : found again {position, from}
+  robot -> scan : /basir/search_hint
+  scan -> scan : triangulate: where the two bearing lines cross\n(monocular distance not trusted); height from the last look
+end
+scan -> nav : go-to: 0.6 m in front of it
+scan -> robot : arrived, camera aimed at it
+robot -> page : /status: "Here is the red ball."
+@enduml
