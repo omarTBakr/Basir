@@ -1183,9 +1183,9 @@ async def _seen_in_views(
 
 
 async def _search_look(websocket: WebSocket, state: IngestState, device: str, body: dict[str, Any]) -> dict[str, Any]:
-    """docs/61: one stop of the robot's search. Is the thing seen now (the views streamed at this stop are keyframes
-    already)? If not, how much each view looked like it (SigLIP 2, picture against "a photo of a <thing>"), so the
-    robot goes on towards the most alike."""
+    """docs/61: one stop of the robot's search. Is the thing in one of the stop's pictures (`_seen_in_views`; the
+    memory's keyframes since the stop began only when there is no detector)? If not, how much each view looked
+    like it (SigLIP 2, picture against "a photo of a <thing>"), so the robot goes on towards the most alike."""
     q = body.get("q")
     reply: dict[str, Any] = {"type": "search_look", "q": q, "found": False, "scores": []}
     views = _search_views(body.get("views"))
@@ -1211,11 +1211,14 @@ async def _search_look(websocket: WebSocket, state: IngestState, device: str, bo
         label, ray = seen
         logger.info("Robot %s search: saw the %s, bearing %.2f from %s", device, label, ray[2], ray[:2])
         return reply | {"found": True, "label": label, "ray": ray, "seen": "just now"}
-    try:
-        result, goal = await _live_goal(locator, state, device, q, home_world, sure=True, since_s=since_s)
-    except Exception as e:  # the search goes on by its views
-        logger.warning("Robot search: locating %r failed: %s", q, e)
-        result, goal = None, None
+    result, goal = None, None
+    # the memory only when no detector ran on the pictures: its keyframes are some of the same pictures, and asking
+    # again gave the picture check a second chance to be wrong (Gazebo's red ball taken for an umbrella, 2026-12-23)
+    if not hasattr(getattr(locator, "perception", None), "detect"):
+        try:
+            result, goal = await _live_goal(locator, state, device, q, home_world, sure=True, since_s=since_s)
+        except Exception as e:  # the search goes on by its views
+            logger.warning("Robot search: locating %r failed: %s", q, e)
     if goal is not None:
         position, sighting = goal
         label = getattr(result, "phrase_en", "") or q

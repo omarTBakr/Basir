@@ -58,6 +58,7 @@ package "robot/basir_robot" {
     viewpoints(), unvisited()
     view_gains(points, views)
     triangulate(rays), side_viewpoints()
+    ray_hit(), ray_estimate(), nearest_on_ray()
     height_at()
     approach_pose(), aim_at()
   }
@@ -100,7 +101,7 @@ package "basir/api" {
   }
   class "ingest (robot controls)" as ingest <<module>> {
     locate: _locate_for_robot(sure)
-    search_look: _search_look()
+    search_look: _search_look(), _seen_in_views()
     _live_goal(sure, since_s)
     _seen_from()
   }

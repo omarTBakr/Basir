@@ -191,9 +191,16 @@ For something Basir has not seen, or not where the robot can get to.
     all known, so frontiers alone would end the search at once;
   - at each stop it looks round level (5 views). The robot program sends the 5 pictures to the laptop in one
     `search_look` message;
-  - the laptop asks the memory for the thing in what it saw since that stop began (`since_s`), so an old
-    remembered place does not count. If the memory doesn't see it there, SigLIP 2 scores each picture against
-    "a photo of a <thing>";
+  - the laptop runs the detector on every one of the stop's pictures and the picture check on the best boxes
+    (`_seen_in_views`). A find is a bearing: the view's bearing turned by the box's column (the camera's field of
+    view comes in the message, from its calibration when there is one). The scan node puts a first guess on that
+    bearing, just short of what its map has there (`frontiers.ray_estimate`). Before, the stop only asked the memory,
+    which keeps some of the robot's frames as keyframes (2–17 a minute), and a stop could miss what its pictures
+    showed;
+  - if nothing is seen, SigLIP 2 scores each picture against "a photo of a <thing>". The memory (what it saw since
+    the stop began, `since_s`) is asked only when there is no detector: it holds some of the same pictures, and
+    asking it again gave the picture check a second chance to be wrong (it took the red ball for an umbrella
+    seconds after saying no to the same ball);
   - the next place is the cheapest by distance plus turning, divided by `1 + gain`. A place gets a gain (up to 2)
     when a high-scoring view looked towards it (`frontiers.view_gains`; scores are normalised over the search, and
     all gains are 0 when the scores differ by under 0.02, which is SigLIP noise);
@@ -203,8 +210,12 @@ For something Basir has not seen, or not where the robot can get to.
     behind the coffee table, took the table's depth: it was placed 0.7 m away, and the same again when looked at
     from the same spot;
   - so the robot looks at it again from somewhere else: nearer first when it is far, then from 1.2 m to one side.
-    The place is where the two bearing lines cross (`frontiers.triangulate`, which needs at least 26° between
-    them: at 20° the ball came out 0.43 m off), and the height is read off the last look's angle (`height_at`);
+    The place is where the bearing lines cross (`frontiers.triangulate`), and the height is read off the last look's
+    angle (`height_at`). Lines from a depth estimate need at least 26° between them (at 20° the ball came out
+    0.43 m off); bearings from boxes in pictures, good to about 2°, need 14°;
+  - a second bearing from about the same place cannot place it, so it keeps the distance guess and only turns it
+    onto the new bearing (`frontiers.nearest_on_ray`). Before, the second guess was the wall behind the ball, and
+    the robot went there;
   - then the go-to above: in front of it, camera on it.
 - **A find needs a second look:** a find counts only once a nearer look sees it again. The picture check once took
   Gazebo's green bottle for an umbrella ("a green cone-shaped canopy"); none of the three nearer looks agreed, and the
@@ -216,7 +227,10 @@ For something Basir has not seen, or not where the robot can get to.
   | "red ball", remembered 1.6 m from where it is | one side look, triangulated 0.20 m from the ball; the robot stopped 0.77 m from it, camera aimed, 28 s |
   | "red ball", from the far side | seen at the first stop; triangulated 0.43 m off (bearings 20° apart, so now at least 26°); stopped 0.37 m from it, 37 s |
   | "umbrella" (not in the house) | `not_found` after 6.0 min, 15 stops out of 20 goals |
-  | "red ball", remembered at a wrong place | the nearer looks round the wrong place did not see the ball 2.4 m beyond; ran out of time (10 min, 5 stops) |
+  | "red ball", remembered at a wrong place (before the stop's own pictures were checked) | the nearer looks round the wrong place did not see the ball 2.4 m beyond; ran out of time (10 min, 5 stops) |
+  | the same, checking the stop's own pictures | seen in both nearer looks; the bearings crossed 0.12 m from the ball; stopped 0.79 m from it, 49 s |
+  | "red ball" from the start, nothing remembered there | seen at the first stop, 9 s; bearing 0.97 rad, the ball is at 1.01 |
+  | UMBRELLA2 |
 
 - **Camera obstacles over a long search:** before the fixes below the robot got walled in. The umbrella search
   reached 2 of 19 goals: 65 % of the remembered camera cells were more than 25 cm from anything real (floor noise
@@ -228,9 +242,6 @@ For something Basir has not seen, or not where the robot can get to.
 
   After them, 5 % were false, the coffee table kept 145 cells, and the same search reached 15 of 20 goals.
 - **Open:**
-  - a stop's found check sees only the views the memory kept as keyframes. It keeps distinct views, so 2–17 a
-    minute here, and a stop can miss what its pictures showed. Next: `search_look` runs the detector and the
-    picture check on the stop's own pictures;
   - the gains: SigLIP scores of views here differed by under 0.02 for "umbrella" (noise, so no gain); for a thing in
     view, the views' spread was 0.02–0.04.
 - **Restarts:** a frame without its ROS pose is no longer sent. One sent while ROS was starting put a memory

@@ -10,7 +10,7 @@ participant "Scan node\n(_search, _close_in)" as scan
 participant "Nav2" as nav
 participant "Phone listener\n(locate, search_look)" as ingest
 participant "Memory\n(MemoryLocator)" as memory
-participant "GPU worker\n(SigLIP 2)" as gpu
+participant "GPU worker\n(detector, SigLIP 2)" as gpu
 
 user -> page : Search "red ball"
 page -> robot : POST /control {type: search, q}
@@ -25,9 +25,13 @@ else not known
     scan -> scan : look round level, 5 views
     note right of scan : each settled view: /basir/scan_state looking {x, y, bearing}
     robot -> robot : keep the next camera picture per view
-    robot -> ingest : {type: search_look, q, since_s, views: pictures + x, y, bearing}
-    ingest -> memory : find, only what was seen since this stop began
-    alt seen and the picture check agrees
+    robot -> ingest : {type: search_look, q, since_s, hfov_deg, views: pictures + x, y, bearing}
+    ingest -> gpu : detect in every picture of the stop
+    alt a box and the picture check picks it
+      ingest --> robot : {found: true, ray: x, y, bearing of the box}
+      robot -> scan : /basir/search_hint
+      scan -> scan : first guess on the bearing, short of the map's wall (ray_estimate)
+    else memory saw it since this stop began
       ingest --> robot : {found: true, position, from}
     else
       ingest -> gpu : embed pictures, "a photo of a red ball"
@@ -42,9 +46,9 @@ group make sure where (_close_in)
   scan -> nav : nearer if far, else 1.2 m to one side
   scan -> robot : look at it and along its bearing (4 views)
   robot -> ingest : search_look
-  ingest --> robot : found again {position, from}
+  ingest --> robot : found again {ray}
   robot -> scan : /basir/search_hint
-  scan -> scan : triangulate: where the two bearing lines cross\n(monocular distance not trusted); height from the last look
+  scan -> scan : triangulate: where the bearing lines cross (box bearings: 14 degrees apart)\n(monocular distance not trusted); from about the same place: keep the distance guess
 end
 scan -> nav : go-to: 0.6 m in front of it
 scan -> robot : arrived, camera aimed at it

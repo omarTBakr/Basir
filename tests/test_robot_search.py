@@ -287,7 +287,12 @@ def test_search_look_needs_the_picture_check_or_a_sure_box() -> None:
     body = {"q": "keys", "views": _real_views()}
     weak: list[list[dict[str, Any]]] = [[{"box": [90, 40, 110, 60], "score": 0.5}], []]
     # the picture check says none of the crops shows it: keep looking (scores as before)
-    reply = asyncio.run(_search_look(_socket(_detecting(weak, FakeReranker("none", None))), state, "robot-1", body))  # type: ignore[arg-type]
+    seen = SimpleNamespace(
+        position=(3.0, 4.0, 0.5), world="robot-map", session="robot-1_x", seen="just now", seen_from=[1, 2, 0.6]
+    )
+    locator = _detecting(weak, FakeReranker("none", None))
+    locator.sightings = [seen]  # the memory would say yes: not asked again once the pictures were checked
+    reply = asyncio.run(_search_look(_socket(locator), state, "robot-1", body))  # type: ignore[arg-type]
     assert reply["found"] is False and len(reply["scores"]) == 2
     reply = asyncio.run(_search_look(_socket(_detecting(weak, FakeReranker("timeout", None))), state, "robot-1", body))  # type: ignore[arg-type]
     assert reply["found"] is False
