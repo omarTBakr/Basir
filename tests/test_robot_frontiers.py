@@ -14,6 +14,7 @@ from basir_robot.frontiers import (
     find_frontiers,
     frontier_mask,
     height_at,
+    nearest_on_ray,
     ray_estimate,
     ray_hit,
     side_viewpoints,
@@ -182,3 +183,9 @@ def test_ray_estimate_stays_short_of_the_wall_or_guesses() -> None:
     assert x == pytest.approx(2.8, abs=0.05) and y == pytest.approx(2.0) and z == 0.3
     x, y, _ = ray_estimate(None, (1.0, 2.0, math.pi / 2))
     assert x == pytest.approx(1.0) and y == pytest.approx(4.0)
+
+
+def test_nearest_on_ray_keeps_the_distance_guess_on_the_new_bearing() -> None:
+    x, y = nearest_on_ray((0.0, 0.0), (0.0, 4.0), (1.0, 2.0))  # the wall 4 m up; the guess was 2 m out
+    assert x == pytest.approx(0.0) and y == pytest.approx(2.0)
+    assert nearest_on_ray((0.0, 0.0), (0.0, 4.0), (0.0, -3.0)) == pytest.approx((0.0, 0.3))  # never behind

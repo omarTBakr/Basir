@@ -51,6 +51,7 @@ from basir_robot.frontiers import (
     explored_share,
     find_frontiers,
     height_at,
+    nearest_on_ray,
     ray_estimate,
     side_viewpoints,
     triangulate,
@@ -357,7 +358,14 @@ class Scan(Node):
             return {**(hint or {}), "found": None}
         ex, ey, ez = ray_estimate(self.grid, (x, y, bearing))
         self.get_logger().info(f"search: seen along bearing {bearing:.2f} from ({x:.2f}, {y:.2f})")
-        placed = {"x": ex, "y": ey, "z": ez, "label": found.get("label"), "from": [x, y, CAMERA_HEIGHT_M]}
+        placed = {
+            "x": ex,
+            "y": ey,
+            "z": ez,
+            "label": found.get("label"),
+            "from": [x, y, CAMERA_HEIGHT_M],
+            "along_ray": True,
+        }
         return {**(hint or {}), "found": placed}
 
     def _close_in(
@@ -400,6 +408,8 @@ class Scan(Node):
             seen = True
             new = (float(found["x"]), float(found["y"]), float(found.get("z", 0.0)))
             camera = found.get("from") or [here[0], here[1], CAMERA_HEIGHT_M]
+            if found.get("along_ray"):  # only its bearing is known: the guess so far, moved onto the new bearing
+                new = (*nearest_on_ray((float(camera[0]), float(camera[1])), new, target), new[2])
             rays.append(((float(camera[0]), float(camera[1]), float(camera[2])), new))
             target = new
             crossed = triangulate([(f[0], f[1], e[0], e[1]) for f, e in rays])

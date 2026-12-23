@@ -367,3 +367,19 @@ def ray_estimate(
     hit = ray_hit(grid, x, y, bearing, max_m) if grid is not None else None
     d = max(0.3, hit - 0.2) if hit is not None else default_m
     return x + d * math.cos(bearing), y + d * math.sin(bearing), z
+
+
+def nearest_on_ray(
+    origin: tuple[float, float], through: tuple[float, ...], guess: tuple[float, ...], min_m: float = 0.3
+) -> tuple[float, float]:
+    """The point of the ray from `origin` through `through` nearest `guess` (at least `min_m` out). A second
+    bearing from about the same place cannot place a thing (`triangulate` refuses near-parallel lines), but it
+    should not move the distance guess either: in Gazebo the second look's map guess was the wall behind the ball,
+    and the robot went there (2026-12-23)."""
+    dx, dy = through[0] - origin[0], through[1] - origin[1]
+    n = math.hypot(dx, dy)
+    if n < 1e-9:
+        return through[0], through[1]
+    ux, uy = dx / n, dy / n
+    t = max(min_m, (guess[0] - origin[0]) * ux + (guess[1] - origin[1]) * uy)
+    return origin[0] + t * ux, origin[1] + t * uy
