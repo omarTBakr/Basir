@@ -326,11 +326,15 @@ class Scan(Node):
             time.sleep(0.05)
         return self.hint
 
-    def _close_in(self, label: str, target: tuple[float, float, float]) -> tuple[float, float, float] | None:
+    def _close_in(
+        self, label: str, target: tuple[float, float, float]
+    ) -> tuple[tuple[float, float, float], bool] | None:
         """Where the thing really is: drive towards the estimate, look at it again from nearer, until two estimates
         agree within `CLOSE_IN_AGREE_M`. The bearing of a find is good, its distance from monocular depth is not: in
         the Gazebo home a red ball 2.3 m away behind a coffee table took the table's depth and was placed 0.8 m
-        away (2026-12-23). Near views are much better. None when stopped."""
+        away (2026-12-23). Near views are much better. Returns the place and whether a look from here saw it; None
+        when stopped."""
+        seen = False
         for _ in range(CLOSE_IN_TRIES):
             robot = self._robot()
             if robot is None or self.stop_flag.is_set():
@@ -350,12 +354,13 @@ class Scan(Node):
             found = (hint or {}).get("found")
             if not found:
                 break  # not seen from here: keep the last estimate
+            seen = True
             new = (float(found["x"]), float(found["y"]), float(found.get("z", 0.0)))
             moved = math.hypot(new[0] - target[0], new[1] - target[1])
             target = new
             if moved < CLOSE_IN_AGREE_M:
                 break
-        return target
+        return target, seen
 
     def _search(self, label: str, known: tuple[float, float, float] | None = None) -> None:
         """Drive to the most promising unvisited place, look round, ask the laptop; until it sees the thing, nothing
@@ -371,9 +376,8 @@ class Scan(Node):
         views: list[View] = []
         refused = 0
         at_stop = True  # look from where it stands first
-        if known is not None:  # the laptop already remembers it: only make sure where
-            self._found(label, known, label)
-            return
+        if known is not None and self._found(label, known, label, remembered=True):
+            return  # the laptop remembered it and a nearer look agreed
         while not self.stop_flag.is_set() and time.monotonic() < deadline:
             robot = self._robot()
             if robot is None or self.grid is None:
@@ -420,13 +424,20 @@ class Scan(Node):
             return
         self._say("not_found", search=label, why="I ran out of time")
 
-    def _found(self, label: str, target: tuple[float, float, float], name: str) -> None:
+    def _found(self, label: str, target: tuple[float, float, float], name: str, remembered: bool = False) -> bool:
+        """Close in on a find and go to it. False (nothing done) for a remembered place no look from near it saw: the
+        search goes on instead."""
         self._say("found", search=label, target=[round(v, 2) for v in target], label=name)
-        sure = self._close_in(label, target)
-        if sure is None:
+        closed = self._close_in(label, target)
+        if closed is None:
             self._say("stopped", search=label)
-            return
+            return True
+        sure, seen = closed
+        if remembered and not seen:
+            self._say("searching", search=label, why="not where it was remembered")
+            return False
         self._goto(sure, name)
+        return True
 
     def _save_map(self) -> bool:
         """slam_toolbox's pose graph to `map_file`, so the next start carries on in the same map (docs/61)."""

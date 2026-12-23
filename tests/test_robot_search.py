@@ -102,7 +102,7 @@ def test_a_stops_views_go_to_the_laptop_and_its_answer_to_ros() -> None:
 
     asyncio.run(stop())
     message = sent[-1]
-    assert message["type"] == "search_look" and message["q"] == "keys"
+    assert message["type"] == "search_look" and message["q"] == "keys" and 3.0 <= message["since_s"] < 10
     assert [v["bearing"] for v in message["views"]] == [0.0, 1.2]
     assert base64.b64decode(message["views"][0]["jpeg"]) == JPEG
     assert relay.views == []
@@ -149,7 +149,8 @@ class FakeLocator:
         self.sightings, self.checked = sightings, checked
         self.perception = FakePerception()
 
-    async def find(self, q: str, from_device: str | None = None) -> Any:
+    async def find(self, q: str, since_minutes: float | None = None, from_device: str | None = None) -> Any:
+        self.since_minutes = since_minutes
         status = "found" if self.sightings else "not_found"
         return SimpleNamespace(
             sightings=self.sightings, phrase_en="keys", status=status, message="", checked=self.checked
@@ -166,10 +167,12 @@ def test_search_look_scores_each_view_against_the_thing() -> None:
 
     state = SimpleNamespace(poses={"robot-1": SimpleNamespace(world="robot-map")})
     body = {"type": "search_look", "q": "keys", "views": _views()}
-    reply = asyncio.run(_search_look(_socket(FakeLocator([])), state, "robot-1", body))  # type: ignore[arg-type]
+    locator = FakeLocator([])
+    reply = asyncio.run(_search_look(_socket(locator), state, "robot-1", body))  # type: ignore[arg-type]
     assert reply["found"] is False
     assert [row[:3] for row in reply["scores"]] == [[1.0, 2.0, 0.0], [1.0, 2.0, 0.6]]
     assert [row[3] for row in reply["scores"]] == [0.0, 0.8]  # cosines, whatever the embeddings' lengths
+    assert locator.since_minutes == 0.5  # only this stop's views (30 s when the robot does not say)
     json.dumps(reply)
 
 

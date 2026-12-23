@@ -1052,15 +1052,25 @@ UNSURE_CHECKS = ("unsure", "no_match")  # the picture check did not confirm the 
 
 
 async def _live_goal(
-    locator: Any, state: IngestState, device: str, q: str, home_world: str, sure: bool = False
+    locator: Any,
+    state: IngestState,
+    device: str,
+    q: str,
+    home_world: str,
+    sure: bool = False,
+    since_s: float | None = None,
 ) -> tuple[Any, Any]:
     """The locator's answer and, from its sightings, where the robot should drive (None: not on its map).
 
     `sure`: only a find the picture check did not doubt. A search keeps looking rather than drive to a doubtful one:
-    in the Gazebo home the first unsure "red ball" was 2.3 m from the ball (2026-12-23)."""
+    in the Gazebo home the first unsure "red ball" was 2.3 m from the ball (2026-12-23). `since_s`: only what was
+    seen in that many last seconds (a search stop's own views)."""
     from basir.api.posed import robot_goal
 
-    result = await locator.find(q.strip(), from_device=device)
+    if since_s is None:
+        result = await locator.find(q.strip(), from_device=device)
+    else:
+        result = await locator.find(q.strip(), since_minutes=since_s / 60, from_device=device)
     if sure and getattr(result, "checked", "") in UNSURE_CHECKS:
         return result, None
     current = state.poses.get(device)
@@ -1100,6 +1110,10 @@ async def _search_look(websocket: WebSocket, state: IngestState, device: str, bo
     q = body.get("q")
     reply: dict[str, Any] = {"type": "search_look", "q": q, "found": False, "scores": []}
     views = _search_views(body.get("views"))
+    since = body.get("since_s", 30.0)  # the stop's own views only, not an old place remembered
+    since_s = (
+        min(120.0, max(5.0, float(since))) if isinstance(since, int | float) and not isinstance(since, bool) else 30.0
+    )
     if not isinstance(q, str) or not q.strip() or len(q) > 200 or views is None:
         return reply | {"message": f"'q' must name a thing and 'views' be 1 to {SEARCH_MAX_VIEWS} pictures"}
     owner = getattr(websocket.app.state, "console", websocket.app)
@@ -1108,7 +1122,7 @@ async def _search_look(websocket: WebSocket, state: IngestState, device: str, bo
         return reply | {"message": "the memory is not running"}
     home_world = getattr(getattr(owner.state, "settings", None), "home_world", "home")
     try:
-        result, goal = await _live_goal(locator, state, device, q, home_world, sure=True)
+        result, goal = await _live_goal(locator, state, device, q, home_world, sure=True, since_s=since_s)
     except Exception as e:  # the search goes on by its views
         logger.warning("Robot search: locating %r failed: %s", q, e)
         result, goal = None, None

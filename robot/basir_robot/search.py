@@ -49,6 +49,7 @@ class SearchRelay:
         self.pending: str | None = None  # the search waiting for its `located` answer
         self.label: str | None = None  # the search running
         self.views: list[TakenView] = []
+        self.first_view_at: float | None = None  # monotonic time of the stop's first view
 
     # ---- starting ----
     async def start(self, q: str) -> bool:
@@ -106,15 +107,20 @@ class SearchRelay:
             taken = TakenView(float(state["x"]), float(state["y"]), float(state["bearing"]), shot.jpeg)
         except (KeyError, TypeError, ValueError):
             return
+        if not self.views:
+            self.first_view_at = said_at
         self.views = [*self.views, taken][-MAX_VIEWS:]
 
     async def looked(self, label: str) -> bool:
         """The stop's pictures to the laptop, once its views are in."""
         await asyncio.sleep(0.1)  # a last view still waiting on its picture
         views, self.views = self.views, []
+        first, self.first_view_at = self.first_view_at, None
         message = {
             "type": "search_look",
             "q": label,
+            # the laptop counts only what it saw since this stop began, not a place remembered from before
+            "since_s": round(time.monotonic() - first + 3.0, 1) if first is not None else 30.0,
             "views": [
                 {"x": v.x, "y": v.y, "bearing": v.bearing, "jpeg": base64.b64encode(v.jpeg).decode("ascii")}
                 for v in views
