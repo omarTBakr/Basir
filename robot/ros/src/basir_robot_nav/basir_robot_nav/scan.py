@@ -4,16 +4,17 @@ Topics:
     /basir/scan_cmd    std_msgs/String in: "start" | "stop" (the robot program forwards the screen's Start/Stop)
     /basir/goto        std_msgs/String in, JSON {"x", "y", "z", "label"}: drive to an object Basir remembers, in the
                        map frame, stop in front of it and point the camera at it (docs/61); "stop" on scan_cmd ends it
-    /basir/search      std_msgs/String in, JSON {"label"}: look for something Basir does not remember (docs/61):
-                       drive between frontiers and viewpoints, look around at each stop, go to it once the laptop
-                       sees it; "stop" on scan_cmd ends it
+    /basir/search      std_msgs/String in, JSON {"label", "target"?}: look for something (docs/61): drive between
+                       frontiers and viewpoints, look around at each stop; once the laptop sees it (or with
+                       "target", where it remembers it), close in on it until two looks agree, then go to it;
+                       "stop" on scan_cmd ends it
     /basir/search_hint std_msgs/String in, JSON {"scores": [[x, y, bearing, score], ...], "found": {x, y, z,
                        label} | null}: the laptop's answer to a stop's views, relayed by the robot program
     /basir/scan_state  std_msgs/String out, JSON: {"state", "explored", "stops", "goal"?, "why"?}
                        states: idle, choosing, driving, looking, returning, done, stopped, failed; for a go-to
                        (with "goto": label): going, arrived, unreachable; for a search (with "search": label):
                        searching, looking (one per settled view, with "view", "x", "y", "bearing"), looked,
-                       found, not_found, stopped, then the go-to's states
+                       found, checking (a nearer look), not_found, stopped, then the go-to's states
     /map               nav_msgs/OccupancyGrid in (slam_toolbox)
     /pan_cmd /tilt_cmd std_msgs/Float64 out: the camera's pan/tilt (radians; a positive tilt looks down)
     /pantilt/settled   std_msgs/Bool in (the real robot's base node); in simulation /joint_states reaching the
@@ -69,6 +70,9 @@ from tf2_ros import Buffer, TransformListener
 PAN_ANGLES = (0.0, -1.2, -0.6, 0.6, 1.2)  # looked at level in this order at each stop
 LOW_PANS = (0.6, 0.0, -0.6)  # then at `drive_tilt`: the floor and low tables
 DRIVE_PAN_LIMIT = 0.6  # while driving the camera turns at most this far toward the goal
+CLOSE_IN_STANDOFF_M = 1.2  # a found thing is looked at again from about this far
+CLOSE_IN_AGREE_M = 0.5  # two estimates this close: that is where it is
+CLOSE_IN_TRIES = 3
 
 
 def _yaw(q: object) -> float:
@@ -141,9 +145,13 @@ class Scan(Node):
         self.worker.start()
 
     def _on_search(self, msg: String) -> None:
+        known = None
         try:
-            label = str(json.loads(msg.data)["label"]).strip()
-        except (ValueError, KeyError, TypeError):
+            body = json.loads(msg.data)
+            label = str(body["label"]).strip()
+            if body.get("target") is not None:
+                known = tuple(float(v) for v in body["target"][:3])
+        except (ValueError, KeyError, TypeError, IndexError):
             label = ""
         if not label:
             self.get_logger().warning(f"bad search: {msg.data!r}")
@@ -152,7 +160,7 @@ class Scan(Node):
             self._say("busy", search=label)
             return
         self.stop_flag.clear()
-        self.worker = threading.Thread(target=self._search, args=(label,), daemon=True)
+        self.worker = threading.Thread(target=self._search, args=(label, known), daemon=True)
         self.worker.start()
 
     def _on_hint(self, msg: String) -> None:
@@ -293,15 +301,16 @@ class Scan(Node):
         self._say("unreachable", goto=label, why="no free place to stop near it")
 
     # ---- search ----
-    def _search_look(self, label: str) -> dict | None:
-        """Look round level at a stop, telling the robot program each settled view (it keeps the picture), then
-        wait for the laptop's answer: view scores, or where the thing is. None when no answer came in time."""
+    def _search_look(self, label: str, views: list[tuple[float, float]] | None = None) -> dict | None:
+        """Look through `views` (pan, tilt; default level round `PAN_ANGLES`), telling the robot program each settled
+        view (it keeps the picture), then wait for the laptop's answer: view scores, or where the thing is. None when
+        no answer came in time."""
         robot = self._robot()
         self.hint, self.hint_event = None, threading.Event()
-        for i, angle in enumerate(PAN_ANGLES):
+        for i, (angle, tilt) in enumerate(views or [(a, 0.0) for a in PAN_ANGLES]):
             if self.stop_flag.is_set():
                 return None
-            self._look(angle, 0.0)
+            self._look(angle, tilt)
             here = self._robot() or robot
             if here is None:
                 continue
@@ -317,7 +326,38 @@ class Scan(Node):
             time.sleep(0.05)
         return self.hint
 
-    def _search(self, label: str) -> None:
+    def _close_in(self, label: str, target: tuple[float, float, float]) -> tuple[float, float, float] | None:
+        """Where the thing really is: drive towards the estimate, look at it again from nearer, until two estimates
+        agree within `CLOSE_IN_AGREE_M`. The bearing of a find is good, its distance from monocular depth is not: in
+        the Gazebo home a red ball 2.3 m away behind a coffee table took the table's depth and was placed 0.8 m
+        away (2026-12-23). Near views are much better. None when stopped."""
+        for _ in range(CLOSE_IN_TRIES):
+            robot = self._robot()
+            if robot is None or self.stop_flag.is_set():
+                break
+            if math.hypot(target[0] - robot[0], target[1] - robot[1]) > CLOSE_IN_STANDOFF_M + 0.3:
+                x, y, yaw = approach_pose(target[0], target[1], robot[0], robot[1], CLOSE_IN_STANDOFF_M)
+                if not self._go(x, y, yaw) and self.stop_flag.is_set():
+                    return None
+            here = self._robot() or robot
+            pan, tilt = aim_at(target, here)
+            # at it, level along the same bearing (it may be farther than thought), and either side
+            views = [(pan, tilt), (pan, 0.0), (max(-1.5, pan - 0.5), 0.0), (min(1.5, pan + 0.5), 0.0)]
+            self._say("checking", search=label, target=[round(v, 2) for v in target])
+            hint = self._search_look(label, views)
+            if self.stop_flag.is_set():
+                return None
+            found = (hint or {}).get("found")
+            if not found:
+                break  # not seen from here: keep the last estimate
+            new = (float(found["x"]), float(found["y"]), float(found.get("z", 0.0)))
+            moved = math.hypot(new[0] - target[0], new[1] - target[1])
+            target = new
+            if moved < CLOSE_IN_AGREE_M:
+                break
+        return target
+
+    def _search(self, label: str, known: tuple[float, float, float] | None = None) -> None:
         """Drive to the most promising unvisited place, look round, ask the laptop; until it sees the thing, nothing
         is left to visit, or the time is up (docs/61)."""
         self.stops = 0
@@ -331,6 +371,9 @@ class Scan(Node):
         views: list[View] = []
         refused = 0
         at_stop = True  # look from where it stands first
+        if known is not None:  # the laptop already remembers it: only make sure where
+            self._found(label, known, label)
+            return
         while not self.stop_flag.is_set() and time.monotonic() < deadline:
             robot = self._robot()
             if robot is None or self.grid is None:
@@ -344,9 +387,7 @@ class Scan(Node):
                 found = (hint or {}).get("found")
                 if found:
                     target = (float(found["x"]), float(found["y"]), float(found.get("z", 0.0)))
-                    name = str(found.get("label") or label)
-                    self._say("found", search=label, target=[round(v, 2) for v in target], label=name)
-                    self._goto(target, name)
+                    self._found(label, target, str(found.get("label") or label))
                     return
                 for row in (hint or {}).get("scores") or []:
                     try:
@@ -378,6 +419,14 @@ class Scan(Node):
             self._say("stopped", search=label)
             return
         self._say("not_found", search=label, why="I ran out of time")
+
+    def _found(self, label: str, target: tuple[float, float, float], name: str) -> None:
+        self._say("found", search=label, target=[round(v, 2) for v in target], label=name)
+        sure = self._close_in(label, target)
+        if sure is None:
+            self._say("stopped", search=label)
+            return
+        self._goto(sure, name)
 
     def _save_map(self) -> bool:
         """slam_toolbox's pose graph to `map_file`, so the next start carries on in the same map (docs/61)."""

@@ -87,7 +87,7 @@ function onReply(reply) {
     if (reply.state !== "going") $("search-stop").hidden = true; // a search that found it ends with the go-to
   } else if (reply.type === "robot_scan" && reply.search !== undefined && SEARCH_TEXT[reply.state]) {
     set("state", SEARCH_TEXT[reply.state](reply));
-    $("search-stop").hidden = !["searching", "looking", "looked", "found"].includes(reply.state);
+    $("search-stop").hidden = !["searching", "looking", "looked", "found", "checking"].includes(reply.state);
   } else if (reply.type === "scan_progress") {
     set("scan-covered", `${Math.round((reply.covered || 0) * 100)} %`);
   } else if (reply.type === "scan") {
@@ -273,6 +273,7 @@ const SEARCH_TEXT = {
   looking: (r) => `Looking around for the ${r.search}…`,
   looked: (r) => `Checking what I saw for the ${r.search}…`,
   found: (r) => `I can see the ${r.label || r.search}. Going there.`,
+  checking: (r) => `Taking a closer look at the ${r.search}…`,
   not_found: (r) => `I didn't find the ${r.search}: ${r.why || "I looked everywhere I could reach"}.`,
   stopped: () => "Stopped.",
   busy: () => "The robot is busy.",

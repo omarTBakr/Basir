@@ -6,8 +6,9 @@ keeps the camera's next picture after each view message, sends the stop's pictur
 `search_look` control message, and hands the laptop's answer (a SigLIP score per view, or where it saw the thing) to
 the scan node on /basir/search_hint.
 
-Starting a search also goes through here: the laptop is asked with `locate` first, so something Basir already
-remembers is driven to at once, and the search starts only when it does not.
+Starting a search also goes through here: the laptop is asked with `locate` first. Something Basir already
+remembers is gone to straight away (the scan node still looks at it again from nearer to make sure where it is);
+the search drives around only when it does not.
 """
 
 from __future__ import annotations
@@ -58,18 +59,19 @@ class SearchRelay:
     def located(self, reply: dict[str, Any]) -> str | None:
         """The answer to a `locate`: drive to it when found (also for "Take me there"), else start the search when one
         asked. Returns why a search could not start, or None."""
-        q = str(reply.get("q") or "")
-        if reply.get("found") and reply.get("position"):
-            if self.pending == q:
-                self.pending = None
-            self.ros.goto(reply["position"], str(reply.get("label") or q))
-            return None
-        if self.pending is None or self.pending != q.strip():
+        q = str(reply.get("q") or "").strip()
+        searching = self.pending is not None and self.pending == q
+        found = bool(reply.get("found") and reply.get("position"))
+        if not searching:
+            if found:  # "Take me there"
+                self.ros.goto(reply["position"], str(reply.get("label") or q))
             return None
         self.pending = None
-        if not self.ros.search(q.strip()):
+        # remembered: the search only makes sure where (a remembered place's distance can be far off)
+        target = [float(v) for v in reply["position"][:3]] if found else None
+        if not self.ros.search(q, target):
             return "The robot's navigation is still starting. Try again in a few seconds."
-        self.label, self.views = q.strip(), []
+        self.label, self.views = q, []
         return None
 
     # ---- the stops ----

@@ -21,15 +21,15 @@ class FakeRos:
     def __init__(self, listening: bool = True) -> None:
         self.listening = listening
         self.gotos: list[tuple[list[float], str]] = []
-        self.searches: list[str] = []
+        self.searches: list[tuple[str, list[float] | None]] = []
         self.hints: list[dict[str, Any]] = []
 
     def goto(self, position: list[float], label: str) -> None:
         self.gotos.append((position, label))
 
-    def search(self, label: str) -> bool:
+    def search(self, label: str, target: list[float] | None = None) -> bool:
         if self.listening:
-            self.searches.append(label)
+            self.searches.append((label, target))
         return self.listening
 
     def search_hint(self, hint: dict[str, Any]) -> None:
@@ -58,7 +58,7 @@ def _relay(ros: FakeRos, connected: bool = True) -> tuple[SearchRelay, list[dict
     return SearchRelay(FakeCamera(), ros, send), sent
 
 
-def test_a_remembered_thing_is_driven_to_without_searching() -> None:
+def test_a_remembered_thing_is_made_sure_of_without_searching() -> None:
     ros = FakeRos()
     relay, sent = _relay(ros)
     assert asyncio.run(relay.start(" keys "))
@@ -66,7 +66,9 @@ def test_a_remembered_thing_is_driven_to_without_searching() -> None:
     assert (
         relay.located({"type": "located", "q": "keys", "found": True, "position": [1, 2, 0.3], "label": "keys"}) is None
     )
-    assert ros.gotos == [([1, 2, 0.3], "keys")] and ros.searches == []
+    assert ros.searches == [("keys", [1.0, 2.0, 0.3])] and ros.gotos == []  # the scan node closes in on it
+    relay.located({"type": "located", "q": "cup", "found": True, "position": [3, 1, 0.8], "label": "cup"})
+    assert ros.gotos == [([3, 1, 0.8], "cup")]  # "Take me there": straight to it
 
 
 def test_an_unknown_thing_starts_the_search_and_take_me_there_does_not() -> None:
@@ -76,7 +78,7 @@ def test_an_unknown_thing_starts_the_search_and_take_me_there_does_not() -> None
     assert ros.searches == []
     asyncio.run(relay.start("keys"))
     assert relay.located({"type": "located", "q": "keys", "found": False}) is None
-    assert ros.searches == ["keys"] and relay.label == "keys"
+    assert ros.searches == [("keys", None)] and relay.label == "keys"
 
 
 def test_a_search_before_navigation_is_up_says_why() -> None:
