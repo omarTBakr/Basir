@@ -203,8 +203,8 @@ For something Basir has not seen, or not where the robot can get to.
     behind the coffee table, took the table's depth: it was placed 0.7 m away, and the same again when looked at
     from the same spot;
   - so the robot looks at it again from somewhere else: nearer first when it is far, then from 1.2 m to one side.
-    The place is where the two bearing lines cross (`frontiers.triangulate`, which needs at least 14° between
-    them), and the height is read off the last look's angle (`height_at`);
+    The place is where the two bearing lines cross (`frontiers.triangulate`, which needs at least 26° between
+    them: at 20° the ball came out 0.43 m off), and the height is read off the last look's angle (`height_at`);
   - then the go-to above: in front of it, camera on it.
 - **In Gazebo (2026-12-23):**
   - "red ball", remembered 1.6 m from where it is: one side look, triangulated 0.20 m from the ball, and the robot

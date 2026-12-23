@@ -278,11 +278,12 @@ def view_gains(
 
 
 def triangulate(
-    rays: list[tuple[float, float, float, float]], min_angle: float = 0.25, max_miss_m: float = 0.4
+    rays: list[tuple[float, float, float, float]], min_angle: float = 0.45, max_miss_m: float = 0.4
 ) -> tuple[float, float] | None:
     """Where bearing lines cross: each ray is (from x, from y, towards x, towards y), a camera position and the
     estimate it saw the thing at. Only the directions count, not the distances (monocular depth, the unreliable
-    part). None when the lines are too near parallel (less than `min_angle` between the most different two), when
+    part). None when the lines are too near parallel (less than `min_angle` between the most different two: at 20
+    degrees a Gazebo ball came out 0.43 m off, so 26), when
     the point is behind a camera, or when a line misses it by more than `max_miss_m`."""
     if len(rays) < 2:
         return None
