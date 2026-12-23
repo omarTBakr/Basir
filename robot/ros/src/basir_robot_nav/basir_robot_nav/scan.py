@@ -79,7 +79,10 @@ LOW_PANS = (0.6, 0.0, -0.6)  # then at `drive_tilt`: the floor and low tables
 DRIVE_PAN_LIMIT = 0.6  # while driving the camera turns at most this far toward the goal
 CLOSE_IN_STANDOFF_M = 1.2  # a found thing is looked at again from about this far
 CLOSE_IN_TRIES = 3
-REJECTED_RADIUS_M = 0.7  # a later find this near one no nearer look confirmed is the same mistake
+REJECTED_RADIUS_M = 0.7
+# Bearings from a box in a picture (not from a depth estimate) cross well at a smaller angle: in Gazebo three looks
+# were each within 0.03 rad of the ball, the two most different 18 degrees apart, and crossed 0.23 m from it
+BEARING_MIN_ANGLE = 0.25  # a later find this near one no nearer look confirmed is the same mistake
 CAMERA_HEIGHT_M = 0.62  # when the laptop does not say where the camera stood
 
 
@@ -379,6 +382,7 @@ class Scan(Node):
         rays: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
         if seen_from is not None:
             rays.append((seen_from, target))
+        bearings: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []  # from boxes in pictures
         seen = False
         for attempt in range(CLOSE_IN_TRIES):
             robot = self._robot()
@@ -410,9 +414,14 @@ class Scan(Node):
             camera = found.get("from") or [here[0], here[1], CAMERA_HEIGHT_M]
             if found.get("along_ray"):  # only its bearing is known: the guess so far, moved onto the new bearing
                 new = (*nearest_on_ray((float(camera[0]), float(camera[1])), new, target), new[2])
-            rays.append(((float(camera[0]), float(camera[1]), float(camera[2])), new))
+            ray = ((float(camera[0]), float(camera[1]), float(camera[2])), new)
+            rays.append(ray)
+            if found.get("along_ray"):
+                bearings.append(ray)
             target = new
             crossed = triangulate([(f[0], f[1], e[0], e[1]) for f, e in rays])
+            if crossed is None and len(bearings) >= 2:  # a box's own bearing is good to about 2 degrees
+                crossed = triangulate([(f[0], f[1], e[0], e[1]) for f, e in bearings], min_angle=BEARING_MIN_ANGLE)
             if crossed is not None:
                 z = height_at(rays[-1][0], rays[-1][1], crossed)
                 target = (crossed[0], crossed[1], max(0.0, z))

@@ -1152,12 +1152,13 @@ async def _seen_in_views(
         chosen = best[0]
     else:
         pool = best[: int(getattr(reranker, "top", 4))]
-        images = [cv2.imdecode(np.frombuffer(views[i][3], np.uint8), cv2.IMREAD_COLOR) for _, i, _ in pool]
-        if any(im is None for im in images):
-            return None
-        verdict = await reranker.choose(
-            [dsc.crop(im, box) for im, (_, _, box) in zip(images, pool, strict=True)], phrase
-        )
+        crops = []
+        for _, i, box in pool:
+            image = cv2.imdecode(np.frombuffer(views[i][3], np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                return None
+            crops.append(dsc.crop(image, box))
+        verdict = await reranker.choose(crops, phrase)
         logger.info(
             "Robot search: picture check %r over %d views: %s %s (%s)",
             phrase,
