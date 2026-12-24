@@ -1,4 +1,5 @@
-"""Draw the robot frame (3D, 2D, placement, drilling, bill of materials) into design.pdf.
+"""Draw the robot frame (the parts as their shop photos, 2D views, placement, drilling, bill of materials) into
+design.pdf.
 
 Run: python robot/hardware/design.py [png_dir]  ->  robot/hardware/design.pdf (and one PNG per page)
 
@@ -7,6 +8,10 @@ right (left as seen when driving the robot), Z is height above the floor.
 
 v2: three identical 300 x 260 plates; the 10" screen stands on the top floor on its own acrylic stands, the camera
 (pan/tilt) and the LD06 LiDAR sit on a short 2040 riser behind it, the LiDAR highest so nothing crosses its scan.
+
+The part pictures are the shops' own product photos (RAM, Makers, Future), kept in robot/hardware/parts/<key>.img and
+git-ignored, as is design.pdf: the photos are the shops', so they stay on this machine. A missing photo prints as
+"photo missing" and the rest of the PDF still builds.
 """
 
 from __future__ import annotations
@@ -15,17 +20,19 @@ from datetime import date
 import math
 from pathlib import Path
 import sys
+import textwrap
 
 import matplotlib
 
 matplotlib.use("Agg")
 from matplotlib.backends.backend_pdf import PdfPages
-from matplotlib.colors import LightSource
 from matplotlib.patches import Circle, Polygon, Rectangle
 import matplotlib.pyplot as plt
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+import numpy as np
+from PIL import Image, ImageChops
 
 OUT = Path(__file__).with_name("design.pdf")
+PHOTOS = Path(__file__).with_name("parts")
 TITLE = "Basir robot frame v2"
 
 # ---- the design (change these, everything else follows) ---------------------------------------------------------
@@ -136,19 +143,23 @@ HOLES = {
 # Where parts sit: x, y, dx, dy, label. Their own screw holes are marked through the part.
 ZONES = {
     "bottom": [
-        *[(ax - 20, 0 if side == 0 else W - 45, 40, 45, "motor\nbracket\n(under)") for ax in AXLE_X for side in (0, 1)],
-        (115, 100, 70, 60, "battery 3S2P\n(velcro strap)"),
-        (80, 10, 84, 62, "MDD10A #1\n4 x M3 spacer"),
-        (80, 188, 84, 62, "MDD10A #2\n4 x M3 spacer"),
-        (175, 10, 55, 28, "ESP32 (tape)"),
-        (175, 45, 55, 50, "XL4016 6 V\n4 x M3 spacer"),
-        (175, 165, 55, 40, "3 x Mini560\n+ fuse (tape)"),
-        (15, 130, 45, 50, "2 x terminal\nblock"),
+        *[
+            (ax - 20, 0 if side == 0 else W - 45, 40, 45, "motor\nbracket\n(under)", "motor")
+            for ax in AXLE_X
+            for side in (0, 1)
+        ],
+        (115, 100, 70, 60, "battery 3S2P\n(strap)", "battery"),
+        (80, 10, 84, 62, "MDD10A #1\n4 x M3 spacer", "mdd10a"),
+        (80, 188, 84, 62, "MDD10A #2\n4 x M3 spacer", "mdd10a"),
+        (175, 10, 55, 28, "ESP32 (tape)", "esp32"),
+        (175, 45, 55, 50, "XL4016 6 V\n4 x M3 spacer", "xl4016"),
+        (175, 165, 55, 40, "3 x Mini560\n+ fuse (tape)", "mini560"),
+        (15, 130, 45, 50, "2 x terminal\nblock", ""),
     ],
     "middle": [
-        (30, 98, 95, 64, "Pi 5 in its case\n(2 zip ties)"),
-        (139, 121, 22, 17, "IMU"),
-        (185, 117, 62, 26, "PCA9685"),
+        (30, 98, 95, 64, "Pi 5 in its case\n(2 zip ties)", "pi_case"),
+        (139, 121, 22, 17, "IMU", "imu"),
+        (185, 117, 62, 26, "PCA9685", "pca9685"),
     ],
     "top": [
         (
@@ -157,9 +168,11 @@ ZONES = {
             SCREEN_BACK_X - SCREEN_X0 + 25,
             SCREEN_W,
             "screen on its\n2 stands\n(tape under\nthe stands)",
+            "screen",
         ),
-        (RX, RY, RDX, RDY, ""),
-        (160, 12, 40, 25, "battery %"),
+        (RX, RY, RDX, RDY, "", ""),
+        (160, 12, 40, 25, "battery %", "battery_pct"),
+        (255, 180, 40, 40, "e-stop", "estop"),
     ],
 }
 
@@ -212,8 +225,101 @@ BOM = [
 
 # ---- drawing helpers ------------------------------------------------------------------------------------------------
 ACRYLIC, ALU, DARK, MOTOR, RED = "#a9d8f2", "#c4c4c4", "#2b2d42", "#d4a72c", "#d64545"
-LS = LightSource(azdeg=225, altdeg=45)
-PAGES = 9
+# ---- every bought part, with its shop photo (robot/hardware/parts/<key>.img) ----------------------------------------
+# (photo key, name, quantity, order or cart, where it goes)
+PARTS = {
+    "Electronics": [
+        ("pi5", "Raspberry Pi 5, 16 GB", "1", "RAM S181333", "middle floor"),
+        ("pi_case", "Aluminium case for the Pi 5", "1", "RAM S181333", "middle floor, 2 zip ties"),
+        ("sd_card", "microSD 64 GB", "1", "RAM S181333", "in the Pi"),
+        ("pi_psu", "Pi 27 W USB-C supply", "1", "RAM S181333", "bench power"),
+        ("screen", '10.1" HDMI screen + 2 stands', "1", "RAM S181333", "top floor, 65°"),
+        ("micro_hdmi", "Micro-HDMI to HDMI cable 1 m", "1", "Makers 573572", "Pi to screen"),
+        ("lidar", "LD06 LiDAR kit (Okdo)", "1", "Makers 573572", "top of the riser"),
+        ("cp2102", "CP2102 USB-UART", "1", "RAM S181333", "LiDAR to the Pi"),
+        ("imu", "IMU board", "1", "RAM S181333", "middle floor"),
+        ("pca9685", "PCA9685 16-ch servo driver", "1", "Makers 573572", "middle floor"),
+        ("esp32", "ESP32 30-pin, USB-C", "1", "Makers 573572", "bottom floor"),
+        ("jumper", "Jumper wires M/F 20 cm", "1", "Makers 573572", "signals"),
+    ],
+    "Motion": [
+        ("motor", "JGB37-545 12 V 70 rpm + bracket", "4", "Makers 573572", "under the bottom plate"),
+        ("wheel", "Wheel 130 x 60 + 6 mm coupler", "4", "Makers 573572", "on the motors"),
+        ("mdd10a", "Cytron MDD10A motor driver", "2", "Future 219108", "bottom floor"),
+        ("mg995", "MG995 metal-gear servo", "2", "Makers 573572", "camera pan + tilt"),
+        ("servo_bracket", "Pan/tilt servo bracket set", "1", "RAM S181333", "camera shelf"),
+        ("servo_horn", "Metal round servo horn", "-", "Makers 573572", "pan/tilt"),
+        ("servo_ext", "Servo extension 100 cm", "-", "Makers 573572", "servos down to the PCA9685"),
+    ],
+    "Power": [
+        ("battery", "3S2P 12 V Li-ion pack with BMS", "1", "Makers 573572", "bottom floor"),
+        ("charger", "3S 12.6 V 2 A charger", "1", "Makers 573572", "off the robot"),
+        ("battery_pct", "3S battery % indicator", "1", "Makers 573572", "top floor"),
+        ("estop", "LA38 emergency stop", "1", "Makers 573572", "top floor, 22 mm hole"),
+        ("fuse", "Glass fuse 10 A", "-", "Makers 573572", "battery +"),
+        ("fuse_holder", "Inline fuse holder", "1", "Makers 573572", "battery +"),
+        ("xl4016", "XL4016 8 A buck (servos 6 V)", "1", "Makers 573572", "bottom floor"),
+        ("mini560", "Mini560 5 V 5 A buck", "3", "RAM S181333", "bottom floor"),
+        ("speaker_wire", "Red/black power wire", "-", "RAM S181333", "power runs"),
+        ("sm_conn", "SM 2-pin connectors", "-", "RAM S181333", "plug-apart joints"),
+        ("heat_shrink", "Heat shrink 3 / 5 / 6 mm", "8 m", "Makers 573572", "every joint"),
+    ],
+    "Frame and fasteners": [
+        ("vslot", "V-slot 2040, 1 m", "2", "Future 219108", "8 posts + riser"),
+        ("sy2020", "Corner bracket 2020", "16", "RAM S181333", "posts to plates"),
+        ("corner_bracket", "Cast L corner bracket", "4", "Future cart", "the last 4 joints"),
+        ("tnut", "T-nut M5, slide-in", "32", "RAM S181333", "brackets to posts"),
+        ("m5_set", "M5 screws + nuts, sets of 10", "-", "Makers 573572 + cart", "10 and 20 mm"),
+        ("locknut", "M5 nylon locknut", "16", "Future cart", "plate bolts"),
+        ("m3_set", "M3 screws + nuts, sets of 10", "-", "Makers 573572", "boards, motor brackets"),
+        ("copper_spacer", "M3 copper spacer 10+6", "12", "Future cart", "MDD10A, XL4016"),
+        ("hex_spacer", "M3 hex spacer 12 mm F/F", "8", "RAM S181333", "PCA9685, IMU"),
+        ("zip_ties", "Zip tie kit, 100", "1", "Makers cart", "battery, Pi, cables"),
+        ("tape", "Double-sided fibreglass tape", "1", "Makers cart", "stands, small boards"),
+    ],
+    "Tools": [
+        ("stripper", "Wire stripper", "1", "RAM S181333", ""),
+        ("drill_tip", "Drill tips 3 / 4 / 5.5 / 10 mm", "4", "Makers cart", "all the plate holes"),
+    ],
+}
+GRID_COLS, GRID_ROWS = 6, 4
+N_PART_PAGES = math.ceil(sum(len(v) + 1 for v in PARTS.values()) / (GRID_COLS * GRID_ROWS))
+PAGES = 9 + N_PART_PAGES
+
+_PHOTO_CACHE: dict[str, np.ndarray | None] = {}
+
+
+def photo(key):
+    """A part's shop photo as an RGB array, the white margin around the product cut off; None if there is none."""
+    if key not in _PHOTO_CACHE:
+        f = PHOTOS / f"{key}.img"
+        arr = None
+        if key and f.exists():
+            im = Image.open(f).convert("RGBA")
+            im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im).convert("RGB")
+            diff = ImageChops.difference(im, Image.new("RGB", im.size, "white")).convert("L")
+            bbox = diff.point(lambda v: 255 if v > 28 else 0).getbbox()
+            if bbox:
+                im = im.crop(bbox)
+            im.thumbnail((520, 520))
+            arr = np.asarray(im)
+        _PHOTO_CACHE[key] = arr
+    return _PHOTO_CACHE[key]
+
+
+def put(ax, key, x, y, w, h, zorder=3):
+    """Fit a part's photo into the box (x, y, w, h) in data units, keeping its proportions; returns its centre."""
+    a = photo(key)
+    if a is None:
+        ax.add_patch(Rectangle((x, y), w, h, fill=False, ec="#999", ls=":", lw=0.6, zorder=zorder))
+        ax.text(x + w / 2, y + h / 2, "photo\nmissing", ha="center", va="center", fontsize=5.5, color="#999")
+        return x + w / 2, y + h / 2
+    ih, iw = a.shape[:2]
+    k = min(w / iw, h / ih)
+    pw, ph = iw * k, ih * k
+    x0, y0 = x + (w - pw) / 2, y + (h - ph) / 2
+    ax.imshow(a, extent=(x0, x0 + pw, y0, y0 + ph), aspect="auto", zorder=zorder, interpolation="antialiased")
+    return x0 + pw / 2, y0 + ph / 2
 
 
 def a4():
@@ -236,111 +342,6 @@ def frame(fig, title, sheet, note=""):
     ax.text(0.68, 0.73, f"sheet {sheet} / {PAGES}", fontsize=8, va="center")
     ax.text(0.68, 0.25, "not to scale", fontsize=7, va="center")
     ax.axis("off")
-
-
-def oriented_box(ax, origin, ex, ey, ez, color, alpha=1.0):
-    o = origin
-    v = [
-        o,
-        tuple(o[i] + ex[i] for i in range(3)),
-        tuple(o[i] + ex[i] + ey[i] for i in range(3)),
-        tuple(o[i] + ey[i] for i in range(3)),
-    ]
-    top = [tuple(p[i] + ez[i] for i in range(3)) for p in v]
-    faces = [v, top] + [[v[k], v[(k + 1) % 4], top[(k + 1) % 4], top[k]] for k in range(4)]
-    poly = Poly3DCollection(
-        faces, facecolors=color, edgecolors="#222", linewidths=0.25, alpha=alpha, shade=True, lightsource=LS
-    )
-    ax.add_collection3d(poly)
-
-
-def box(ax, x, y, z, dx, dy, dz, color, alpha=1.0):
-    oriented_box(ax, (x, y, z), (dx, 0, 0), (0, dy, 0), (0, 0, dz), color, alpha)
-
-
-def cylinder(ax, centre, axis, r, length, color, n=28):
-    """A cylinder along Y (axis 'y') or Z (axis 'z'), starting at centre."""
-    cx, cy, cz = centre
-    ring = [(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n)) for i in range(n)]
-    if axis == "y":
-        a = [(cx + u, cy, cz + v) for u, v in ring]
-        b = [(cx + u, cy + length, cz + v) for u, v in ring]
-    else:
-        a = [(cx + u, cy + v, cz) for u, v in ring]
-        b = [(cx + u, cy + v, cz + length) for u, v in ring]
-    faces = [a, b] + [[a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]] for i in range(n)]
-    ax.add_collection3d(
-        Poly3DCollection(faces, facecolors=color, edgecolors=color, linewidths=0, shade=True, lightsource=LS)
-    )
-
-
-def prism_y(ax, profile, y0, dy, color):
-    """Extrude an (x, z) outline along Y."""
-    a = [(x, y0, z) for x, z in profile]
-    b = [(x, y0 + dy, z) for x, z in profile]
-    n = len(profile)
-    faces = [a, b] + [[a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]] for i in range(n)]
-    ax.add_collection3d(
-        Poly3DCollection(faces, facecolors=color, edgecolors="#222", linewidths=0.25, shade=True, lightsource=LS)
-    )
-
-
-def draw_robot(ax, explode=0.0):
-    """The whole robot in 3D; explode lifts each floor by that many mm to show the stack.
-
-    Drawn back to front (far wheels, then floor by floor from the bottom, near wheels last) with computed_zorder off,
-    so the parts on a floor are drawn over its plate and visibly stand on it."""
-    ax.computed_zorder = False
-    zs = {"bottom": Z_BOTTOM, "middle": Z_MIDDLE + explode, "top": Z_TOP + 2 * explode}
-    far, near = WHEEL_YC[1], WHEEL_YC[0]
-    for xa in AXLE_X:
-        cylinder(ax, (xa, far - WHEEL_W / 2, WHEEL_R), "y", WHEEL_R, WHEEL_W, DARK)
-        cylinder(ax, (xa, W - MOTOR_LEN, WHEEL_R), "y", MOTOR_D / 2, MOTOR_LEN, MOTOR)
-        cylinder(ax, (xa, 0, WHEEL_R), "y", MOTOR_D / 2, MOTOR_LEN, MOTOR)
-    box(ax, 0, 0, zs["bottom"], L, W, PLATE_T["bottom"], ACRYLIC, 0.55)
-    zb = Z_BOTTOM + PLATE_T["bottom"]
-    box(ax, 80, 188, zb, 84, 62, 22, "#444")  # MDD10A x 2
-    box(ax, 115, 100, zb, 70, 60, 40, "#3a9d6a")  # battery
-    box(ax, 80, 10, zb, 84, 62, 22, "#444")
-    for k, name in enumerate(("middle", "top")):
-        z0 = zs["bottom" if k == 0 else "middle"] + PLATE_T["bottom" if k == 0 else "middle"]
-        for x in (0, L - POST_X):
-            for y in (W - POST_Y, 0):
-                box(ax, x, y, z0 + 0.5 * explode, POST_X, POST_Y, SEG, ALU)
-        box(ax, 0, 0, zs[name], L, W, PLATE_T[name], ACRYLIC, 0.55)
-        if name == "middle":
-            zm = zs["middle"] + PLATE_T["middle"]
-            box(ax, 185, 117, zm, 62, 26, 12, "#1f6fb2")  # PCA9685
-            box(ax, 30, 98, zm, 95, 64, 30, "#c0392b", 0.95)  # Pi in its case
-    zt = zs["top"] + PLATE_T["top"]
-    lift = zt - Z_DECK
-    box(ax, RX, RY, zt, RDX, RDY, RISER_LEN, ALU)
-    lx, ly, lt = LIDAR_PLATE
-    box(ax, RX + RDX / 2 - lx / 2, W / 2 - ly / 2, Z_RISER_TOP + lift, lx, ly, lt, ACRYLIC, 0.9)
-    cylinder(ax, (RX + RDX / 2, W / 2, Z_LIDAR_BASE + lift), "z", LIDAR_D / 2, LIDAR_H, "#111")
-    sd, sw, st = SHELF
-    box(ax, RX - sd, W / 2 - sw / 2, SHELF_Z + lift, sd, sw, st, ACRYLIC, 0.9)
-    box(ax, RX - 45, W / 2 - 10, SHELF_Z + st + lift, 40, 20, 40, "#203a8f")  # pan servo
-    cd, cw, ch = CAM_BOX
-    box(ax, RX - 50, W / 2 - cw / 2, CAM_Z - ch / 2 + lift, cd, cw, ch, "#333")
-    cylinder(ax, (275, 200, zt), "z", 20, 28, RED)  # e-stop
-    t = math.radians(SCREEN_TILT)
-    up = (math.sin(t) * SCREEN_H, 0, math.cos(t) * SCREEN_H)
-    back = (math.cos(t) * SCREEN_D, 0, -math.sin(t) * SCREEN_D)
-    fb = screen_corners()[0]
-    y_left = (W - SCREEN_W) / 2
-    stands = (y_left + 30, y_left + SCREEN_W - 36)
-    prism_y(ax, stand_profile(zt), stands[1], 6, "#3d3d3d")
-    oriented_box(ax, (fb[0], y_left, fb[1] + lift), back, (0, SCREEN_W, 0), up, DARK)
-    prism_y(ax, stand_profile(zt), stands[0], 6, "#3d3d3d")
-    for xa in AXLE_X:
-        cylinder(ax, (xa, near - WHEEL_W / 2, WHEEL_R), "y", WHEEL_R, WHEEL_W, DARK)
-    top = OVERALL + 2 * explode + 20
-    ax.set_xlim(-40, L + 40)
-    ax.set_ylim(-80, W + 80)
-    ax.set_zlim(0, top)
-    ax.set_box_aspect((L + 80, W + 160, top))
-    ax.set_axis_off()
 
 
 def hdim(ax, x0, x1, y, text, pos="below", fs=7.5):
@@ -373,22 +374,142 @@ def style_table(t, fs):
 
 
 # ---- pages ----------------------------------------------------------------------------------------------------
-def page_3d(pdf):
+def callouts(ax, items, x_left, x_right, gap=34):
+    """Labels in two columns at x_left / x_right, each with a leader line to its photo; items: (text, x, z, side)."""
+    for side, xt in (("L", x_left), ("R", x_right)):
+        last = -1e9
+        for text, x, z, _ in sorted((i for i in items if i[3] == side), key=lambda i: i[2]):
+            zt = max(z, last + gap)
+            last = zt
+            ax.annotate(
+                text,
+                (x, z),
+                (xt, zt),
+                fontsize=7,
+                ha="right" if side == "L" else "left",
+                va="center",
+                arrowprops={"arrowstyle": "-", "lw": 0.5, "color": "#666", "shrinkA": 3, "shrinkB": 0},
+            )
+
+
+def page_photos(pdf):
+    """Side elevation: the frame as thin lines (your own parts), every bought part as its shop photo on its floor."""
     fig = a4()
     frame(
         fig,
-        "3D views",
+        "The robot, part by part",
         1,
-        f"overall about {OVERALL:.0f} mm tall; plates {L} x {W}; {AXLE_X[1] - AXLE_X[0] + 2 * WHEEL_R} x "
-        f"{WHEEL_YC[1] - WHEEL_YC[0] + WHEEL_W:.0f} mm over the wheels; shapes are approximate",
+        f"side view from the left, about {OVERALL:.0f} mm tall; each part is the shop's photo, put on its floor "
+        "(exact spots: sheet 4; every part: sheets 5-6)",
     )
-    for i, (explode, t) in enumerate(((0, "assembled, from the front-left"), (70, "exploded"))):
-        ax = fig.add_axes([0.01 + i * 0.49, 0.08, 0.48, 0.82], projection="3d")
-        draw_robot(ax, explode)
-        ax.view_init(elev=16, azim=-128)
-        ax.set_title(t, fontsize=10, y=0.97)
+    ax = fig.add_axes([0.02, 0.08, 0.96, 0.83])
+    for name, z in (("bottom", Z_BOTTOM), ("middle", Z_MIDDLE), ("top", Z_TOP)):
+        ax.add_patch(Rectangle((0, z), L, PLATE_T[name], fc=ACRYLIC, ec="#4a90b8", lw=0.7, zorder=2))
+    for z0 in (Z_BOTTOM + PLATE_T["bottom"], Z_MIDDLE + PLATE_T["middle"]):
+        for x in (0, L - POST_X):
+            ax.add_patch(Rectangle((x, z0), POST_X, SEG, fill=False, ec="#888", lw=0.7, zorder=1))
+    ax.add_patch(Rectangle((RX, Z_DECK), RDX, RISER_LEN, fill=False, ec="#888", lw=0.7, zorder=1))
+    sd, _, st = SHELF
+    ax.add_patch(Rectangle((RX - sd, SHELF_Z), sd, st, fc=ACRYLIC, ec="#4a90b8", lw=0.6, zorder=2))
+    lx, _, lt = LIDAR_PLATE
+    ax.add_patch(Rectangle((RX + RDX / 2 - lx / 2, Z_RISER_TOP), lx, lt, fc=ACRYLIC, ec="#4a90b8", lw=0.6, zorder=2))
+    cd, _, ch = CAM_BOX
+    ax.add_patch(Rectangle((RX - 50, CAM_Z - ch / 2), cd, ch, fill=False, ec="#555", ls="--", lw=0.7))
+    ax.axhline(0, color="k", lw=1.2)
+    ax.plot([-40, L + 40], [Z_SCAN, Z_SCAN], color=RED, lw=0.7, ls="--")
+    ax.text(-42, Z_SCAN, f"LiDAR scan {Z_SCAN:.0f}", color=RED, fontsize=7, va="center", ha="right")
+    zb, zm = Z_BOTTOM + PLATE_T["bottom"], Z_MIDDLE + PLATE_T["middle"]
+    placed = [  # (photo, x, z, w, h, label, side)
+        ("wheel", AXLE_X[0] - WHEEL_R, 0, 2 * WHEEL_R, 2 * WHEEL_R, "4 x wheel 130 x 60", "L"),
+        ("wheel", AXLE_X[1] - WHEEL_R, 0, 2 * WHEEL_R, 2 * WHEEL_R, "", "R"),
+        ("motor", 118, 18, 64, 62, "4 x JGB37 motor on its bracket\n(under the plate, behind the wheels)", "R"),
+        ("mdd10a", 42, zb + 4, 58, 50, "2 x MDD10A motor driver", "L"),
+        ("battery", 104, zb + 4, 58, 80, "3S2P battery pack (strap)", "L"),
+        ("xl4016", 166, zb + 4, 46, 44, "XL4016 buck, servos 6 V", "R"),
+        ("mini560", 214, zb + 4, 44, 40, "3 x Mini560 5 V", "R"),
+        ("esp32", 166, zb + 52, 46, 40, "ESP32", "R"),
+        ("fuse_holder", 214, zb + 50, 44, 30, "fuse holder + 10 A fuse", "R"),
+        ("pi_case", 44, zm + 4, 96, 72, "Raspberry Pi 5 16 GB in its aluminium case", "L"),
+        ("imu", 146, zm + 4, 36, 36, "IMU", "R"),
+        ("pca9685", 186, zm + 4, 70, 46, "PCA9685 servo driver", "R"),
+        (
+            "screen",
+            SCREEN_X0 - 18,
+            Z_DECK,
+            SCREEN_BACK_X - SCREEN_X0 + 46,
+            SCREEN_TOP_Z - Z_DECK + 4,
+            '10.1" screen on its 2 stands, 65° to the deck',
+            "L",
+        ),
+        ("estop", 263, Z_DECK, 36, 42, "emergency stop", "R"),
+        ("servo_bracket", RX - 64, SHELF_Z + st, 58, PANTILT_H - 26, "pan/tilt bracket + 2 x MG995", "R"),
+        ("lidar", RX + RDX / 2 - 44, Z_RISER_TOP + lt, 88, OVERALL - Z_RISER_TOP + 8, "LD06 LiDAR", "R"),
+    ]
+    items = []
+    for key, x, z, w, h, label, side in placed:
+        cx, cz = put(ax, key, x, z, w, h, zorder=0.5 if key == "wheel" else 3)
+        if label:
+            items.append((label, cx, cz, side))
+    items.append(("camera (yours) on the tilt bracket", RX - 35, CAM_Z, "R"))
+    items.append(("2040 riser, 240 mm", RX + RDX / 2, Z_DECK + 60, "R"))
+    items.append(("acrylic plates 300 x 260", 20, Z_TOP + 3, "L"))
+    items.append(("2040 posts, 100 mm", 20, Z_MIDDLE + 50, "L"))
+    callouts(ax, items, -40, L + 40)
+    ax.text(0, -22, "FRONT", fontsize=8.5, fontweight="bold")
+    ax.text(L, -22, "BACK", fontsize=8.5, fontweight="bold", ha="right")
+    ax.set_aspect("equal")
+    ax.set_xlim(-330, L + 330)
+    ax.set_ylim(-35, OVERALL + 25)
+    ax.axis("off")
     pdf.savefig(fig)
     return fig
+
+
+def page_parts(pdf, first_sheet):
+    """A photo grid of every bought part: name, how many, which order or cart, where it goes."""
+    cells = []
+    for group, parts in PARTS.items():
+        cells.append(("group", group))
+        cells += [("part", part) for part in parts]
+    per = GRID_COLS * GRID_ROWS
+    figs = []
+    for n in range(N_PART_PAGES):
+        fig = a4()
+        frame(
+            fig,
+            "Every part" + (" (continued)" if n else ""),
+            first_sheet + n,
+            "the shops' own photos; '-' = a pack or a length; cart = still in your Makers or Future cart",
+        )
+        for i, (kind, item) in enumerate(cells[n * per : (n + 1) * per]):
+            r, c = divmod(i, GRID_COLS)
+            x0, y0 = 0.03 + c * 0.16, 0.71 - r * 0.205
+            if kind == "group":
+                fig.text(x0 + 0.005, y0 + 0.1, item, fontsize=11, fontweight="bold", color="#1f4e79", va="center")
+                continue
+            key, name, qty, src, where = item
+            ax = fig.add_axes([x0, y0 + 0.045, 0.15, 0.135])
+            put(ax, key, 0, 0, 1, 1)
+            ax.set_xlim(0, 1)
+            ax.set_ylim(0, 1)
+            ax.axis("off")
+            title = f"{qty} x {name}" if qty != "-" else name
+            fig.text(
+                x0 + 0.075,
+                y0 + 0.043,
+                textwrap.fill(title, 30),
+                fontsize=6.5,
+                ha="center",
+                va="top",
+                fontweight="bold",
+                linespacing=1.1,
+            )
+            colour = "#c0392b" if "cart" in src else "#1e8449"
+            fig.text(x0 + 0.075, y0 + 0.008, src, fontsize=6.2, ha="center", color=colour)
+            fig.text(x0 + 0.075, y0 - 0.007, where, fontsize=6, ha="center", color="#555")
+        pdf.savefig(fig)
+        figs.append(fig)
+    return figs
 
 
 def side_view(ax):
@@ -398,8 +519,7 @@ def side_view(ax):
         for x in (0, L - POST_X):
             ax.add_patch(Rectangle((x, z0), POST_X, SEG, fc=ALU, ec="k", lw=0.5))
     for xa in AXLE_X:
-        ax.add_patch(Circle((xa, WHEEL_R), WHEEL_R, fc="#555", ec="k", lw=0.6))
-        ax.add_patch(Circle((xa, WHEEL_R), MOTOR_D / 2, fc=MOTOR, ec="k", lw=0.4))
+        put(ax, "wheel", xa - WHEEL_R, 0, 2 * WHEEL_R, 2 * WHEEL_R, zorder=0.5)
     ax.add_patch(Polygon(stand_profile(), closed=True, fc="#777", ec="k", lw=0.4))
     ax.add_patch(Polygon(screen_corners(), closed=True, fc=DARK, ec="k", lw=0.5))
     ax.add_patch(Rectangle((RX, Z_DECK), RDX, RISER_LEN, fc=ALU, ec="k", lw=0.6))
@@ -410,7 +530,7 @@ def side_view(ax):
     ax.add_patch(Rectangle((RX - 50, CAM_Z - ch / 2), cd, ch, fc="#333"))
     lx, _, lt = LIDAR_PLATE
     ax.add_patch(Rectangle((RX + RDX / 2 - lx / 2, Z_RISER_TOP), lx, lt, fc=ACRYLIC, ec="k", lw=0.5))
-    ax.add_patch(Rectangle((RX + RDX / 2 - LIDAR_D / 2, Z_LIDAR_BASE), LIDAR_D, LIDAR_H, fc="#111"))
+    put(ax, "lidar", RX + RDX / 2 - 30, Z_LIDAR_BASE, 60, LIDAR_H + 4)
     ax.plot([-60, L + 60], [Z_SCAN, Z_SCAN], color=RED, lw=0.7, ls="--")
     ax.text(-58, Z_SCAN + 6, f"LiDAR scan {Z_SCAN:.0f}", color=RED, fontsize=7.5)
     ax.axhline(0, color="k", lw=1.2)
@@ -459,7 +579,7 @@ def front_view(ax):
     )
     cw, ch = CAM_BOX[1], CAM_BOX[2]
     ax.add_patch(Rectangle((W / 2 - cw / 2, CAM_Z - ch / 2), cw, ch, fc="#333"))
-    ax.add_patch(Rectangle((W / 2 - LIDAR_D / 2, Z_LIDAR_BASE), LIDAR_D, LIDAR_H, fc="#111"))
+    put(ax, "lidar", W / 2 - 30, Z_LIDAR_BASE, 60, LIDAR_H + 4)
     ax.plot([-90, W + 90], [Z_SCAN, Z_SCAN], color=RED, lw=0.7, ls="--")
     ax.axhline(0, color="k", lw=1.2)
     hdim(ax, 0, W, -20, f"plate {W}")
@@ -531,14 +651,28 @@ def page_top(pdf):
     return fig
 
 
-def plate(ax, name, with_holes=True):
+def plate(ax, name, with_holes=True, photos=False):
     ax.add_patch(Rectangle((0, 0), L, W, fc=ACRYLIC, ec="k", lw=1.0, alpha=0.45))
     for x in (0, L - POST_X):
         for y in (0, W - POST_Y):
             ax.add_patch(Rectangle((x, y), POST_X, POST_Y, fc="#ddd", ec="#888", lw=0.6, ls=":"))
-    for x, y, dx, dy, label in ZONES[name]:
+    for x, y, dx, dy, label, key in ZONES[name]:
         ax.add_patch(Rectangle((x, y), dx, dy, fc="#e9f7ef", ec="#27ae60", ls="--", lw=0.7, alpha=0.9))
-        ax.text(x + dx / 2, y + dy / 2, label, ha="center", va="center", fontsize=6, color="#1e8449")
+        if photos and key:
+            put(ax, key, x + 1.5, y + 1.5, dx - 3, dy - 3)
+            ax.text(
+                x + dx / 2,
+                y + dy - 2,
+                label.split("\n")[0] if dx < 60 else label.replace("\n", " ")[:30],
+                ha="center",
+                va="top",
+                fontsize=5.5,
+                color="#145a32",
+                zorder=5,
+                bbox={"fc": "w", "ec": "none", "alpha": 0.75, "pad": 0.6},
+            )
+        else:
+            ax.text(x + dx / 2, y + dy / 2, label, ha="center", va="center", fontsize=6, color="#1e8449")
     if name == "top":
         ax.add_patch(Rectangle((RX, RY), RDX, RDY, fc=ALU, ec="k", lw=0.5))
         ax.text(RX + RDX / 2, RY + RDY + 4, "riser", ha="center", fontsize=6)
@@ -564,10 +698,15 @@ def plate(ax, name, with_holes=True):
 
 def page_placement(pdf):
     fig = a4()
-    frame(fig, "What goes on each floor", 4, "seen from above; green = where a part sits, grey corners = posts")
+    frame(
+        fig,
+        "What goes on each floor",
+        4,
+        "seen from above; each part's shop photo in the spot it sits, grey corners = posts",
+    )
     for i, name in enumerate(("bottom", "middle", "top")):
-        ax = fig.add_axes([0.01 + i * 0.33, 0.13, 0.32, 0.72])
-        plate(ax, name, with_holes=False)
+        ax = fig.add_axes([0.01 + i * 0.33, 0.12, 0.32, 0.8])
+        plate(ax, name, with_holes=False, photos=True)
         ax.set_title(f"{name} floor", fontsize=10)
     fig.text(
         0.03,
@@ -620,7 +759,7 @@ def page_bom(pdf):
     frame(
         fig,
         "Bill of materials: needed, ordered, still to buy",
-        8,
+        PAGES - 1,
         "ordered = your 2026-12-24 orders RAM S181333, Makers 573572, Future 219108 (from the e-mails); red rows = buy",
     )
     ax = fig.add_axes([0.02, 0.09, 0.96, 0.83])
@@ -667,7 +806,7 @@ def stability():
 
 def page_notes(pdf):
     fig = a4()
-    frame(fig, "Assembly order and notes", 9)
+    frame(fig, "Assembly order and notes", PAGES)
     m, zc, side, fore = stability()
     text = f"""Assembly
  1. Bottom plate: drill it, bolt the 4 motor brackets underneath (M3 x 20), fit motors and wheels.
@@ -721,13 +860,18 @@ def check():
     assert 8 * SEG + RISER_LEN <= 2000 - 20, "not enough V-slot (2 m, with saw cuts)"
     for part, need, have, *_ in BOM:
         assert need >= 0 and have >= 0, part
+    missing = [k for parts in PARTS.values() for k, *_ in parts if photo(k) is None]
+    if missing:
+        print("no photo for:", ", ".join(missing), f"(put them in {PHOTOS})")
 
 
 def main(png_dir: Path | None = None) -> None:
     check()
     with PdfPages(OUT) as pdf:
-        figs = [page_3d(pdf), page_elevations(pdf), page_top(pdf), page_placement(pdf)]
-        figs += [page_drill(pdf, n, s) for n, s in (("bottom", 5), ("middle", 6), ("top", 7))]
+        figs = [page_photos(pdf), page_elevations(pdf), page_top(pdf), page_placement(pdf)]
+        figs += page_parts(pdf, 5)
+        d = 5 + N_PART_PAGES
+        figs += [page_drill(pdf, n, d + i) for i, n in enumerate(("bottom", "middle", "top"))]
         figs += [page_bom(pdf), page_notes(pdf)]
         pdf.infodict()["Title"] = "design"
     if png_dir:

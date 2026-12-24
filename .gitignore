@@ -57,3 +57,7 @@ STUDY.md
 
 # PlantUML jar, downloaded by software_engineering/render.sh on first run
 software_engineering/.tools/
+
+# robot frame drawing: the shops' product photos stay local, and so does the PDF built with them
+robot/hardware/parts/
+robot/hardware/design.pdf
