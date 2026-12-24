@@ -35,10 +35,14 @@ def _keep():
     r3d = next(_views(), None)
     if r3d is None or r3d.view_perspective == "CAMERA":
         return
-    _kept.update(
-        rot=r3d.view_rotation.copy(), loc=r3d.view_location.copy(), dist=r3d.view_distance, persp=r3d.view_perspective
-    )
-    d = [round(c, 5) for c in (r3d.view_rotation @ Vector((0, 0, 1))).normalized()]
+    rot = r3d.view_rotation.copy()
+    if "start" not in _kept:  # the view the window opened with is not a choice: wait until you turn it
+        _kept["start"] = rot
+        return
+    if "rot" not in _kept and rot.rotation_difference(_kept["start"]).angle < 0.02:
+        return
+    _kept.update(rot=rot, loc=r3d.view_location.copy(), dist=r3d.view_distance, persp=r3d.view_perspective)
+    d = [round(c, 5) for c in (rot @ Vector((0, 0, 1))).normalized()]
     old = json.loads(VIEW.read_text())["direction"] if VIEW.exists() else None
     if d != old:
         VIEW.write_text(json.dumps({"direction": d}, indent=1) + "\n")
