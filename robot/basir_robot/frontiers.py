@@ -182,7 +182,7 @@ def approach_pose(
 def aim_at(
     object_xyz: tuple[float, float, float],
     robot: tuple[float, float, float],
-    camera_height_m: float = 0.62,
+    camera_height_m: float = 0.51,
     pan_limit: float = math.pi / 2,
     tilt_range: tuple[float, float] = (-0.6, 0.9),
 ) -> tuple[float, float]:

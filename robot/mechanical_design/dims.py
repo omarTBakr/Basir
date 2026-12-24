@@ -95,8 +95,10 @@ RX, RY, RDX, RDY = RISER
 HOLES = {
     "bottom": [
         *POST_HOLES,
-        (AXLE_X[0], 90, 10, "front motor wires up"),
-        (AXLE_X[1], 90, 10, "rear motor wires up"),
+        (AXLE_X[0], 90, 10, "front-left motor wires up"),
+        (AXLE_X[1], 90, 10, "rear-left motor wires up"),
+        (66, 200, 10, "front-right motor wires up"),
+        (AXLE_X[1], 170, 10, "rear-right motor wires up"),
     ],
     "middle": [
         *POST_HOLES,

@@ -293,20 +293,63 @@ def callouts(ax, items, x_left, x_right, gap=34):
             )
 
 
+WIRE_KEY = [  # colour, what it carries (model.py's cable colours)
+    ("#d0121b", "red: + 12 V (after the fuse and e-stop), + 6 V, + 5 V"),
+    ("#18181a", "black: ground; thick black: USB / HDMI cables"),
+    ("#f2cc19", "yellow / green / blue: ESP32 control, I2C (blue SDA, yellow SCL)"),
+    ("#f08a1c", "brown / red / orange: servo leads (ground / + 6 V / signal)"),
+    ("#8a8d92", "grey: the screen's USB (touch + power)"),
+    ("#d6d8dc", "silver tips: ferrules in the screw terminals; black tips: Dupont plugs"),
+]
+
+
 def page_render(pdf, name, title, note, sheet, labels):
-    """One Blender render, full page, its parts labelled at the sides with leader lines."""
+    """One Blender render, large, with numbered balloons on the parts and a numbered list beside it."""
     fig = a4()
     frame(fig, title, sheet, note)
     img = plt.imread(RENDER_DIR / f"{name}.png")
     h, w = img.shape[:2]
-    ax = fig.add_axes([0.0, 0.075, 1.0, 0.84])
+    ax = fig.add_axes([0.01, 0.075, 0.76, 0.84])
     ax.imshow(img, extent=(0, w, 0, h), interpolation="antialiased")
-    items = [(t, u * w, v * h, "L" if u < 0.5 else "R") for t, u, v in labels]
-    callouts(ax, items, -25, w + 25, gap=h * 0.05)
-    ax.set_xlim(-430, w + 430)
+    for n, (_, u, v) in enumerate(labels, 1):
+        px, py = u * w, v * h
+        dx, dy = px - w / 2, py - h / 2
+        k = 95 / max(1.0, math.hypot(dx, dy))
+        bx, by = px + dx * k, py + dy * k
+        ax.annotate(
+            str(n),
+            (px, py),
+            (bx, by),
+            fontsize=8,
+            fontweight="bold",
+            ha="center",
+            va="center",
+            color="w",
+            bbox={"boxstyle": "circle,pad=0.3", "fc": "#1f4e79", "ec": "w", "lw": 0.8},
+            arrowprops={"arrowstyle": "-", "lw": 0.8, "color": "#1f4e79", "shrinkA": 0, "shrinkB": 1},
+        )
+        ax.plot(px, py, "o", ms=2.5, color="#1f4e79")
+    ax.set_xlim(0, w)
     ax.set_ylim(0, h)
     ax.set_aspect("equal")
     ax.axis("off")
+    lx = fig.add_axes([0.78, 0.1, 0.21, 0.81])
+    lx.axis("off")
+    y = 1.0
+    for n, (text, _, _) in enumerate(labels, 1):
+        lines = textwrap.wrap(text, 32)
+        lx.text(0.0, y, f"{n:>2}", fontsize=8, fontweight="bold", color="#1f4e79", va="top")
+        lx.text(0.11, y, "\n".join(lines), fontsize=7.5, va="top", linespacing=1.15)
+        y -= 0.026 * len(lines) + 0.014
+    if name in ("bottom", "middle", "hero"):
+        y -= 0.02
+        lx.text(0.0, y, "Wire colours", fontsize=8.5, fontweight="bold", va="top")
+        y -= 0.035
+        for colour, text in WIRE_KEY:
+            lines = textwrap.wrap(text, 34)
+            lx.add_patch(Rectangle((0.0, y - 0.016), 0.08, 0.012, color=colour, transform=lx.transAxes))
+            lx.text(0.11, y, "\n".join(lines), fontsize=6.8, va="top", linespacing=1.1)
+            y -= 0.022 * len(lines) + 0.012
     pdf.savefig(fig)
     return fig
 

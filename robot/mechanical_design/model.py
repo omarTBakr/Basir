@@ -1,7 +1,9 @@
 """The robot in 3D: frame, every part at its real size, and the wiring, rendered with Blender (Cycles).
 
-Run (headless, from the repo root):
-    blender -b -P robot/mechanical_design/model.py     (Blender 4.5 LTS, installed in ~/.local/opt)
+Run everything (screen picture, renders, PDF) with robot/mechanical_design/build.sh, or this file alone, headless:
+    blender -b -P robot/mechanical_design/model.py                 (Blender 4.5 LTS, installed in ~/.local/opt)
+    blender -b -P robot/mechanical_design/model.py -- --animate    (turntable + build frames in renders/frames)
+Watch it while editing: blender robot/mechanical_design/robot.blend -P robot/mechanical_design/live_view.py
 
 Writes robot/mechanical_design/renders/*.png + labels.json (design.py puts them in design.pdf), robot.glb (open it in
 any glTF viewer to turn it around) and robot.blend. Millimetres; the dimensions come from dims.py, the same numbers
@@ -139,7 +141,29 @@ SCREEN_ON = mat("screen image", srgb("#0d1b2a"), rough=0.08, emission=srgb("#2b6
 GLASS = mat("lens glass", srgb("#06080c"), metal=0.2, rough=0.03, coat=1.0)
 LED_G = mat("led green", srgb("#20d060"), emission=srgb("#20ff70"), strength=6)
 LED_R = mat("led red", srgb("#ff3020"), emission=srgb("#ff3020"), strength=6)
-FLOOR = mat("floor", srgb("#e7e7e4"), rough=0.85)
+FLOOR = mat("floor", srgb("#ececea"), rough=0.9)
+
+
+def image_mat(name, path, strength=1.4):
+    """An emissive picture (the screen), or the plain screen colour if the picture was not drawn yet."""
+    if not path.exists():
+        print("no", path, "- run screen_ui.py for the screen picture")
+        return SCREEN_ON
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    b = nt.nodes["Principled BSDF"]
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = bpy.data.images.load(str(path))
+    nt.links.new(tex.outputs["Color"], b.inputs["Base Color"])
+    nt.links.new(tex.outputs["Color"], b.inputs["Emission Color"])
+    b.inputs["Emission Strength"].default_value = strength
+    b.inputs["Roughness"].default_value = 0.12
+    b.inputs["Coat Weight"].default_value = 1.0
+    return m
+
+
+SCREEN_UI = image_mat("screen picture", HERE / "renders" / "screen_ui.png")
 WIRE = {
     "red": mat("wire red", srgb("#d0121b"), rough=0.4),
     "black": mat("wire black", srgb("#18181a"), rough=0.45),
@@ -219,7 +243,46 @@ class Part:
         self._set(a + b, m)
         return self
 
-    def done(self, bevel=0.0, cutter=None):
+    def ring(self, mx, r_in, r_out, length, m, seg=48):
+        """A tube (annulus extruded along local Z), placed by the matrix mx."""
+        rings = []
+        for z in (-length / 2, length / 2):
+            for r in (r_out, r_in):
+                rings.append(
+                    [
+                        self.bm.verts.new(
+                            mx @ Vector((r * math.cos(2 * math.pi * i / seg), r * math.sin(2 * math.pi * i / seg), z))
+                        )
+                        for i in range(seg)
+                    ]
+                )
+        bo, bi, to, ti = rings
+        for i in range(seg):
+            j = (i + 1) % seg
+            self.bm.faces.new((bo[i], bo[j], to[j], to[i]))
+            self.bm.faces.new((bi[j], bi[i], ti[i], ti[j]))
+            self.bm.faces.new((bo[j], bo[i], bi[i], bi[j]))
+            self.bm.faces.new((to[i], to[j], ti[j], ti[i]))
+        self._set([v for r in rings for v in r], m)
+        return self
+
+    def quad_uv(self, corners, m):
+        """One face with UVs 0..1 (corners: u0v0, u1v0, u1v1, u0v1), for an image."""
+        uv = self.bm.loops.layers.uv.verify()
+        vs = [self.bm.verts.new(c) for c in corners]
+        f = self.bm.faces.new(vs)
+        for loop, co in zip(f.loops, ((0, 0), (1, 0), (1, 1), (0, 1)), strict=True):
+            loop[uv].uv = co
+        self._set(vs, m)
+        return self
+
+    def obox(self, centre, size, rot, m):
+        """Box of size (x, y, z) centred on centre, turned by rot (a 4x4 matrix)."""
+        sx, sy, sz = size
+        c = Vector(centre)
+        return self.box(c.x - sx / 2, c.y - sy / 2, c.z - sz / 2, sx, sy, sz, m, rot=rot)
+
+    def done(self, bevel=0.0, cutter=None, smooth=True):
         mesh = bpy.data.meshes.new(self.name)
         bmesh.ops.recalc_face_normals(self.bm, faces=self.bm.faces)
         self.bm.to_mesh(mesh)
@@ -227,8 +290,9 @@ class Part:
         for m in self.mats:
             mesh.materials.append(m)
         for p in mesh.polygons:
-            p.use_smooth = True
-        mesh.set_sharp_from_angle(angle=math.radians(32))
+            p.use_smooth = smooth
+        if smooth:
+            mesh.set_sharp_from_angle(angle=math.radians(32))
         obj = bpy.data.objects.new(self.name, mesh)
         coll(self.floor).objects.link(obj)
         obj.parent = ROOT
@@ -246,19 +310,76 @@ class Part:
         return obj
 
 
-def wire(name, floor, points, colour, r=1.3):
-    """A cable along smooth curve through points, turned into a mesh (so it exports with the model)."""
+def at(centre, axis):
+    return Matrix.Translation(centre) @ _axis_rot(axis)
+
+
+def towards(direction):
+    """Rotation taking local +Z to direction."""
+    return Vector(direction).normalized().to_track_quat("Z", "Y").to_matrix().to_4x4()
+
+
+def _fillet(points, rad=7.0, n=6):
+    """Polyline with every corner rounded (radius rad): tidy bends instead of free curves."""
+    pts = [Vector(p) for p in points]
+    out = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        a, b, c = pts[i - 1], pts[i], pts[i + 1]
+        da, dc = a - b, c - b
+        if da.length < 1e-6 or dc.length < 1e-6:
+            continue
+        r = min(rad, da.length / 2.2, dc.length / 2.2)
+        p1, p2 = b + da.normalized() * r, b + dc.normalized() * r
+        out += [(1 - t) ** 2 * p1 + 2 * (1 - t) * t * b + t * t * p2 for t in (k / n for k in range(n + 1))]
+    out.append(pts[-1])
+    return out
+
+
+PLUGS = {  # body (size, material) around the wire's end, the end itself at the plug's tip
+    "ferrule": [((2.4, 2.4, 9), "zinc")],
+    "dupont": [((2.6, 2.6, 14), "black")],
+    "usb": [((12, 4.5, 12), "zinc"), ((16, 8, 18), "cable")],
+    "usbc": [((8.4, 2.6, 7), "zinc"), ((11, 6, 16), "cable")],
+    "hdmi": [((6.5, 2.4, 6), "zinc"), ((12, 7, 18), "cable")],
+}
+
+
+def plug(name, floor, tip, direction, kind):
+    """A connector whose tip sits at tip, pointing along direction (from the cable into the socket)."""
+    rot = towards(direction)
+    d = Vector(direction).normalized()
+    p = Part(f"{name} {kind}", floor)
+    back = 0.0
+    for size, mname in PLUGS[kind]:
+        m = {"zinc": ZINC, "black": BLACK, "cable": WIRE["cable"]}[mname]
+        p.obox(Vector(tip) - d * (back + size[2] / 2), size, rot, m)
+        back += size[2]
+    obj = p.done(0.3)
+    obj["wire"] = True
+    coll("wires").objects.link(obj)
+    coll(floor).objects.unlink(obj)
+    return back
+
+
+def wire(name, floor, points, colour, r=1.3, ends=(None, None)):
+    """A cable through points (corners rounded), with an optional connector at each end, as a mesh."""
+    pts = [Vector(p) for p in points]
+    for k, (i, j) in enumerate(((0, 1), (-1, -2))):
+        kind = ends[k]
+        if kind:
+            d = (pts[i] - pts[j]).normalized()
+            length = plug(name, floor, pts[i], d, kind)
+            pts[i] = pts[i] - d * (length - 1)
     cu = bpy.data.curves.new(name, "CURVE")
     cu.dimensions = "3D"
     cu.bevel_depth = r
     cu.bevel_resolution = 3
-    cu.resolution_u = 16
     cu.use_fill_caps = True
-    sp = cu.splines.new("BEZIER")
-    sp.bezier_points.add(len(points) - 1)
-    for bp, p in zip(sp.bezier_points, points, strict=True):
-        bp.co = p
-        bp.handle_left_type = bp.handle_right_type = "AUTO"
+    sp = cu.splines.new("POLY")
+    path = _fillet(pts, rad=max(5.0, 4 * r))
+    sp.points.add(len(path) - 1)
+    for pt, co in zip(sp.points, path, strict=True):
+        pt.co = (*co, 1.0)
     cu.materials.append(WIRE[colour])
     tmp = bpy.data.objects.new(name + "-curve", cu)
     SCENE.collection.objects.link(tmp)
@@ -274,18 +395,28 @@ def wire(name, floor, points, colour, r=1.3):
     return obj
 
 
-def pair(name, floor, points, r=1.3, sep=3.0, axis=(0, 1, 0), colours=("red", "black")):
+def pair(name, floor, points, r=1.3, sep=3.0, axis=(0, 1, 0), colours=("red", "black"), ends=(None, None)):
     """A red/black pair: the same path, the second one shifted by sep along axis."""
     a = Vector(axis) * sep
-    wire(name + " +", floor, points, colours[0], r)
-    wire(name + " -", floor, [tuple(Vector(p) + a) for p in points], colours[1], r)
+    wire(name + " +", floor, points, colours[0], r, ends)
+    wire(name + " -", floor, [tuple(Vector(p) + a) for p in points], colours[1], r, ends)
 
 
-def bundle(name, floor, points, colours, r=0.7, step=(1.0, 1.0, 0.0)):
+def bundle(name, floor, points, colours, r=0.7, step=(1.0, 1.0, 0.0), ends=(None, None)):
     """Thin parallel conductors (jumpers, servo leads)."""
     for i, c in enumerate(colours):
-        off = Vector(step) * (i * 1.5 * r)
-        wire(f"{name} {c}", floor, [tuple(Vector(p) + off) for p in points], c, r)
+        off = Vector(step) * (i * 2.0 * r)
+        wire(f"{name} {c}", floor, [tuple(Vector(p) + off) for p in points], c, r, ends)
+
+
+def tie(name, floor, point, direction, r=4.0):
+    """A zip tie round a cable bundle at point, the bundle running along direction."""
+    p = Part(name, floor)
+    p.ring(Matrix.Translation(point) @ towards(direction), r, r + 1.2, 3.2, WHITE, seg=24)
+    p.box(point[0] - 2, point[1] - 2, point[2] + r, 4, 4, 3, WHITE, rot=towards(direction))
+    obj = p.done(0.2)
+    obj["wire"] = True
+    return obj
 
 
 def cutter(name, holes, z0, t):
@@ -318,7 +449,9 @@ def build_frame():
     for name, z in (("bottom", Z_BOTTOM), ("middle", Z_MIDDLE), ("top", Z_TOP)):
         t = PLATE_T[name]
         cut = cutter(f"{name} holes", HOLES[name], z, t)
-        Part(f"{name} plate (cast acrylic {L}x{W}x{t})", name).box(0, 0, z, L, W, t, ACRYLIC).done(0.6, cut)
+        Part(f"{name} plate (cast acrylic {L}x{W}x{t})", name).box(0, 0, z, L, W, t, ACRYLIC).done(
+            0.6, cut, smooth=False
+        )
     for k, z0 in enumerate((ZB, ZM)):
         floor = f"posts{k + 1}"
         p = Part(f"2040 posts, floor {k + 1}", floor)
@@ -359,28 +492,25 @@ def build_drive():
     for xa in AXLE_X:
         for side, yc in (("left", WHEEL_YC[0]), ("right", WHEEL_YC[1])):
             w = Part(f"wheel 130x60 {side} x{xa}", "wheels")
-            w.cyl((xa, yc, WHEEL_R), "y", WHEEL_R - 6, WHEEL_W, RUBBER, seg=64)
-            for i in range(28):  # tread lugs
-                a = 2 * math.pi * i / 28
-                rot = Matrix.Rotation(-a, 4, "Y") @ Matrix.Rotation(math.radians(18 * (1 if i % 2 else -1)), 4, "X")
-                cx = xa + (WHEEL_R - 4) * math.cos(a)
-                cz = WHEEL_R + (WHEEL_R - 4) * math.sin(a)
-                w.box(cx - 5, yc - WHEEL_W / 2 + 2 + (i % 2) * 8, cz - 4, 10, WHEEL_W - 12, 8, RUBBER, rot=rot)
             out = 1 if yc > W / 2 else -1
-            w.cyl((xa, yc + out * (WHEEL_W / 2 - 3), WHEEL_R), "y", 38, 8, RIM_RED, seg=48)
-            w.cyl((xa, yc + out * (WHEEL_W / 2 + 1), WHEEL_R), "y", 9, 4, STEEL, seg=6)
-            for i in range(6):
-                a = 2 * math.pi * i / 6
-                w.box(
-                    xa - 3,
-                    yc + out * (WHEEL_W / 2 - 1) - 2,
-                    WHEEL_R - 1.5,
-                    30,
-                    4,
-                    3,
-                    RIM_RED,
-                    rot=Matrix.Rotation(-a, 4, "Y"),
-                )
+            w.ring(at((xa, yc, WHEEL_R), "y"), 42, WHEEL_R - 6, WHEEL_W - 2, RUBBER, seg=72)
+            for sd in (-1, 1):  # two rows of lugs, staggered, slanted opposite ways
+                for i in range(22):
+                    a = 2 * math.pi * (i + (0.5 if sd > 0 else 0)) / 22
+                    rr = WHEEL_R - 4.5
+                    rot = Matrix.Rotation(-a, 4, "Y") @ Matrix.Rotation(sd * 0.35, 4, "X")
+                    c = (xa + rr * math.cos(a), yc + sd * (WHEEL_W / 4 + 1), WHEEL_R + rr * math.sin(a))
+                    w.obox(c, (9, WHEEL_W / 2 - 3, 10), rot, RUBBER)
+            face = yc + out * (WHEEL_W / 2 - 5)
+            w.ring(at((xa, yc, WHEEL_R), "y"), 36, 43, WHEEL_W - 8, RIM_RED, seg=64)  # rim barrel
+            w.ring(at((xa, face, WHEEL_R), "y"), 33, 44, 5, RIM_RED, seg=64)  # outer lip
+            for k in range(5):  # spokes
+                a = 2 * math.pi * k / 5 + 0.3
+                c = (xa + 24 * math.cos(a), face - out * 2, WHEEL_R + 24 * math.sin(a))
+                w.obox(c, (24, 6, 9), Matrix.Rotation(-a, 4, "Y"), RIM_RED)
+            w.cyl((xa, face - out * 2, WHEEL_R), "y", 13, 10, RIM_RED, seg=40)  # hub
+            w.cyl((xa, face + out * 3.5, WHEEL_R), "y", 6, 4, STEEL, seg=6)  # hex coupler nut
+            w.cyl((xa, face + out * 5.6, WHEEL_R), "y", 3, 1.2, STEEL, seg=16)
             w.done(0.5)
             # JGB37-545 motor: gearbox at the wheel, motor can, end cap with its two terminals; L bracket under plate
             inward = 1 if side == "left" else -1
@@ -497,6 +627,12 @@ def build_bottom_floor():
     p.box(180, 22, top, 3, 3, 1, ZINC)
     p.box(186, 22, top, 3, 3, 1, ZINC)
     p.done(0.15)
+    # XT60 pair between the battery and the harness
+    p = Part("XT60 battery connector (pair)", "bottom")
+    p.box(97, 117, z, 15, 16, 8.4, YELLOW)
+    p.box(82, 117.6, z + 0.3, 15, 14.8, 7.8, YELLOW)
+    p.box(95.5, 116.5, z, 3, 17, 8.8, YELLOW)
+    p.done(1.0)
     # 2 x 3-pin barrier terminal blocks
     p = Part("2 x terminal barrier block 3-pin", "bottom")
     for y0 in (135, 160):
@@ -542,6 +678,8 @@ def build_middle_floor():
     top = pz + 1.6
     for row, m in enumerate((MATTE, RED, YELLOW)):
         p.box(198, 135 + row * 2.54, top, 16 * 2.54, 2.54, 8.5, m)
+        for k in range(16):
+            p.box(198.95 + k * 2.54, 135.95 + row * 2.54, top + 8.5, 0.64, 0.64, 3, GOLD)
     p.box(205, 124, top, 10, 6, 1.4, CHIP)
     terminal(p, 210, 117.5, top, 2)
     p.cyl((228, 126, top + 4), "z", 3, 8, CAP, seg=20)
@@ -580,7 +718,17 @@ def build_top_floor():
 
     p = Part('10.1" HDMI screen', "top")
     sbox(p, 0, 0, y0, 9, SCREEN_H, SCREEN_W, BLACK)
-    sbox(p, -0.3, 8, y0 + 7, 0.4, SCREEN_H - 16, SCREEN_W - 14, SCREEN_ON)
+    disp = (W - SCREEN_W) / 2 + 7, (W + SCREEN_W) / 2 - 7  # the picture: u from the viewer's left (robot's right)
+
+    def corner(u, v):
+        return tuple(
+            o + b * -0.4 + uvec * (8 + v * (SCREEN_H - 16)) + Vector((0, disp[1] - u * (disp[1] - disp[0]), 0))
+        )
+
+    uvec = u
+    pic = Part('10.1" screen picture', "top")
+    pic.quad_uv([corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)], SCREEN_UI)
+    pic.done(smooth=False)
     sbox(p, 9, 18, y0 + 40, 9, 60, 120, PCB_GREEN)  # driver board on the back
     sbox(p, 12, 22, y0 + 52, 7, 9, 15, STEEL)  # HDMI
     sbox(p, 12, 22, y0 + 72, 7, 8, 10, STEEL)  # USB
@@ -588,7 +736,7 @@ def build_top_floor():
     st = Part("screen stands (acrylic, 65 deg)", "top")
     for ys in (y0 + 30, y0 + SCREEN_W - 36):
         st.prism_y(stand_profile(), ys, 6, ACRYLIC)
-    st.done(0.4)
+    st.done(0.4, smooth=False)
     # emergency stop LA38 in its 22 mm hole
     p = Part("emergency stop LA38", "top")
     p.cyl((275, 200, z + 2), "z", 16, 4, YELLOW, seg=40)
@@ -620,7 +768,7 @@ def build_top_floor():
     p.done(0.3)
     p = Part("camera shelf (acrylic 4 mm)", "top")
     p.box(RX - sd, W / 2 - sw / 2, SHELF_Z, sd, sw, sth, ACRYLIC)
-    p.done(0.5)
+    p.done(0.5, smooth=False)
     zs = SHELF_Z + sth
     p = Part("pan/tilt: 2 x MG995 + bracket set", "top")
     p.box(190, 120, zs, 40.7, 19.7, 36, BLACK)  # pan servo, shaft up
@@ -648,7 +796,7 @@ def build_top_floor():
     lx, ly, lt = LIDAR_PLATE
     p = Part("LiDAR plate (acrylic 4 mm)", "top")
     p.box(RX + RDX / 2 - lx / 2, W / 2 - ly / 2, Z_RISER_TOP, lx, ly, lt, ACRYLIC)
-    p.done(0.5)
+    p.done(0.5, smooth=False)
     p = Part("LD06 LiDAR", "top")
     cx = RX + RDX / 2
     p.box(cx - 19.3, W / 2 - 19.3, Z_LIDAR_BASE, 38.6, 38.6, 12, MATTE)
@@ -661,284 +809,469 @@ def build_top_floor():
 
 # ---- wiring ----------------------------------------------------------------------------------------------------------
 def build_wiring():
-    zb = ZB
-    tb = lambda i, yrow: (23 + 14 * i, yrow + 7.5, zb + 15.5)  # noqa: E731 - terminal block screw i
-    tbp, tbn = 135, 160
-    # battery + -> fuse -> up to the e-stop -> back down to the + block
-    wire("battery + to fuse", "bottom", [(184, 150, zb + 30), (195, 170, zb + 34), (199, 196, zb + 8)], "red")
+    """Every cable, routed the way a tidy build would be: along lanes on the plates (a lane height k per crossing
+    level, so cables cross over each other), through the drilled holes, zip-tied up the riser, and ending in the
+    connector its terminal takes (ferrule, Dupont, USB, HDMI)."""
+    zb, zm = ZB, ZM
+
+    def bt(x, y, k=0):  # on the bottom floor, lane level k
+        return (x, y, zb + 1.6 + 2.8 * k)
+
+    def md(x, y, k=0):  # on the middle floor
+        return (x, y, zm + 2.0 + 3.2 * k)
+
+    sc = 106.0  # height of a barrier-block screw clamp
+    f = ("ferrule", "ferrule")
+    # -- battery -> XT60 -> fuse -> e-stop (top floor) -> + block; battery - -> XT60 -> - block
+    wire("battery + lead", "bottom", [(116, 121, zb + 30), (114, 121, zb + 18), (112, 121, zb + 4.2)], "red", 1.6)
+    wire("battery - lead", "bottom", [(116, 129, zb + 30), (114, 129, zb + 18), (112, 129, zb + 4.2)], "black", 1.6)
     wire(
-        "fuse to e-stop",
+        "12 V: XT60 to fuse",
         "bottom",
         [
-            (229, 196, zb + 6),
-            (238, 206, zb + 20),
-            (203, 209, zb + 70),
-            (200, 209, Z_MIDDLE + 2),
-            (200, 209, ZM + 30),
-            (240, 205, Z_TOP - 60),
-            (268, 200, Z_TOP - 47),
+            (82, 121, zb + 4.2),
+            (74, 121, zb + 2),
+            bt(72, 112),
+            bt(72, 98),
+            bt(240, 98),
+            bt(240, 196),
+            (230, 196, zb + 6),
         ],
         "red",
+        1.6,
     )
     wire(
-        "e-stop to + block",
+        "12 V: fuse to e-stop",
         "bottom",
         [
-            (282, 200, Z_TOP - 47),
-            (250, 214, Z_TOP - 70),
-            (201, 213, ZM + 25),
-            (201, 213, Z_MIDDLE),
-            (190, 205, zb + 60),
-            (60, 150, zb + 30),
-            tb(0, tbp),
+            (199, 196, zb + 6),
+            bt(194, 196),
+            bt(194, 206),
+            (200, 210, zb + 14),
+            (200, 210, ZM + 36),
+            (262, 197, ZM + 36),
+            (264, 196, Z_TOP - 50),
         ],
         "red",
+        1.6,
     )
-    wire("battery - to - block", "bottom", [(116, 140, zb + 28), (90, 158, zb + 26), tb(0, tbn)], "black")
-    # blocks -> MDD10A #1, #2, XL4016, Mini560s
-    pair(
+    wire(
+        "12 V: e-stop to + block",
+        "bottom",
+        [
+            (284, 204, Z_TOP - 50),
+            (284, 204, ZM + 30),
+            (203, 213, ZM + 30),
+            (202, 213, zb + 14),
+            bt(202, 213, 1),
+            bt(172, 213, 1),
+            bt(172, 180, 1),
+            bt(65, 180, 1),
+            bt(65, 126, 1),
+            bt(23, 126, 1),
+            (23, 131, sc),
+            (23, 140, sc),
+        ],
+        "red",
+        1.6,
+        ends=(None, "ferrule"),
+    )
+    wire(
+        "ground: XT60 to - block",
+        "bottom",
+        [(82, 129, zb + 4.2), (74, 129, zb + 2), bt(62, 129), bt(62, 186), bt(23, 186), (23, 180, sc), (23, 170, sc)],
+        "black",
+        1.6,
+        ends=(None, "ferrule"),
+    )
+    # -- blocks -> the two motor drivers, the 6 V buck, the 5 V bucks
+    wire(
         "12 V to MDD10A #1",
         "bottom",
-        [tb(1, tbp), (45, 100, zb + 22), (70, 36, zb + 18), (81, 35, zb + 16)],
-        axis=(0, 1, 0),
-        sep=5,
+        [(37, 140, sc), (37, 130, sc), bt(33, 126), bt(33, 38), bt(74, 38), (80, 35.5, 106.5), (85, 35.5, 106.5)],
+        "red",
+        1.3,
+        ends=f,
     )
-    pair(
+    wire(
+        "ground to MDD10A #1",
+        "bottom",
+        [
+            (37, 162, sc),
+            (37, 157, sc),
+            bt(40, 155, 1),
+            bt(68, 155, 1),
+            bt(68, 41, 1),
+            (78, 40.5, 106.5),
+            (85, 40.5, 106.5),
+        ],
+        "black",
+        1.3,
+        ends=f,
+    )
+    wire(
         "12 V to MDD10A #2",
         "bottom",
-        [tb(2, tbp), (60, 185, zb + 22), (72, 212, zb + 18), (81, 213, zb + 16)],
-        axis=(0, 1, 0),
-        sep=5,
+        [(51, 140, sc), (51, 130, sc), bt(54, 126), bt(74, 126), bt(74, 213.5), (80, 213.5, 106.5), (85, 213.5, 106.5)],
+        "red",
+        1.3,
+        ends=f,
     )
-    pair(
+    wire(
+        "ground to MDD10A #2",
+        "bottom",
+        [
+            (51, 169, sc),
+            (51, 178, sc),
+            bt(54, 190, 1),
+            bt(77, 190, 1),
+            bt(77, 218.5, 1),
+            (80, 218.5, 106.5),
+            (85, 218.5, 106.5),
+        ],
+        "black",
+        1.3,
+        ends=f,
+    )
+    wire(
         "12 V to XL4016",
         "bottom",
-        [tb(1, tbp), (90, 92, zb + 36), (165, 62, zb + 26), (176, 60, zb + 15)],
-        r=1.0,
-        axis=(0, 1, 0),
-        sep=5,
+        [
+            (37.8, 140, sc),
+            (38.5, 130, sc),
+            bt(39, 126, 2),
+            bt(39, 80, 2),
+            bt(170, 80, 2),
+            bt(170, 60.5, 2),
+            (175, 60.5, 105),
+            (180, 60.5, 105),
+        ],
+        "red",
+        1.0,
+        ends=f,
     )
-    pair(
-        "12 V to Mini560s",
+    wire(
+        "ground to XL4016",
         "bottom",
-        [tb(2, tbp), (110, 182, zb + 48), (170, 178, zb + 12), (177, 172, zb + 4)],
-        r=0.8,
-        axis=(0, 1, 0),
-        sep=3,
+        [
+            (37.8, 162, sc),
+            (41, 157, sc),
+            bt(42, 154, 2),
+            bt(42, 84, 2),
+            bt(173, 84, 2),
+            bt(173, 65.5, 2),
+            (176, 65.5, 105),
+            (180, 65.5, 105),
+        ],
+        "black",
+        1.0,
+        ends=f,
     )
-    # motor leads, through the 10 mm holes
-    for k, (y_edge, yend, label) in enumerate(((72, 78, "left"), (188, W - 78, "right"))):
-        for j, (tx, xa) in enumerate(((97, AXLE_X[0]), (137, AXLE_X[1]))):
-            hx = xa + (2 if j == 0 else -2)
-            pts = [
-                (tx, y_edge + (2 if k == 0 else -2), zb + 22),
-                (hx + (10 if j == 0 else -10), 95, zb + 10),
-                (hx, 90, zb - 2),
-                (hx, 90, Z_BOTTOM - 6),
-            ]
-            pts += (
-                [(hx, (90 + yend) / 2, Z_BOTTOM - 8), (xa, yend + (4 if k == 0 else -4), 66)]
-                if k
-                else [(xa, yend + 3, 70)]
-            )
-            pair(f"motor leads {label} {j + 1}", "bottom", pts, r=0.9, axis=(1, 0, 0), sep=2.5)
-    # ESP32 -> MDD10A control headers (jumpers)
+    wire(
+        "12 V to the Mini560s",
+        "bottom",
+        [(51.8, 140, sc), (54, 130, sc), bt(59, 126, 2), bt(59, 163, 2), bt(172, 163, 2), (178, 169, zb + 3.5)],
+        "red",
+        0.8,
+    )
+    wire(
+        "ground to the Mini560s",
+        "bottom",
+        [(51.8, 169, sc), (52, 180, sc), bt(56, 187, 2), bt(172, 187, 2), (178, 180, zb + 3.5)],
+        "black",
+        0.8,
+    )
+
+    # -- motor leads: down the four 10 mm holes to the motors' end caps
+    def motor(name, start, lane, hole, cap, k):
+        hx, hy = hole
+        pts = [start, (start[0], start[1] + lane, 106.5), bt(start[0], start[1] + 2 * lane, k)]
+        pts += [bt(hx + 8 * (1 if start[0] > hx else -1), hy + (8 if lane > 0 else -8), k), (hx, hy, zb - 1)]
+        pts += [(hx, hy, Z_BOTTOM - 6), cap]
+        pair(name, "bottom", pts, r=0.9, sep=2.6, axis=(1, 0, 0))
+
+    motor("motor leads front-left", (96.5, 68, 106.5), 6, (AXLE_X[0], 90), (AXLE_X[0], 83, 66), 0)
+    motor("motor leads rear-left", (136.5, 68, 106.5), 6, (AXLE_X[1], 90), (AXLE_X[1], 83, 66), 0)
+    motor("motor leads front-right", (96.5, 192, 106.5), -6, (66, 200), (AXLE_X[0], W - 83, 66), 2)
+    motor("motor leads rear-right", (136.5, 192, 106.5), -6, (AXLE_X[1], 170), (AXLE_X[1], W - 83, 66), 2)
+    # -- ESP32 -> MDD10A control headers (Dupont jumpers)
+    sig = ["yellow", "green", "blue", "black"]
     bundle(
         "ESP32 to MDD10A #1",
         "bottom",
-        [(186, 36, zb + 5), (178, 40, zb + 18), (162, 34, zb + 21)],
-        ["yellow", "green", "blue", "black"],
+        [(180, 37, zb + 18), (180, 37, zb + 26), (170, 37, zb + 30), (161.5, 35, zb + 30), (161.5, 35, zb + 27)],
+        sig,
         r=0.6,
-        step=(0, 1, 0),
+        step=(0, 1.25, 0),
+        ends=("dupont", "dupont"),
     )
     bundle(
         "ESP32 to MDD10A #2",
         "bottom",
-        [(194, 36, zb + 5), (200, 70, zb + 40), (196, 150, zb + 46), (170, 205, zb + 30), (162, 212, zb + 21)],
-        ["yellow", "green", "blue", "black"],
+        [
+            (190, 37, zb + 18),
+            (190, 37, zb + 36),
+            (200, 98, zb + 36),
+            (200, 160, zb + 36),
+            (170, 205, zb + 34),
+            (161.5, 213, zb + 34),
+            (161.5, 213, zb + 27),
+        ],
+        sig,
         r=0.6,
-        step=(0, 1, 0),
+        step=(0, 1.25, 0),
+        ends=("dupont", "dupont"),
     )
-    # ESP32 USB and 5 V up to the Pi, through the left 20 mm hole of the middle plate
+    # -- up to the middle floor through the left 20 mm hole: ESP32 USB, 6 V for the servos
     wire(
         "ESP32 USB to the Pi",
         "bottom",
         [
-            (232, 24, zb + 4),
-            (244, 34, zb + 25),
-            (201, 50, Z_MIDDLE - 15),
-            (201, 50, ZM + 15),
-            (160, 90, ZM + 20),
-            (131, 127, ZM + 11),
+            (232.5, 24, zb + 3.6),
+            (242, 24, zb + 4),
+            (244, 40, zb + 40),
+            (201, 50, Z_MIDDLE - 30),
+            (201, 50, zm + 8),
+            md(185, 68),
+            md(140, 96),
+            md(134, 145),
+            (128, 145, zm + 7),
+            (125.5, 145, zm + 7),
         ],
         "cable",
-        r=1.8,
-    )
-    wire(
-        "Mini560 5 V to the Pi USB-C",
-        "bottom",
-        [
-            (186, 172, zb + 5),
-            (196, 120, zb + 50),
-            (197, 52, Z_MIDDLE - 10),
-            (197, 52, ZM + 18),
-            (120, 80, ZM + 30),
-            (42, 92, ZM + 14),
-            (42, 98, ZM + 9),
-        ],
-        "cable",
-        r=1.8,
+        1.8,
+        ends=("usbc", "usb"),
     )
     pair(
-        "XL4016 6 V to the PCA9685",
+        "6 V: XL4016 to the PCA9685",
         "bottom",
         [
-            (229, 52, zb + 15),
-            (236, 50, zb + 40),
-            (204, 50, Z_MIDDLE - 10),
-            (204, 50, ZM + 18),
-            (212, 100, ZM + 26),
-            (212, 119, ZM + 22),
+            (229.5, 50, 105.6),
+            (236, 50, 106),
+            (240, 52, zb + 40),
+            (203, 46, Z_MIDDLE - 28),
+            (203, 46, zm + 8),
+            md(212.5, 95),
+            (212.5, 110, zm + 17),
+            (212.5, 118, zm + 17),
         ],
         r=1.0,
+        sep=5,
         axis=(1, 0, 0),
-        sep=4,
+        ends=f,
     )
-    # middle floor: I2C from the Pi header to the IMU and on to the PCA9685
-    bundle(
-        "I2C Pi to IMU",
-        "middle",
-        [(60, 158, ZM + 31), (100, 150, ZM + 40), (148, 137, ZM + 17)],
-        ["red", "black", "blue", "yellow"],
-        r=0.6,
-        step=(1, 0, 0),
+    # -- 5 V from a Mini560 up the right hole and round to the Pi's USB-C
+    wire(
+        "5 V: Mini560 to the Pi USB-C",
+        "bottom",
+        [
+            (198, 172, zb + 3.5),
+            bt(204, 178, 2),
+            (206, 204, zb + 24),
+            (206, 206, Z_MIDDLE - 10),
+            (206, 206, zm + 6),
+            md(190, 190),
+            md(22, 190),
+            md(22, 90),
+            md(42.5, 90),
+            (42.5, 96.5, zm + 9),
+        ],
+        "cable",
+        1.8,
+        ends=(None, "usbc"),
     )
+    # -- middle floor: I2C Pi -> IMU -> PCA9685
+    i2c = ["red", "black", "blue", "yellow"]
     bundle(
-        "I2C IMU to PCA9685",
-        "middle",
-        [(156, 137, ZM + 17), (172, 132, ZM + 24), (186, 124, ZM + 16)],
-        ["red", "black", "blue", "yellow"],
-        r=0.6,
-        step=(0, 1, 0),
-    )
-    # up to the top: servos, LiDAR and camera run up the riser's left / right faces, zip-tied
-    rl, rr = RY - 3, RY + RDY + 3  # just outside the riser's side faces
-    bundle(
-        "servo lead pan",
+        "I2C: Pi to IMU",
         "middle",
         [
-            (201, 141, ZM + 22),
-            (200, 134, Z_TOP - 30),
-            (199, 130, Z_TOP + 12),
-            (226, 113, ZT + 18),
-            (247, rl, ZT + 30),
-            (247, rl, SHELF_Z - 10),
-            (238, rl, SHELF_Z + 8),
-            (230, 128, SHELF_Z + 14),
+            (41.5, 158.2, zm + 38),
+            (41.5, 158.2, zm + 46),
+            (100, 150, zm + 44),
+            (148, 137, zm + 34),
+            (148, 136.8, zm + 24),
         ],
-        ["brown", "red", "orange"],
-        r=0.7,
-        step=(1, 0, 0),
+        i2c,
+        r=0.6,
+        step=(1.27, 0, 0),
+        ends=("dupont", "dupont"),
     )
     bundle(
-        "servo lead tilt",
+        "I2C: IMU to PCA9685",
         "middle",
         [
-            (205, 141, ZM + 22),
-            (204, 134, Z_TOP - 30),
-            (203, 130, Z_TOP + 12),
-            (230, 113, ZT + 18),
-            (252, rl, ZT + 30),
-            (252, rl, SHELF_Z + 30),
-            (238, 150, SHELF_Z + 50),
-            (231, 165, SHELF_Z + 46),
+            (155, 136.8, zm + 24),
+            (155, 136.8, zm + 32),
+            (172, 130, zm + 34),
+            (187.2, 124, zm + 30),
+            (187.2, 124, zm + 24),
         ],
-        ["brown", "red", "orange"],
-        r=0.7,
-        step=(1, 0, 0),
+        i2c,
+        r=0.6,
+        step=(0, 1.27, 0),
+        ends=("dupont", "dupont"),
     )
-    lx = RX + RDX / 2
+    # -- servo, LiDAR and camera cables: up the top hole, zip-tied along the riser's side faces
+    rl, rr = RY - 4, RY + RDY + 4
+    servo = ["brown", "red", "orange"]
+    bundle(
+        "servo lead: pan",
+        "middle",
+        [
+            (199.3, 137, zm + 31),
+            (199.3, 137, zm + 44),
+            (199, 133, Z_TOP - 24),
+            (199, 131, ZT + 10),
+            (226, 114, ZT + 16),
+            (247, rl, ZT + 32),
+            (247, rl, SHELF_Z + 8),
+            (238, 116, SHELF_Z + 14),
+            (231, 126, SHELF_Z + 16),
+        ],
+        servo,
+        r=0.6,
+        step=(0.9, 0.9, 0),
+        ends=("dupont", None),
+    )
+    bundle(
+        "servo lead: tilt",
+        "middle",
+        [
+            (201.8, 137, zm + 31),
+            (201.8, 137, zm + 44),
+            (203, 133, Z_TOP - 24),
+            (203, 131, ZT + 10),
+            (230, 114, ZT + 16),
+            (251, rl, ZT + 32),
+            (251, rl, SHELF_Z + 46),
+            (238, 152, SHELF_Z + 52),
+            (231, 162, SHELF_Z + 52),
+        ],
+        servo,
+        r=0.6,
+        step=(0.9, 0.9, 0),
+        ends=("dupont", None),
+    )
+    cx = RX + RDX / 2
     wire(
         "LiDAR cable to the CP2102",
         "middle",
         [
-            (lx, W / 2 + 19, Z_LIDAR_BASE + 4),
-            (lx, rr + 1, Z_RISER_TOP - 15),
-            (lx, rr + 1, ZT + 30),
-            (220, 145, ZT + 12),
-            (197, 133, Z_TOP + 5),
-            (195, 133, Z_TOP - 30),
-            (170, 128, ZM + 20),
-            (162, 126, ZM + 7.5),
+            (cx + 19.5, W / 2 + 12, Z_LIDAR_BASE + 4),
+            (cx + 30, W / 2 + 14, Z_LIDAR_BASE + 4),
+            (cx + 44, rr, Z_LIDAR_BASE + 2),
+            (cx + 44, rr, Z_RISER_TOP - 14),
+            (cx, rr, Z_RISER_TOP - 24),
+            (cx, rr, ZT + 30),
+            (226, 146, ZT + 14),
+            (197, 134, ZT + 6),
+            (197, 134, Z_TOP - 26),
+            (176, 127, zm + 20),
+            (166, 126, zm + 7.5),
+            (162.5, 126, zm + 7.5),
         ],
         "cable",
-        r=1.4,
+        1.3,
+        ends=(None, "dupont"),
     )
     wire(
         "Lyra USB-C to the Pi",
         "middle",
         [
-            (222, W / 2, CAM_Z - 3),
-            (240, 118, CAM_Z - 25),
-            (256, rl - 1, SHELF_Z - 30),
-            (256, rl - 1, ZT + 30),
-            (234, 118, ZT + 15),
-            (203, 126, Z_TOP + 8),
-            (201, 126, Z_TOP - 30),
-            (150, 128, ZM + 20),
-            (130, 145, ZM + 11),
+            (222.5, W / 2, CAM_Z - 3.5),
+            (234, W / 2, CAM_Z - 4),
+            (246, rl - 2, CAM_Z - 30),
+            (256, rl - 2, SHELF_Z - 8),
+            (256, rl - 2, ZT + 32),
+            (232, 118, ZT + 16),
+            (204, 127, ZT + 6),
+            (204, 127, Z_TOP - 26),
+            (172, 150, zm + 40),
+            (138, 145, zm + 15),
+            (128, 145, zm + 15),
+            (125.5, 145, zm + 15),
         ],
         "cable",
-        r=2.0,
+        1.9,
+        ends=("usbc", "usb"),
     )
-    for zz in (ZT + 60, ZT + 120, SHELF_Z - 20, Z_RISER_TOP - 30):  # zip ties round the riser + cables
-        p = Part(f"zip tie z{zz:.0f}", "top")
-        p.box(RX - 2, rl - 4, zz, RDX + 14, 2.5, 3, WHITE)
-        p.box(RX - 2, rr + 1.5, zz, RDX + 14, 2.5, 3, WHITE)
-        p.box(RX - 2, rl - 4, zz, 2.5, RDY + 14, 3, WHITE)
-        p.box(RX + RDX + 9.5, rl - 4, zz, 2.5, RDY + 14, 3, WHITE)
+    for k, zz in enumerate((ZT + 60, ZT + 120, SHELF_Z - 20, Z_RISER_TOP - 30)):  # zip ties round the riser
+        p = Part(f"zip tie on the riser {k + 1}", "top")
+        p.box(RX - 2, rl - 5, zz, RDX + 16, 2.5, 3, WHITE)
+        p.box(RX - 2, rr + 2.5, zz, RDX + 16, 2.5, 3, WHITE)
+        p.box(RX - 2, rl - 5, zz, 2.5, RDY + 16, 3, WHITE)
+        p.box(RX + RDX + 11.5, rl - 5, zz, 2.5, RDY + 16, 3, WHITE)
+        p.box(RX + RDX + 11.5, rl - 6, zz - 1, 5, 5, 5, WHITE)
         p.done(0.3)
-    # screen: micro-HDMI + USB from the Pi, up through the 25 mm hole
-    hdmi = screen_point(26, 19, (W - SCREEN_W) / 2 + 59)
-    usb = screen_point(26, 19, (W - SCREEN_W) / 2 + 77)
+    # -- the screen: micro-HDMI and USB from the Pi, up the 25 mm hole, into the ports on the screen's back
+    y0 = (W - SCREEN_W) / 2
+    hdmi_in, hdmi_low = screen_point(22.5, 15.5, y0 + 59.5), screen_point(2, 15.5, y0 + 59.5)
+    usb_in, usb_low = screen_point(22.5, 15.5, y0 + 77), screen_point(2, 15.5, y0 + 77)
     wire(
-        "micro-HDMI Pi to screen",
+        "micro-HDMI: Pi to screen",
         "middle",
         [
-            (57, 97, ZM + 9),
-            (70, 70, ZM + 25),
-            (148, 40, Z_TOP - 25),
-            (149, 40, ZT + 12),
-            (hdmi[0] + 25, hdmi[1], hdmi[2] + 2),
-            hdmi,
+            (57.5, 96.5, zm + 9),
+            md(57.5, 86),
+            md(110, 52),
+            (147, 41, zm + 30),
+            (147, 41, ZT + 6),
+            (hdmi_low[0] + 6, hdmi_low[1], hdmi_low[2] - 4),
+            hdmi_low,
+            hdmi_in,
         ],
         "cable",
-        r=2.6,
+        2.4,
+        ends=("hdmi", "hdmi"),
     )
     wire(
-        "USB Pi to screen (touch + power)",
+        "USB: Pi to screen (touch + power)",
         "middle",
         [
-            (127, 141, ZM + 11),
-            (140, 90, ZM + 40),
-            (153, 44, Z_TOP - 25),
-            (153, 44, ZT + 12),
-            (usb[0] + 25, usb[1], usb[2] + 2),
-            usb,
+            (125.5, 127, zm + 15),
+            (134, 127, zm + 15),
+            (140, 100, zm + 40),
+            (153, 45, zm + 40),
+            (153, 45, ZT + 6),
+            (usb_low[0] + 6, usb_low[1], usb_low[2] - 4),
+            usb_low,
+            usb_in,
         ],
         "grey",
-        r=1.8,
+        1.8,
+        ends=("usb", "usbc"),
     )
-    # e-stop to the battery meter (sense wires)
+    # -- battery meter, fed after the e-stop
     pair(
-        "battery % sense",
+        "battery meter feed",
         "top",
-        [(268, 192, Z_TOP - 40), (230, 120, Z_TOP - 25), (200, 128, Z_TOP + 2), (185, 40, ZT + 1), (182, 30, ZT + 4)],
+        [
+            (276, 190, Z_TOP - 50),
+            (270, 150, Z_TOP - 14),
+            (160, 50, Z_TOP - 10),
+            (144, 34, Z_TOP - 8),
+            (144, 34, ZT + 4),
+            (156, 24.5, ZT + 3),
+            (160.5, 24.5, ZT + 3),
+        ],
         r=0.6,
-        axis=(1, 0, 0),
-        sep=1.6,
+        sep=1.5,
+        axis=(0, 1, 0),
     )
-    del tbn
+    # -- zip ties along the lanes
+    for k, (pt, d) in enumerate(
+        (
+            ((33, 90, zb + 3), (0, 1, 0)),
+            ((150, 98, zb + 3), (1, 0, 0)),
+            ((62, 160, zb + 3), (0, 1, 0)),
+            ((120, 163, zb + 6), (1, 0, 0)),
+            ((240, 150, zb + 3), (0, 1, 0)),
+            ((22, 140, zm + 3), (0, 1, 0)),
+            ((100, 190, zm + 3), (1, 0, 0)),
+        )
+    ):
+        tie(f"zip tie {k + 1}", "bottom" if pt[2] < zm else "middle", pt, d, r=3.6)
 
 
 # ---- lights, camera, render ------------------------------------------------------------------------------------------
@@ -947,11 +1280,12 @@ def studio():
     SCENE.world = world
     world.use_nodes = True
     bg = world.node_tree.nodes["Background"]
-    bg.inputs["Color"].default_value = (0.82, 0.84, 0.88, 1)
-    bg.inputs["Strength"].default_value = 0.55
-    Part("floor", "studio").box(-3000, -3000, -2, 6000, 6000, 2, FLOOR).done()
+    bg.inputs["Color"].default_value = (*srgb("#ececea"), 1)
+    bg.inputs["Strength"].default_value = 0.7
+    Part("floor", "studio").box(-40000, -40000, -2, 80000, 80000, 2, FLOOR).done(smooth=False)
     for name, rot, power, angle in (
-        ("key", (math.radians(50), 0, math.radians(-140)), 3.2, 8),
+        ("key", (math.radians(50), 0, math.radians(-140)), 3.0, 10),
+        ("top", (math.radians(8), 0, 0), 1.2, 40),
         ("fill", (math.radians(65), 0, math.radians(-30)), 1.0, 25),
         ("rim", (math.radians(35), 0, math.radians(60)), 1.6, 6),
     ):
@@ -996,7 +1330,8 @@ def visible_coords(objs):
     return pts
 
 
-def shoot(name, direction, objs, labels, lens=50, margin=1.08):
+def aim(direction, objs, margin=1.08, lens=50):
+    """Point the camera along -direction and back it off until objs fill the frame; returns it and the centre."""
     cam_data = bpy.data.cameras.get("cam") or bpy.data.cameras.new("cam")
     cam_data.lens = lens
     cam_data.clip_start, cam_data.clip_end = 5, 20000
@@ -1014,8 +1349,17 @@ def shoot(name, direction, objs, labels, lens=50, margin=1.08):
     loc, _ = cam.camera_fit_coords(dg, [c for p in pts for c in p])
     cam.location = centre + (Vector(loc) - centre) * margin
     bpy.context.view_layer.update()
-    SCENE.render.filepath = str(RENDERS / f"{name}.png")
+    return cam, centre
+
+
+def render(path):
+    SCENE.render.filepath = str(path)
     bpy.ops.render.render(write_still=True)
+
+
+def shoot(name, direction, objs, labels, lens=50, margin=1.08):
+    cam, _ = aim(direction, objs, margin, lens)
+    render(RENDERS / f"{name}.png")
     out = []
     for text, p in labels:
         uv = world_to_camera_view(SCENE, cam, Vector(p))
@@ -1034,12 +1378,41 @@ def show(floors, wires=True):
     return [o for o in SCENE.objects if o.get("floor") in floors and not o.hide_render and not o.get("wire")]
 
 
-def explode(on):
+def explode(factor):
+    """Lift each floor by factor x its share of EXPLODE (0 = assembled)."""
     for o in SCENE.objects:
         f = o.get("floor")
         if f in FLOOR_OFFSET and o.parent == ROOT:
-            o.location.z = EXPLODE * FLOOR_OFFSET[f] if on else 0
+            o.location.z = EXPLODE * FLOOR_OFFSET[f] * factor
     bpy.context.view_layer.update()
+
+
+def animate():
+    """Frames for a 360-degree turntable and a build (floors dropping into place), for build.sh to join."""
+    SCENE.cycles.samples = 48
+    SCENE.render.resolution_x, SCENE.render.resolution_y = 1000, 706
+    frames = RENDERS / "frames"
+    frames.mkdir(exist_ok=True)
+    for old in frames.glob("*.png"):
+        old.unlink()
+    every = list(FLOOR_OFFSET)
+    explode(0)
+    cam, centre = aim((-1.0, -0.95, 0.55), show(every), 1.12)
+    off = cam.location - centre
+    n = 72
+    for i in range(n):
+        cam.location = centre + Matrix.Rotation(2 * math.pi * i / n, 4, "Z") @ off
+        cam.rotation_euler = (centre - cam.location).to_track_quat("-Z", "Y").to_euler()
+        render(frames / f"turn_{i:03d}.png")
+    explode(1)
+    cam, centre = aim((-1.0, -0.9, 0.5), show(every, wires=False), 1.04)
+    m = 40
+    for i in range(m + 16):
+        t = min(1.0, i / m)
+        explode((1 - t) ** 2)
+        show(every, wires=i >= m)
+        render(frames / f"build_{i:03d}.png")
+    explode(0)
 
 
 def main():
@@ -1051,6 +1424,9 @@ def main():
     build_top_floor()
     build_wiring()
     studio()
+    if "--animate" in sys.argv:
+        animate()
+        return
     sc = screen_point(SCREEN_H * 0.6, 0, W / 2)
     common = [
         ("LD06 LiDAR", (RX + 10, W / 2, Z_LIDAR_BASE + 25)),
@@ -1081,16 +1457,16 @@ def main():
     ]
     labels = {}
     every = list(FLOOR_OFFSET)
-    explode(False)
+    explode(0)
     labels["hero"] = shoot("hero", (-1.0, -0.95, 0.62), show(every), common)
     labels["rear"] = shoot("rear", (1.0, 0.9, 0.55), show(every), rear)
-    explode(True)
+    explode(1)
     off = [
         (t, (p[0], p[1], p[2] + EXPLODE * k))
         for (t, p), k in zip(common, (2, 2, 2, 2, 2, 2, 1, 1, 0, 0, 0, 2, 2), strict=True)
     ]
     labels["exploded"] = shoot("exploded", (-1.0, -0.9, 0.5), show(every, wires=False), off)
-    explode(False)
+    explode(0)
     bottom = [
         ("2 x terminal block (+ / -)", (37, 150, ZB + 14)),
         ("battery 3S2P (strap)", (150, 101, ZB + 35)),
@@ -1121,7 +1497,7 @@ def main():
     )
     top = [
         ('10.1" screen on its 2 stands, 65°', sc),
-        ("micro-HDMI + USB in", (hdmi_pt := screen_point(26, 19, (W - SCREEN_W) / 2 + 59))),
+        ("micro-HDMI + USB into the screen", screen_point(22.5, 15.5, (W - SCREEN_W) / 2 + 66)),
         ("emergency stop", (275, 200, ZT + 18)),
         ("battery % meter", (180, 24, ZT + 8)),
         ("camera shelf", (RX - 30, W / 2 - 40, SHELF_Z + 2)),
@@ -1130,7 +1506,6 @@ def main():
         ("LD06 LiDAR", (RX + 10, W / 2, Z_LIDAR_BASE + 25)),
         ("zip ties round the riser", (RX, RY - 4, ZT + 120)),
     ]
-    del hdmi_pt
     tops = [o for o in show(every) if o.get("floor") == "top"]
     labels["top"] = shoot("top", (-1.0, -0.7, 0.55), tops, top, margin=1.06)
     show(every)

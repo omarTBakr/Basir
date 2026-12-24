@@ -83,7 +83,7 @@ REJECTED_RADIUS_M = 0.7
 # Bearings from a box in a picture (not from a depth estimate) cross well at a smaller angle: in Gazebo three looks
 # were each within 0.03 rad of the ball, the two most different 18 degrees apart, and crossed 0.23 m from it
 BEARING_MIN_ANGLE = 0.25  # a later find this near one no nearer look confirmed is the same mistake
-CAMERA_HEIGHT_M = 0.62  # when the laptop does not say where the camera stood
+CAMERA_HEIGHT_M = 0.51  # when the laptop does not say where the camera stood (mechanical_design/dims.py)
 
 
 def _xyz(value: object) -> tuple[float, float, float] | None:

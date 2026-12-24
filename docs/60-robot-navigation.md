@@ -33,8 +33,9 @@ behind the same `/cmd_vel`.
 
 ## What is built
 
-- `robot/ros/src/basir_robot_description`: the robot as xacro (body, four 130 mm wheels on skid steer, LD06 LiDAR at
-  0.32 m, IMU, pan/tilt camera at 0.6 m) with the Gazebo sensors and plugins.
+- `robot/ros/src/basir_robot_description`: the robot as xacro (three floors, four 130 mm wheels on skid steer, LD06 LiDAR
+  scanning at 0.565 m on its riser, IMU, pan/tilt camera at 0.51 m, the screen), sizes from
+  `robot/mechanical_design/dims.py`, with the Gazebo sensors and plugins.
 - `robot/ros/src/basir_robot_bringup`: the simulated two-room home (`worlds/make_home.py`), the sensor bridge, the
   EKF, slam_toolbox, and Nav2 settings generated from Nav2's own defaults (`params/make_nav2.py`).
 - `robot/ros/src/basir_robot_nav`: the `scan` node, the real robot's `base` node (ESP32 serial, MPU6050, PCA9685),
