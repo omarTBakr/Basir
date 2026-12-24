@@ -46,7 +46,7 @@ MOTOR_D, MOTOR_LEN = 37, 75
 # Screen: lcdwiki 10.1inch HDMI Display-H (RAM LCD.HDMI.10.AUDIO.1024), on its own two acrylic stands.
 SCREEN_W, SCREEN_H, SCREEN_D = 236, 145.57, 20
 SCREEN_HOLES = (225.99, 135.57)  # corner holes on its back
-SCREEN_TILT = 20  # degrees back from vertical: NOT published, measure the stands and change this
+SCREEN_TILT = 25  # degrees back from vertical: the stands hold it at 65 deg to the base (RAM product picture)
 SCREEN_X0 = 40  # front-bottom edge of the screen, from the plate's front edge
 SCREEN_LIFT = 8  # the stands hold the screen's bottom edge this far above the deck
 
@@ -370,7 +370,7 @@ def side_view(ax):
     ax.plot([-60, L + 60], [Z_SCAN, Z_SCAN], color=RED, lw=0.7, ls="--")
     ax.text(-58, Z_SCAN + 6, f"LiDAR scan {Z_SCAN:.0f}", color=RED, fontsize=7.5)
     ax.axhline(0, color="k", lw=1.2)
-    ax.text(SCREEN_X0 - 5, SCREEN_TOP_Z + 8, f"screen, tilted {SCREEN_TILT}°", fontsize=7.5)
+    ax.text(SCREEN_X0 - 5, SCREEN_TOP_Z + 8, f"screen at {90 - SCREEN_TILT}° to the deck", fontsize=7.5)
     ax.text(RX - 55, CAM_Z, "camera\non pan/tilt", fontsize=7, ha="right", va="center")
     vdim(ax, -15, 0, Z_BOTTOM, f"{Z_BOTTOM}")
     vdim(ax, -15, Z_BOTTOM, Z_MIDDLE, f"{Z_MIDDLE - Z_BOTTOM}")
@@ -435,8 +435,8 @@ def page_elevations(pdf):
         fig,
         "Side and front",
         2,
-        f"floors at {Z_BOTTOM}, {Z_MIDDLE}, {Z_TOP} mm (undersides); the {SCREEN_TILT}° screen tilt is a guess "
-        "until the stands are measured",
+        f"floors at {Z_BOTTOM}, {Z_MIDDLE}, {Z_TOP} mm (undersides); screen at 65° to the deck "
+        f"({SCREEN_TILT}° back from vertical) on its own stands",
     )
     side_view(fig.add_axes([0.02, 0.08, 0.56, 0.80]))
     front_view(fig.add_axes([0.58, 0.08, 0.40, 0.80]))
@@ -643,7 +643,7 @@ Numbers
  - V-slot used: 8 x {SEG} + {RISER_LEN} = {8 * SEG + RISER_LEN} mm of the 2000 mm ordered.
 
 Check before cutting
- - The stands' angle is not published: {SCREEN_TILT}° is a guess. Measure it and change SCREEN_TILT in design.py.
+ - Screen stands: 65° to the deck (RAM picture), drawn as {SCREEN_TILT}° back from vertical.
  - The LiDAR at {Z_SCAN:.0f} mm sees nothing lower: low tables, the bed frame, cables on the floor. The camera's
    depth obstacles (8-30 cm above the floor) cover part of that; drive slowly near furniture at first.
  - The LD06 cable must reach the Pi on the middle floor (about 35 cm): F-F jumpers on the Pi's UART or an extension.
