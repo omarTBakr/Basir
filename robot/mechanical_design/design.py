@@ -1,6 +1,6 @@
 # ruff: noqa: E402, F403, F405  (the dimensions come from dims.py by star import, shared with model.py)
-"""Draw the robot frame (the parts as their shop photos, 2D views, placement, drilling, bill of materials) into
-design.pdf.
+"""Draw the robot's design PDF: the Blender renders, the drawings made from the same model (side, front, top, each
+floor, assembly steps; model.py -- --views), the parts, the drill sheets and the bill of materials.
 
 Run: python robot/mechanical_design/design.py [png_dir]  ->  robot/mechanical_design/design.pdf (and one PNG per page)
 
@@ -29,7 +29,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 from matplotlib.backends.backend_pdf import PdfPages
-from matplotlib.patches import Circle, Polygon, Rectangle
+from matplotlib.patches import Circle, FancyBboxPatch, Rectangle
 import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image, ImageChops
@@ -259,11 +259,6 @@ def vdim(ax, x, y0, y1, text, side="left", fs=7.5):
     )
 
 
-def level(ax, z, x0, x1, label, color="#666"):
-    ax.plot([x0, x1], [z, z], color=color, lw=0.5, ls=(0, (4, 3)))
-    ax.text(x1 + 4, z, label, fontsize=7, va="center", color=color)
-
-
 def style_table(t, fs):
     t.auto_set_font_size(False)
     t.set_fontsize(fs)
@@ -275,24 +270,6 @@ def style_table(t, fs):
 
 
 # ---- pages ----------------------------------------------------------------------------------------------------
-def callouts(ax, items, x_left, x_right, gap=34):
-    """Labels in two columns at x_left / x_right, each with a leader line to its photo; items: (text, x, z, side)."""
-    for side, xt in (("L", x_left), ("R", x_right)):
-        last = -1e9
-        for text, x, z, _ in sorted((i for i in items if i[3] == side), key=lambda i: i[2]):
-            zt = max(z, last + gap)
-            last = zt
-            ax.annotate(
-                text,
-                (x, z),
-                (xt, zt),
-                fontsize=7,
-                ha="right" if side == "L" else "left",
-                va="center",
-                arrowprops={"arrowstyle": "-", "lw": 0.5, "color": "#666", "shrinkA": 3, "shrinkB": 0},
-            )
-
-
 WIRE_KEY = [  # colour, what it carries (model.py's cable colours)
     ("#d0121b", "red: + 12 V (after the fuse and e-stop), + 6 V, + 5 V"),
     ("#18181a", "black: ground; thick black: USB / HDMI cables"),
@@ -377,7 +354,20 @@ def page_parts(pdf, first_sheet):
                 fig.text(x0 + 0.005, y0 + 0.1, item, fontsize=11, fontweight="bold", color="#1f4e79", va="center")
                 continue
             key, name, qty, src, where = item
-            ax = fig.add_axes([x0, y0 + 0.045, 0.15, 0.135])
+            fig.add_artist(
+                FancyBboxPatch(
+                    (x0 + 0.003, y0 - 0.016),
+                    0.144,
+                    0.198,
+                    boxstyle="round,pad=0,rounding_size=0.006",
+                    fc="#f6f7f9",
+                    ec="#dfe3e8",
+                    lw=0.6,
+                    transform=fig.transFigure,
+                    zorder=0,
+                )
+            )
+            ax = fig.add_axes([x0 + 0.01, y0 + 0.05, 0.13, 0.125])
             put(ax, key, 0, 0, 1, 1)
             ax.set_xlim(0, 1)
             ax.set_ylim(0, 1)
@@ -401,98 +391,181 @@ def page_parts(pdf, first_sheet):
     return figs
 
 
-def side_view(ax):
-    for name, z in (("bottom", Z_BOTTOM), ("middle", Z_MIDDLE), ("top", Z_TOP)):
-        ax.add_patch(Rectangle((0, z), L, PLATE_T[name], fc=ACRYLIC, ec="k", lw=0.6))
-    for z0 in (Z_BOTTOM + PLATE_T["bottom"], Z_MIDDLE + PLATE_T["middle"]):
-        for x in (0, L - POST_X):
-            ax.add_patch(Rectangle((x, z0), POST_X, SEG, fc=ALU, ec="k", lw=0.5))
-    for xa in AXLE_X:
-        put(ax, "wheel", xa - WHEEL_R, 0, 2 * WHEEL_R, 2 * WHEEL_R, zorder=0.5)
-    ax.add_patch(Polygon(stand_profile(), closed=True, fc="#777", ec="k", lw=0.4))
-    ax.add_patch(Polygon(screen_corners(), closed=True, fc=DARK, ec="k", lw=0.5))
-    ax.add_patch(Rectangle((RX, Z_DECK), RDX, RISER_LEN, fc=ALU, ec="k", lw=0.6))
-    sd, _, st = SHELF
-    ax.add_patch(Rectangle((RX - sd, SHELF_Z), sd, st, fc=ACRYLIC, ec="k", lw=0.5))
-    ax.add_patch(Rectangle((RX - 45, SHELF_Z + st), 40, 40, fc="#203a8f"))
-    cd, _, ch = CAM_BOX
-    put(ax, "lyra", RX - 50, CAM_Z - ch / 2, cd + 10, ch)
-    lx, _, lt = LIDAR_PLATE
-    ax.add_patch(Rectangle((RX + RDX / 2 - lx / 2, Z_RISER_TOP), lx, lt, fc=ACRYLIC, ec="k", lw=0.5))
-    put(ax, "lidar", RX + RDX / 2 - 30, Z_LIDAR_BASE, 60, LIDAR_H + 4)
-    ax.plot([-60, L + 60], [Z_SCAN, Z_SCAN], color=RED, lw=0.7, ls="--")
-    ax.text(-58, Z_SCAN + 6, f"LiDAR scan {Z_SCAN:.0f}", color=RED, fontsize=7.5)
-    ax.axhline(0, color="k", lw=1.2)
-    ax.text(SCREEN_X0 - 5, SCREEN_TOP_Z + 8, f"screen at {90 - SCREEN_TILT}° to the deck", fontsize=7.5)
-    ax.text(RX - 55, CAM_Z, "camera\non pan/tilt", fontsize=7, ha="right", va="center")
-    vdim(ax, -15, 0, Z_BOTTOM, f"{Z_BOTTOM}")
-    vdim(ax, -15, Z_BOTTOM, Z_MIDDLE, f"{Z_MIDDLE - Z_BOTTOM}")
-    vdim(ax, -15, Z_MIDDLE, Z_TOP, f"{Z_TOP - Z_MIDDLE}")
-    vdim(ax, -45, 0, OVERALL, f"overall ≈ {OVERALL:.0f}")
-    vdim(ax, L + 18, Z_DECK, Z_RISER_TOP, f"riser {RISER_LEN}", side="right")
-    level(ax, SCREEN_TOP_Z, SCREEN_BACK_X + 5, L + 45, f"screen top {SCREEN_TOP_Z:.0f}")
-    level(ax, CAM_Z, RX - 15, L + 45, f"camera {CAM_Z:.0f}")
-    level(ax, Z_DECK, L + 5, L + 45, f"top floor {Z_DECK}")
-    hdim(ax, 0, L, -20, f"plate {L}")
-    hdim(ax, AXLE_X[0], AXLE_X[1], -42, f"wheelbase {AXLE_X[1] - AXLE_X[0]}")
-    ax.text(0, -70, "FRONT", fontsize=8.5, fontweight="bold")
-    ax.text(L, -70, "BACK", fontsize=8.5, fontweight="bold", ha="right")
-    ax.set_aspect("equal")
-    ax.set_xlim(-75, L + 120)
-    ax.set_ylim(-80, OVERALL + 30)
-    ax.axis("off")
-    ax.set_title("Side, from the left", fontsize=10)
+# ---- drawing views (orthographic renders of the Blender model, model.py -- --views) -----------------------------
+VIEW_META = json.loads((RENDER_DIR / "views.json").read_text()) if (RENDER_DIR / "views.json").exists() else {}
+INK, DIMC, MUTED, SCAN = "#1d2733", "#1f4e79", "#6b7480", "#c0392b"
+PAGE_W, PAGE_H = 11.69, 8.27
 
 
-def front_view(ax):
-    for name, z in (("bottom", Z_BOTTOM), ("middle", Z_MIDDLE), ("top", Z_TOP)):
-        ax.add_patch(Rectangle((0, z), W, PLATE_T[name], fc=ACRYLIC, ec="k", lw=0.6))
-    for z0 in (Z_BOTTOM + PLATE_T["bottom"], Z_MIDDLE + PLATE_T["middle"]):
-        for y in (0, W - POST_Y):
-            ax.add_patch(Rectangle((y, z0), POST_Y, SEG, fc=ALU, ec="k", lw=0.5))
-    for yc in WHEEL_YC:
-        ax.add_patch(Rectangle((yc - WHEEL_W / 2, 0), WHEEL_W, 2 * WHEEL_R, fc="#555", ec="k", lw=0.6))
-    for y in (0, W - MOTOR_LEN):
-        ax.add_patch(Rectangle((y, WHEEL_R - MOTOR_D / 2), MOTOR_LEN, MOTOR_D, fc=MOTOR, ec="k", lw=0.4))
-    sh = SCREEN_TOP_Z - Z_DECK - SCREEN_LIFT
-    ax.add_patch(Rectangle((RY, SCREEN_TOP_Z), RDY, Z_RISER_TOP - SCREEN_TOP_Z, fc=ALU, ec="k", lw=0.5))
-    ax.add_patch(Rectangle(((W - SCREEN_W) / 2, Z_DECK + SCREEN_LIFT), SCREEN_W, sh, fc=DARK, ec="k", lw=0.5))
-    ax.text(
-        W / 2,
-        Z_DECK + SCREEN_LIFT + sh / 2,
-        f'10.1" screen\n{SCREEN_W} wide',
-        color="w",
-        ha="center",
-        va="center",
-        fontsize=8,
+def view_img(ax, name, alpha=1.0, zorder=0):
+    """Put a drawing view on ax, in model millimetres (its own image axes: side = x, z; front = -y, z; top = x, y)."""
+    m = VIEW_META[name]
+    w, h = m["size"]
+    s = m["mm_per_px"]
+    ext = (m["u0"], m["u0"] + w * s, m["v0"], m["v0"] + h * s)
+    ax.imshow(
+        plt.imread(RENDER_DIR / f"{name}.png"), extent=ext, alpha=alpha, zorder=zorder, interpolation="antialiased"
     )
-    cw, ch = CAM_BOX[1], CAM_BOX[2]
-    put(ax, "lyra", W / 2 - cw / 2, CAM_Z - ch / 2, cw, ch)
-    put(ax, "lidar", W / 2 - 30, Z_LIDAR_BASE, 60, LIDAR_H + 4)
-    ax.plot([-90, W + 90], [Z_SCAN, Z_SCAN], color=RED, lw=0.7, ls="--")
-    ax.axhline(0, color="k", lw=1.2)
-    hdim(ax, 0, W, -20, f"plate {W}")
-    hdim(ax, WHEEL_YC[0], WHEEL_YC[1], -42, f"track {WHEEL_YC[1] - WHEEL_YC[0]:.0f}")
-    over = WHEEL_YC[1] - WHEEL_YC[0] + WHEEL_W
-    hdim(ax, WHEEL_YC[0] - WHEEL_W / 2, WHEEL_YC[1] + WHEEL_W / 2, -64, f"over wheels {over:.0f}")
+    return ext
+
+
+def mm_axes(fig, x_in, y_in, k, xlim, ylim):
+    """Axes at (x_in, y_in) inches, k inches per mm, so every view on a sheet shares one scale."""
+    w, h = (xlim[1] - xlim[0]) * k, (ylim[1] - ylim[0]) * k
+    ax = fig.add_axes([x_in / PAGE_W, y_in / PAGE_H, w / PAGE_W, h / PAGE_H])
+    ax.set_xlim(*xlim)
+    ax.set_ylim(*ylim)
     ax.set_aspect("equal")
-    ax.set_xlim(-100, W + 100)
-    ax.set_ylim(-80, OVERALL + 30)
     ax.axis("off")
-    ax.set_title("Front", fontsize=10)
+    return ax
+
+
+def dim_h(ax, x0, x1, y, text, ext_from=None, fs=7.5, colour=DIMC):
+    """Horizontal dimension at height y; ext_from = the height the extension lines start from (the part's edge)."""
+    if ext_from is not None:
+        s = 1 if y > ext_from else -1
+        for x in (x0, x1):
+            ax.plot([x, x], [ext_from + s * 2, y + s * 3], color=colour, lw=0.35, zorder=6)
+    ax.annotate(
+        "",
+        (x0, y),
+        (x1, y),
+        arrowprops={"arrowstyle": "<|-|>", "lw": 0.6, "color": colour, "mutation_scale": 6},
+        zorder=6,
+    )
+    ax.text(
+        (x0 + x1) / 2,
+        y - 2.5,
+        text,
+        ha="center",
+        va="top",
+        fontsize=fs,
+        color=colour,
+        zorder=6,
+        bbox={"fc": "w", "ec": "none", "pad": 0.5},
+    )
+
+
+def dim_v(ax, x, y0, y1, text, ext_from=None, fs=7.5, colour=DIMC):
+    """Vertical dimension at x; ext_from = the x the extension lines start from."""
+    if ext_from is not None:
+        s = 1 if x > ext_from else -1
+        for y in (y0, y1):
+            ax.plot([ext_from + s * 2, x + s * 3], [y, y], color=colour, lw=0.35, zorder=6)
+    ax.annotate(
+        "",
+        (x, y0),
+        (x, y1),
+        arrowprops={"arrowstyle": "<|-|>", "lw": 0.6, "color": colour, "mutation_scale": 6},
+        zorder=6,
+    )
+    ax.text(
+        x - 2.5,
+        (y0 + y1) / 2,
+        text,
+        ha="right",
+        va="center",
+        rotation=90,
+        fontsize=fs,
+        color=colour,
+        zorder=6,
+        bbox={"fc": "w", "ec": "none", "pad": 0.5},
+    )
+
+
+def mark(ax, x0, x1, z, label, colour=MUTED, dashed=True):
+    """A height mark: a thin line from the part to the label column."""
+    ax.plot([x0, x1], [z, z], color=colour, lw=0.5, ls=(0, (4, 3)) if dashed else "-", zorder=6)
+    ax.text(x1 + 3, z, label, fontsize=7.5, va="center", color=colour, zorder=6)
+
+
+def badges(ax, items, size=7.5):
+    """Numbered dots on the parts: items [(n, x, y)], in the axes' data units."""
+    for n, x, y in items:
+        ax.text(
+            x,
+            y,
+            str(n),
+            fontsize=size,
+            fontweight="bold",
+            ha="center",
+            va="center",
+            color="w",
+            zorder=8,
+            bbox={"boxstyle": "circle,pad=0.28", "fc": DIMC, "ec": "w", "lw": 0.8},
+        )
+
+
+def legend(fig, x, y, items, width=32, fs=7.5, step=0.024):
+    """A numbered list at figure position (x, y) going down; returns the y it ended at."""
+    for n, text in items:
+        lines = textwrap.wrap(text, width)
+        fig.text(x, y, f"{n}", fontsize=fs, fontweight="bold", color=DIMC, va="top")
+        fig.text(x + 0.018, y, "\n".join(lines), fontsize=fs, va="top", color=INK, linespacing=1.15)
+        y -= step * len(lines) + 0.008
+    return y
+
+
+def wire_key(fig, x, y, width=36):
+    fig.text(x, y, "Wire colours", fontsize=8.5, fontweight="bold", va="top", color=INK)
+    y -= 0.026
+    for colour, text in WIRE_KEY:
+        lines = textwrap.wrap(text, width)
+        fig.add_artist(Rectangle((x, y - 0.012), 0.022, 0.008, color=colour, transform=fig.transFigure))
+        fig.text(x + 0.028, y, "\n".join(lines), fontsize=6.8, va="top", color=INK, linespacing=1.1)
+        y -= 0.019 * len(lines) + 0.008
+    return y
 
 
 def page_elevations(pdf):
+    """Side and front, the Blender model drawn flat at one scale, with the heights and widths that matter."""
     fig = a4()
     frame(
         fig,
         "Side and front",
         NR + 1,
-        f"floors at {Z_BOTTOM}, {Z_MIDDLE}, {Z_TOP} mm (undersides); screen at 65° to the deck "
-        f"({SCREEN_TILT}° back from vertical) on its own stands",
+        f"the model drawn flat (orthographic), one scale for both; floors at {Z_BOTTOM}, {Z_MIDDLE}, {Z_TOP} mm "
+        f"(plate undersides), screen at 65° to the deck on its stands",
     )
-    side_view(fig.add_axes([0.02, 0.08, 0.56, 0.80]))
-    front_view(fig.add_axes([0.58, 0.08, 0.40, 0.80]))
+    sx, sz = (-118, L + 150), (-82, OVERALL + 22)
+    fx = (-W - 80, 70)
+    k = min(6.5 / (sz[1] - sz[0]), 11.0 / (sx[1] - sx[0] + fx[1] - fx[0]))
+    side = mm_axes(fig, 0.25, 0.72, k, sx, sz)
+    front = mm_axes(fig, 0.25 + (sx[1] - sx[0]) * k + 0.1, 0.72, k, fx, sz)
+    # side, from the left: x = front edge to back, z up
+    view_img(side, "view_side")
+    side.plot(sx, [0, 0], color=INK, lw=1)
+    for z, nxt in ((0, Z_BOTTOM), (Z_BOTTOM, Z_MIDDLE), (Z_MIDDLE, Z_TOP)):
+        dim_v(side, -36, z, nxt, f"{nxt - z:g}", ext_from=0 if z else None)
+    dim_v(side, -36, Z_TOP, Z_DECK, "", ext_from=0)
+    dim_v(side, -70, 0, Z_DECK, f"deck {Z_DECK}")
+    dim_v(side, -104, 0, OVERALL, f"overall {OVERALL:.0f}", ext_from=RX)
+    dim_v(side, L + 14, Z_DECK, Z_RISER_TOP, f"riser {RISER_LEN}", ext_from=RX + RDX)
+    sc = max(screen_corners(), key=lambda p: p[1])
+    mark(side, sc[0], L + 40, SCREEN_TOP_Z, f"screen top {SCREEN_TOP_Z:.0f}")
+    mark(side, RX - CAM_BOX[0] / 2, L + 40, CAM_Z, f"camera {CAM_Z:.0f}")
+    mark(side, sx[0], L + 40, Z_SCAN, f"LiDAR scan {Z_SCAN:.0f}", colour=SCAN)
+    dim_h(side, 0, L, -20, f"plate {L}", ext_from=Z_BOTTOM)
+    dim_h(side, AXLE_X[0], AXLE_X[1], -38, f"wheelbase {AXLE_X[1] - AXLE_X[0]}", ext_from=WHEEL_R)
+    dim_h(
+        side, AXLE_X[0] - WHEEL_R, AXLE_X[1] + WHEEL_R, -56, f"length over wheels {AXLE_X[1] - AXLE_X[0] + 2 * WHEEL_R}"
+    )
+    side.text(0, -78, "FRONT", fontsize=9, fontweight="bold", color=INK)
+    side.text(L, -78, "BACK", fontsize=9, fontweight="bold", color=INK, ha="right")
+    side.text((sx[0] + sx[1]) / 2, sz[1] - 4, "Side, from the left", fontsize=10.5, ha="center", va="top", color=INK)
+    # front: x = -y (the robot's right on the left), z up
+    view_img(front, "view_front")
+    front.plot(fx, [0, 0], color=INK, lw=1)
+    front.plot(fx, [Z_SCAN, Z_SCAN], color=SCAN, lw=0.5, ls=(0, (4, 3)))
+    y0, y1 = WHEEL_YC[0] - WHEEL_W / 2, WHEEL_YC[1] + WHEEL_W / 2
+    dim_h(front, -W, 0, -20, f"plate {W}", ext_from=Z_BOTTOM)
+    dim_h(front, -WHEEL_YC[1], -WHEEL_YC[0], -38, f"track {WHEEL_YC[1] - WHEEL_YC[0]}", ext_from=WHEEL_R)
+    dim_h(front, -y1, -y0, -56, f"width over wheels {y1 - y0:.0f}")
+    ys0, ys1 = (W - SCREEN_W) / 2, (W + SCREEN_W) / 2
+    dim_h(front, -ys1, -ys0, SCREEN_TOP_Z + 34, f"screen {SCREEN_W}", ext_from=SCREEN_TOP_Z)
+    front.text(-W, -78, "robot's RIGHT", fontsize=8, color=INK)
+    front.text(0, -78, "LEFT", fontsize=8, color=INK, ha="right")
+    front.text((fx[0] + fx[1]) / 2, sz[1] - 4, "Front", fontsize=10.5, ha="center", va="top", color=INK)
     pdf.savefig(fig)
     return fig
 
@@ -503,74 +576,149 @@ def page_top(pdf):
         fig,
         "Top view",
         NR + 2,
-        f"wheels 10 mm outside the plate sides; the screen fits the width with {(W - SCREEN_W) / 2:.0f} mm "
-        "to spare each side",
+        f"seen from above, front on the left, the robot's left side at the bottom; the screen fits the width with "
+        f"{(W - SCREEN_W) / 2:.0f} mm to spare each side",
     )
-    ax = fig.add_axes([0.05, 0.08, 0.9, 0.83])
-    ax.add_patch(Rectangle((0, 0), L, W, fc=ACRYLIC, ec="k", lw=1))
-    for x in (0, L - POST_X):
-        for y in (0, W - POST_Y):
-            ax.add_patch(Rectangle((x, y), POST_X, POST_Y, fc=ALU, ec="k", lw=0.5))
-    for xa in AXLE_X:
-        for yc in WHEEL_YC:
-            ax.add_patch(Rectangle((xa - WHEEL_R, yc - WHEEL_W / 2), 2 * WHEEL_R, WHEEL_W, fc="#555", ec="k", lw=0.6))
-    ax.add_patch(Rectangle((SCREEN_X0, (W - SCREEN_W) / 2), SCREEN_BACK_X - SCREEN_X0, SCREEN_W, fc=DARK, alpha=0.85))
-    ax.text(
-        (SCREEN_X0 + SCREEN_BACK_X) / 2, W / 2, "screen", color="w", rotation=90, ha="center", va="center", fontsize=8
-    )
-    ax.add_patch(Rectangle((RX - SHELF[0], W / 2 - SHELF[1] / 2), SHELF[0], SHELF[1], fc=ACRYLIC, ec="k", lw=0.5))
-    ax.add_patch(Rectangle((RX, RY), RDX, RDY, fc=ALU, ec="k"))
-    ax.add_patch(Circle((RX + RDX / 2, W / 2), LIDAR_D / 2, fc="#111", alpha=0.85))
-    ax.text(RX + RDX / 2, W / 2 + 28, "LiDAR on top", ha="center", fontsize=7)
-    ax.text(RX - SHELF[0] / 2, W / 2 - SHELF[1] / 2 - 8, "camera shelf", ha="center", fontsize=7)
-    ax.add_patch(Circle((275, 200), 11, fc=RED))
-    ax.text(275, 214, "e-stop", ha="center", fontsize=7)
-    hdim(ax, 0, L, -92, f"plate {L}")
-    hdim(ax, AXLE_X[0] - WHEEL_R, AXLE_X[1] + WHEEL_R, -110, f"over wheels {AXLE_X[1] - AXLE_X[0] + 2 * WHEEL_R}")
-    vdim(ax, -22, 0, W, f"plate {W}")
-    vdim(ax, -45, WHEEL_YC[0], WHEEL_YC[1], f"track {WHEEL_YC[1] - WHEEL_YC[0]:.0f}")
-    over = WHEEL_YC[1] - WHEEL_YC[0] + WHEEL_W
-    vdim(ax, -68, WHEEL_YC[0] - WHEEL_W / 2, WHEEL_YC[1] + WHEEL_W / 2, f"over wheels {over:.0f}")
-    ax.text(-4, W / 2, "FRONT", rotation=90, ha="right", va="center", fontsize=9, fontweight="bold")
-    ax.set_aspect("equal")
-    ax.set_xlim(-90, L + 30)
-    ax.set_ylim(-125, W + 80)
-    ax.axis("off")
+    xl, yl = (-125, L + 30), (-125, W + 60)
+    k = min(6.75 / (yl[1] - yl[0]), 8.0 / (xl[1] - xl[0]))
+    ax = mm_axes(fig, 0.3, 0.55, k, xl, yl)
+    view_img(ax, "view_top")
+    y0, y1 = WHEEL_YC[0] - WHEEL_W / 2, WHEEL_YC[1] + WHEEL_W / 2
+    dim_h(ax, 0, L, y0 - 20, f"plate {L}", ext_from=0)
+    dim_h(ax, AXLE_X[0] - WHEEL_R, AXLE_X[1] + WHEEL_R, y0 - 40, f"over wheels {AXLE_X[1] - AXLE_X[0] + 2 * WHEEL_R}")
+    dim_v(ax, -40, 0, W, f"plate {W}", ext_from=0)
+    dim_v(ax, -62, WHEEL_YC[0], WHEEL_YC[1], f"track {WHEEL_YC[1] - WHEEL_YC[0]}", ext_from=AXLE_X[0] - WHEEL_R)
+    dim_v(ax, -84, y0, y1, f"over wheels {y1 - y0:.0f}")
+    ax.text(-112, W / 2, "FRONT", rotation=90, ha="center", va="center", fontsize=10, fontweight="bold", color=INK)
+    items = [
+        (1, (SCREEN_X0 + SCREEN_BACK_X) / 2, W / 2 + 70, '10.1" screen on its 2 stands, 65° to the deck'),
+        (2, RX - SHELF[0] / 2, W / 2 - 52, "camera shelf, pan/tilt (2 x MG995), Lyra camera"),
+        (3, RX + RDX / 2, W / 2 + 34, "2040 riser; LD06 LiDAR on its plate at the top"),
+        (4, 275, 200, "emergency stop, 22 mm hole"),
+        (5, 180, 24, "battery % meter"),
+        (6, AXLE_X[0], y1 - 12, "wheel 130 x 60 on a JGB37 motor"),
+        (7, 12, 12, "corner post (2040) and brackets"),
+    ]
+    badges(ax, [(n, x, y) for n, x, y, _ in items])
+    legend(fig, 0.73, 0.86, [(n, t) for n, *_, t in items], width=34)
     pdf.savefig(fig)
     return fig
 
 
-def plate(ax, name, with_holes=True, photos=False):
-    ax.add_patch(Rectangle((0, 0), L, W, fc=ACRYLIC, ec="k", lw=1.0, alpha=0.45))
+FLOOR_ITEMS = {  # floor: [(x, y, text)] at the part, numbered on the drawing
+    "bottom": [
+        (150, 130, "battery 3S2P (strap)"),
+        (122, 41, "MDD10A #1, left motors (4 x M3 spacer)"),
+        (122, 219, "MDD10A #2, right motors"),
+        (202, 24, "ESP32 (tape)"),
+        (202, 70, "XL4016 6 V buck for the servos"),
+        (202, 185, "3 x Mini560 5 V + fuse holder"),
+        (37, 155, "2 x terminal block (+ and -)"),
+        (104, 124, "XT60 battery connector"),
+    ],
+    "middle": [
+        (77, 130, "Raspberry Pi 5 in its case (2 zip ties)"),
+        (150, 129, "IMU (GY-87) on 12 mm spacers"),
+        (216, 130, "PCA9685 servo driver"),
+        (163, 108, "CP2102 USB-UART for the LiDAR"),
+    ],
+    "top": [
+        (80, 130, '10.1" screen on 2 acrylic stands (tape)'),
+        (250, 130, "2040 riser: camera shelf, pan/tilt, LiDAR"),
+        (275, 200, "emergency stop"),
+        (180, 24, "battery % meter"),
+    ],
+    "under": [
+        (AXLE_X[0], -22, "JGB37 motor on its L bracket (M3 x 20)"),
+        (AXLE_X[1], -(W + 40), "wheel 130 x 60, 6 mm coupler"),
+        (AXLE_X[0], -90, "motor leads come up the 10 mm holes"),
+    ],
+}
+
+
+def page_placement(pdf):
+    """What goes on each floor: each floor drawn from above with its cables, numbered, and the underside."""
+    fig = a4()
+    frame(
+        fig, "What goes on each floor", NR + 3, "each floor seen from above with its cables (the floors above removed)"
+    )
+    cells = [("bottom", "Bottom floor"), ("middle", "Middle floor"), ("top", "Top floor"), ("under", "Underside")]
+    k = 2.85 / (W + 40)
+    n = 1
+    for i, (name, title) in enumerate(cells):
+        cx, cy = 0.25 + (i % 2) * 5.75, 3.95 - (i // 2) * 3.25
+        if name == "under":
+            xl, yl = (-20, L + 20), (-W - 75, 75)
+        else:
+            xl, yl = (-12, L + 12), (-12, W + 12)
+        kk = k * (W + 40) / (yl[1] - yl[0])
+        ax = mm_axes(fig, cx, cy, kk, xl, yl)
+        view_img(ax, "view_under" if name == "under" else f"view_floor_{name}")
+        fig.text(
+            (cx + (xl[1] - xl[0]) * kk / 2) / PAGE_W,
+            (cy + (yl[1] - yl[0]) * kk + 0.08) / PAGE_H,
+            title,
+            fontsize=10,
+            fontweight="bold",
+            ha="center",
+            color=INK,
+        )
+        items = FLOOR_ITEMS[name]
+        badges(ax, [(n + j, x, y) for j, (x, y, _) in enumerate(items)])
+        lx = (cx + (xl[1] - xl[0]) * kk + 0.12) / PAGE_W
+        legend(
+            fig,
+            lx,
+            (cy + (yl[1] - yl[0]) * kk) / PAGE_H,
+            [(n + j, t) for j, (_, _, t) in enumerate(items)],
+            width=24,
+            fs=7,
+        )
+        n += len(items)
+    pdf.savefig(fig)
+    return fig
+
+
+def plate(ax, name, with_holes=True):
+    """The plate to drill: its holes exact (vector), the floor's parts as a faint picture underneath."""
+    if f"view_floor_{name}" in VIEW_META:
+        view_img(ax, f"view_floor_{name}", alpha=0.3, zorder=0)
+    ax.add_patch(Rectangle((0, 0), L, W, fc=ACRYLIC, ec=INK, lw=1.0, alpha=0.18, zorder=1))
     for x in (0, L - POST_X):
         for y in (0, W - POST_Y):
-            ax.add_patch(Rectangle((x, y), POST_X, POST_Y, fc="#ddd", ec="#888", lw=0.6, ls=":"))
-    for x, y, dx, dy, label, key in ZONES[name]:
-        ax.add_patch(Rectangle((x, y), dx, dy, fc="#e9f7ef", ec="#27ae60", ls="--", lw=0.7, alpha=0.9))
-        if photos and key:
-            put(ax, key, x + 1.5, y + 1.5, dx - 3, dy - 3)
-            ax.text(
-                x + dx / 2,
-                y + dy - 2,
-                label.split("\n")[0] if dx < 60 else label.replace("\n", " ")[:30],
-                ha="center",
-                va="top",
-                fontsize=5.5,
-                color="#145a32",
-                zorder=5,
-                bbox={"fc": "w", "ec": "none", "alpha": 0.75, "pad": 0.6},
-            )
-        else:
-            ax.text(x + dx / 2, y + dy / 2, label, ha="center", va="center", fontsize=6, color="#1e8449")
+            ax.add_patch(Rectangle((x, y), POST_X, POST_Y, fc="#ddd", ec="#888", lw=0.6, ls=":", zorder=2))
+    for x, y, dx, dy, label, _ in ZONES[name]:
+        if not label:
+            continue
+        ax.add_patch(Rectangle((x, y), dx, dy, fill=False, ec="#27ae60", ls="--", lw=0.7, zorder=2))
+        ax.text(
+            x + dx / 2,
+            y + dy / 2,
+            label,
+            ha="center",
+            va="center",
+            fontsize=5.8,
+            color="#145a32",
+            zorder=4,
+            bbox={"fc": "w", "ec": "none", "alpha": 0.7, "pad": 0.5},
+        )
     if name == "top":
-        ax.add_patch(Rectangle((RX, RY), RDX, RDY, fc=ALU, ec="k", lw=0.5))
-        ax.text(RX + RDX / 2, RY + RDY + 4, "riser", ha="center", fontsize=6)
+        ax.add_patch(Rectangle((RX, RY), RDX, RDY, fc=ALU, ec="k", lw=0.5, zorder=3))
     holes = HOLES[name] if with_holes else []
     for i, (x, y, d, _) in enumerate(holes, 1):
-        ax.add_patch(Circle((x, y), d / 2, fc="w", ec=RED, lw=0.9))
-        ax.plot([x - d / 2 - 3, x + d / 2 + 3], [y, y], color=RED, lw=0.3)
-        ax.plot([x, x], [y - d / 2 - 3, y + d / 2 + 3], color=RED, lw=0.3)
-        ax.text(x + d / 2 + 1.5, y + d / 2 + 1, str(i), fontsize=6.5, color=RED, fontweight="bold")
+        ax.add_patch(Circle((x, y), d / 2, fc="w", ec=RED, lw=1.0, zorder=5))
+        ax.plot([x - d / 2 - 3, x + d / 2 + 3], [y, y], color=RED, lw=0.35, zorder=5)
+        ax.plot([x, x], [y - d / 2 - 3, y + d / 2 + 3], color=RED, lw=0.35, zorder=5)
+        ax.text(
+            x + d / 2 + 1.5,
+            y + d / 2 + 1,
+            str(i),
+            fontsize=7,
+            color=RED,
+            fontweight="bold",
+            zorder=6,
+            bbox={"fc": "w", "ec": "none", "alpha": 0.8, "pad": 0.3},
+        )
     hdim(ax, 0, L, W + 16, f"{L}", pos="above")
     vdim(ax, -14, 0, W, f"{W}")
     ax.plot(0, 0, "ko", ms=3)
@@ -583,29 +731,6 @@ def plate(ax, name, with_holes=True, photos=False):
     ax.set_ylim(-30, W + 30)
     ax.axis("off")
     return holes
-
-
-def page_placement(pdf):
-    fig = a4()
-    frame(
-        fig,
-        "What goes on each floor",
-        NR + 3,
-        "seen from above; each part's shop photo in the spot it sits, grey corners = posts",
-    )
-    for i, name in enumerate(("bottom", "middle", "top")):
-        ax = fig.add_axes([0.01 + i * 0.33, 0.12, 0.32, 0.8])
-        plate(ax, name, with_holes=False, photos=True)
-        ax.set_title(f"{name} floor", fontsize=10)
-    fig.text(
-        0.03,
-        0.1,
-        "Under the bottom plate: the 4 motors on their brackets, axles at X 50 and 250.   "
-        "Above the top floor: camera shelf and LiDAR plate on the riser.",
-        fontsize=8,
-    )
-    pdf.savefig(fig)
-    return fig
 
 
 def page_drill(pdf, name, sheet):
@@ -631,6 +756,7 @@ def page_drill(pdf, name, sheet):
     style_table(t, 7.5)
     t.scale(1, 1.5)
     notes = (
+        "Faint picture: the floor's parts, to see what each\nhole is for.\n"
         "Green dashed areas: drill the part's own holes by\n"
         "marking through the part (motor brackets, boards).\n"
         f"Bracket holes: hold a bracket on its post and check\nthe {BRACKET_OFF} mm offset before drilling.\n"
@@ -693,37 +819,74 @@ def stability():
     return m, zc, side, fore
 
 
-def page_notes(pdf):
+ASSEMBLY = [
+    "Drill the bottom plate (sheet of holes). Motor brackets underneath (M3 x 20), motors in them, wheels on.",
+    f"Four {SEG} mm posts with a corner bracket each. Battery (strap), 2 x MDD10A and the XL4016 on spacers, "
+    "ESP32, Mini560s, fuse and terminal blocks.",
+    "Middle plate on the posts, four more posts on it (one M5 x 20 through bracket, plate, bracket). Pi 5 "
+    "(zip ties), PCA9685, IMU and CP2102 on spacers.",
+    "Top plate on the upper posts. Screen on its two stands (tape under the stands), e-stop in its 22 mm hole, "
+    "battery meter.",
+    f"Riser ({RISER_LEN} mm) on two brackets. Camera shelf, pan/tilt and Lyra on the front; LiDAR plate and LD06 "
+    "on top.",
+    "Wiring: battery, XT60, fuse, e-stop, + block; up through the holes, zip-tied up the riser. Colours: sheet 1.",
+]
+
+
+def page_assembly(pdf):
+    """Assembly in six pictures (model.py -- --views), the numbers and the checks beside them."""
     fig = a4()
-    frame(fig, "Assembly order and notes", PAGES)
+    frame(fig, "Assembly, step by step", PAGES, "each picture adds one step; the cables go in last")
+    for i, text in enumerate(ASSEMBLY):
+        r, c = divmod(i, 3)
+        x0, y0 = 0.02 + c * 0.235, 0.52 - r * 0.43
+        ax = fig.add_axes([x0, y0 + 0.08, 0.23, 0.31])
+        f = RENDER_DIR / f"step_{i + 1}.png"
+        if f.exists():
+            im = Image.open(f)
+            ax.imshow(np.asarray(im.crop(im.getbbox())), interpolation="antialiased")  # trimmed to the robot
+        ax.axis("off")
+        fig.text(
+            x0 + 0.005,
+            y0 + 0.385,
+            str(i + 1),
+            fontsize=11,
+            fontweight="bold",
+            color="w",
+            va="top",
+            bbox={"boxstyle": "circle,pad=0.3", "fc": DIMC, "ec": "w"},
+        )
+        fig.text(x0 + 0.005, y0 + 0.075, textwrap.fill(text, 46), fontsize=7.2, va="top", color=INK, linespacing=1.2)
     m, zc, side, fore = stability()
-    text = f"""Assembly
- 1. Bottom plate: drill it, bolt the 4 motor brackets underneath (M3 x 20), fit motors and wheels.
- 2. Stand 4 post segments ({SEG} mm) on it, one corner bracket each: M5 x 10 into a T-nut on the post,
-    M5 x 20 + washer + locknut through the plate.
- 3. Bottom floor: battery (strap), MDD10A x 2 and XL4016 on M3 spacers, ESP32, Mini560s, fuse, terminal blocks.
- 4. Middle plate on the posts, 4 more segments on it: at each corner ONE M5 x 20 goes through the bracket
-    under the plate, the plate and the bracket on top. Pi 5 (zip ties), PCA9685 and IMU on spacers.
- 5. Top plate on the upper posts, brackets underneath. Riser ({RISER_LEN} mm) with 2 brackets (holes 5, 6).
- 6. Camera shelf on a bracket on the riser's front, pan/tilt on it; LiDAR plate on a bracket at the riser's top.
- 7. Screen on its two stands (double-sided tape under the stands); e-stop in its 22 mm hole.
-
-Numbers
- - Weight about {m:.1f} kg, centre of mass about {zc:.0f} mm high:
-   tips at about {side:.0f}° sideways, {fore:.0f}° front-back.
- - LiDAR scan plane about {Z_SCAN:.0f} mm, camera about {CAM_Z:.0f} mm, overall about {OVERALL:.0f} mm.
- - V-slot used: 8 x {SEG} + {RISER_LEN} = {8 * SEG + RISER_LEN} mm of the 2000 mm ordered.
-
-Check before cutting
- - Screen stands: 65° to the deck (RAM picture), drawn as {SCREEN_TILT}° back from vertical.
- - The LiDAR at {Z_SCAN:.0f} mm sees nothing lower: low tables, the bed frame, cables on the floor. The camera's
-   depth obstacles (8-30 cm above the floor) cover part of that; drive slowly near furniture at first.
- - The LD06 cable must reach the Pi on the middle floor (about 35 cm): F-F jumpers on the Pi's UART or an extension.
- - Board, LiDAR and bracket-hole sizes are approximate: mark through the real parts.
- - The simulator model follows once it is built: track {WHEEL_YC[1] - WHEEL_YC[0]:.0f}, body {L} x {W},
-   LiDAR {Z_SCAN:.0f} mm, camera {CAM_Z:.0f} mm.
-"""
-    fig.text(0.04, 0.88, text, fontsize=9, va="top", family="monospace")
+    x = 0.735
+    fig.text(x, 0.88, "Numbers", fontsize=10, fontweight="bold", color=INK, va="top")
+    nums = [
+        f"weight about {m:.1f} kg, centre of mass about {zc:.0f} mm high",
+        f"tips at about {side:.0f}° sideways, {fore:.0f}° front-back",
+        f"LiDAR scan {Z_SCAN:.0f} mm, camera {CAM_Z:.0f} mm, overall {OVERALL:.0f} mm",
+        f"V-slot: 8 x {SEG} + {RISER_LEN} = {8 * SEG + RISER_LEN} mm of the 2000 mm ordered",
+    ]
+    y = 0.845
+    for t in nums:
+        lines = textwrap.wrap(t, 40)
+        fig.text(x, y, "•  " + "\n    ".join(lines), fontsize=7.5, va="top", color=INK, linespacing=1.2)
+        y -= 0.022 * len(lines) + 0.01
+    y -= 0.02
+    fig.text(x, y, "Check before cutting", fontsize=10, fontweight="bold", color=INK, va="top")
+    y -= 0.035
+    checks = [
+        f"screen stands: 65° to the deck, {SCREEN_TILT}° back from vertical",
+        f"the LiDAR at {Z_SCAN:.0f} mm sees nothing lower (low tables, the bed frame, cables): the camera's depth "
+        "covers part of that, so drive slowly near furniture at first",
+        "the LD06 cable must reach the CP2102 on the middle floor (about 35 cm)",
+        "board, LiDAR and bracket holes are approximate: mark through the real parts",
+        f"the simulator uses these numbers: track {WHEEL_YC[1] - WHEEL_YC[0]}, body {L} x {W}, "
+        f"LiDAR {Z_SCAN:.0f}, camera {CAM_Z:.0f}",
+    ]
+    for t in checks:
+        lines = textwrap.wrap(t, 40)
+        fig.text(x, y, "•  " + "\n    ".join(lines), fontsize=7.5, va="top", color=INK, linespacing=1.2)
+        y -= 0.022 * len(lines) + 0.01
     pdf.savefig(fig)
     return fig
 
@@ -748,6 +911,15 @@ def check():
     assert CAM_Z + CAM_BOX[2] / 2 < Z_SCAN and SCREEN_TOP_Z < Z_SCAN, "something crosses the LiDAR scan"
     assert CAM_Z + CAM_BOX[2] / 2 <= Z_RISER_TOP - 8, "the camera hits the LiDAR plate"
     assert 8 * SEG + RISER_LEN <= 2000 - 20, "not enough V-slot (2 m, with saw cuts)"
+    if VIEW_META:  # the rendered model must have the drawn sizes
+        side, front = VIEW_META["view_side"], VIEW_META["view_front"]
+        top_z = side["v0"] + side["size"][1] * side["mm_per_px"] - 12
+        assert abs(top_z - OVERALL) < 3, f"the model is {top_z:.0f} mm high, the drawing says {OVERALL:.0f}"
+        width = front["size"][0] * front["mm_per_px"] - 24
+        over = WHEEL_YC[1] - WHEEL_YC[0] + WHEEL_W
+        assert abs(width - over) < 3, f"the model is {width:.0f} mm wide over the wheels, the drawing says {over}"
+    else:
+        print("no drawing views yet: run  blender -b -P robot/mechanical_design/model.py -- --views")
     for part, need, have, *_ in BOM:
         assert need >= 0 and have >= 0, part
     missing = [k for parts in PARTS.values() for k, *_ in parts if photo(k) is None]
@@ -766,7 +938,7 @@ def main(png_dir: Path | None = None) -> None:
         figs += page_parts(pdf, NR + 4)
         d = NR + 4 + N_PART_PAGES
         figs += [page_drill(pdf, n, d + i) for i, n in enumerate(("bottom", "middle", "top"))]
-        figs += [page_bom(pdf), page_notes(pdf)]
+        figs += [page_bom(pdf), page_assembly(pdf)]
         pdf.infodict()["Title"] = "design"
     if png_dir:
         png_dir.mkdir(parents=True, exist_ok=True)
