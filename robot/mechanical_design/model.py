@@ -3,6 +3,7 @@
 Run everything (screen picture, renders, PDF) with robot/mechanical_design/build.sh, or this file alone, headless:
     blender -b -P robot/mechanical_design/model.py                 (Blender 4.5 LTS, installed in ~/.local/opt)
     blender -b -P robot/mechanical_design/model.py -- --animate    (turntable + build frames in renders/frames)
+    blender -b -P robot/mechanical_design/model.py -- --readme     (logo/basir-robot.png, the README's header picture)
     blender -b -P robot/mechanical_design/model.py -- --views      (flat drawing views + assembly steps for design.py)
 Watch it while editing: blender robot/mechanical_design/robot.blend -P robot/mechanical_design/live_view.py
 
@@ -1541,6 +1542,40 @@ def assembly_steps():
         render(RENDERS / f"step_{i}.png")
 
 
+README_OPTIONS = {
+    "a-main-angle": (None, 0.0),
+    "b-low-front": ((-1.0, 0.45, 0.22), 0.0),
+    "c-exploded": (None, 0.8),
+    "d-high-three-quarter": ((-0.75, 0.75, 0.95), 0.0),
+}
+
+
+def readme_picture(options=False):
+    """The README's header picture: the robot on a transparent background with a soft floor shadow.
+
+    With options, quick previews of each README_OPTIONS entry go to renders/readme/ to choose from."""
+    r = SCENE.render
+    r.film_transparent = True
+    bpy.data.objects["floor"].is_shadow_catcher = True  # only its shadows show
+    view = HERE / "view.json"
+    main_d = tuple(json.loads(view.read_text())["direction"]) if view.exists() else (-1.0, 0.95, 0.62)
+    if not options:
+        r.resolution_x, r.resolution_y = 1600, 1300
+        SCENE.cycles.samples = 256
+        aim(main_d, show(list(FLOOR_OFFSET)), 1.03)
+        render(HERE.parents[1] / "logo" / "basir-robot.png")
+        return
+    r.resolution_x, r.resolution_y = 800, 650
+    SCENE.cycles.samples = 64
+    out = RENDERS / "readme"
+    out.mkdir(exist_ok=True)
+    for name, (d, spread) in README_OPTIONS.items():
+        explode(spread)
+        aim(d or main_d, show(list(FLOOR_OFFSET)), 1.03)
+        render(out / f"{name}.png")
+    explode(0)
+
+
 def main():
     RENDERS.mkdir(exist_ok=True)
     build_frame()
@@ -1558,6 +1593,9 @@ def main():
         return
     if "--angles" in sys.argv:
         angles()
+        return
+    if "--readme" in sys.argv or "--readme-options" in sys.argv:
+        readme_picture("--readme-options" in sys.argv)
         return
     sc = screen_point(SCREEN_H * 0.6, 0, W / 2)
     common = [

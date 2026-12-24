@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="logo/basir-logo-dark.svg">
-    <img src="logo/basir-logo-light.svg" alt="Basir logo: the scanned room with a pin on the found object and a chat between you and Basir" width="160">
-  </picture>
+  <img src="logo/basir-robot.png" alt="The Basir robot, rendered from its 3D model: three acrylic floors on four wheels, a guidance screen, and the camera and LiDAR on a mast" width="320">
 </p>
 
 <h1 align="center">Basir</h1>
