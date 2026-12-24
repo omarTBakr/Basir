@@ -1334,7 +1334,7 @@ def aim(direction, objs, margin=1.08, lens=50):
     """Point the camera along -direction and back it off until objs fill the frame; returns it and the centre."""
     cam_data = bpy.data.cameras.get("cam") or bpy.data.cameras.new("cam")
     cam_data.lens = lens
-    cam_data.clip_start, cam_data.clip_end = 5, 20000
+    cam_data.clip_start, cam_data.clip_end = 5, 200000
     cam = bpy.data.objects.get("cam") or bpy.data.objects.new("cam", cam_data)
     if cam.name not in SCENE.collection.objects:
         SCENE.collection.objects.link(cam)
@@ -1415,6 +1415,36 @@ def animate():
     explode(0)
 
 
+ANGLES = {  # candidate main-shot directions (from the robot towards the eye); x = back, y = left-to-right, z = up
+    "front-left low": (-1.0, -0.95, 0.35),
+    "front-left": (-1.0, -0.95, 0.62),
+    "front-left high": (-0.8, -0.75, 1.1),
+    "left side": (-0.35, -1.0, 0.45),
+    "front": (-1.0, -0.3, 0.5),
+    "front-right": (-1.0, 0.95, 0.62),
+    "rear-left": (1.0, -0.95, 0.62),
+    "rear-right": (1.0, 0.95, 0.62),
+    "top-down three quarter": (-0.55, -0.55, 1.6),
+}
+
+
+def angles():
+    """Quick previews of the robot from each candidate angle (and view.json's), to choose the main shot."""
+    SCENE.cycles.samples = 40
+    SCENE.render.resolution_x, SCENE.render.resolution_y = 900, 640
+    out = RENDERS / "angles"
+    out.mkdir(exist_ok=True)
+    cands = dict(ANGLES)
+    view = HERE / "view.json"
+    if view.exists():
+        cands["yours (Blender)"] = tuple(json.loads(view.read_text())["direction"])
+    every = list(FLOOR_OFFSET)
+    explode(0)
+    for name, d in cands.items():
+        aim(d, show(every))
+        render(out / f"{name}.png")
+
+
 def main():
     RENDERS.mkdir(exist_ok=True)
     build_frame()
@@ -1426,6 +1456,9 @@ def main():
     studio()
     if "--animate" in sys.argv:
         animate()
+        return
+    if "--angles" in sys.argv:
+        angles()
         return
     sc = screen_point(SCREEN_H * 0.6, 0, W / 2)
     common = [
@@ -1458,8 +1491,26 @@ def main():
     labels = {}
     every = list(FLOOR_OFFSET)
     explode(0)
-    labels["hero"] = shoot("hero", (-1.0, -0.95, 0.62), show(every), common)
-    labels["rear"] = shoot("rear", (1.0, 0.9, 0.55), show(every), rear)
+    view = HERE / "view.json"  # the angle picked in Blender (grab_view.py / live_view.py), else the default one
+    hero = tuple(json.loads(view.read_text())["direction"]) if view.exists() else (-1.0, -0.95, 0.62)
+    if hero[1] > 0:  # seen from the right: point at the right-hand twin of the parts on the left
+        twin = {
+            "MDD10A motor driver": (100, W - 10, ZB + 12),
+            "wheel 130 x 60": (AXLE_X[0], WHEEL_YC[1] + 30, WHEEL_R + 30),
+            "acrylic plate 300 x 260": (10, W - 60, Z_TOP + 5),
+        }
+        common = [(t, twin.get(t, p)) for t, p in common if t != "battery % meter"]  # hidden behind the screen
+    labels["hero"] = shoot("hero", hero, show(every), common)
+    back = (1.0, -0.95, 0.55) if hero[1] > 0 else (1.0, 0.9, 0.55)  # the rear shot from the other side
+    if hero[1] > 0:
+        rear = [
+            (t, (p[0], W - p[1], p[2]))
+            if t in ("cables zip-tied up the riser", "JGB37 motor", "corner bracket")
+            else (t, p)
+            for t, p in rear
+        ]
+        rear = [("MDD10A #1", (164, 40, ZB + 12)) if t == "MDD10A #2" else (t, p) for t, p in rear]
+    labels["rear"] = shoot("rear", back, show(every), rear)
     explode(1)
     off = [
         (t, (p[0], p[1], p[2] + EXPLODE * k))

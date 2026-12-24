@@ -155,11 +155,11 @@ RENDERS = [  # (file, title, note), made by model.py in Blender
     (
         "hero",
         "The robot in 3D",
-        "front-left; frame, every part at its real size and the wiring (Blender model, model.py)",
+        "from the front right; frame, every part at its real size and the wiring (Blender model, model.py)",
     ),
     (
         "rear",
-        "From the back right",
+        "From the back left",
         "cables zip-tied up the riser; the e-stop, the screen's back, the drive boards below",
     ),
     (
