@@ -8,10 +8,12 @@ hands the completed frame (`header.estimated = True`) to `sink`, which runs the 
 live map, keyframe memory, current pose, guidance. Intrinsics come from the header when the phone knows them,
 otherwise from a field-of-view guess.
  Chained segments (`chain`, on by default; docs/32): when tracking is lost and a new segment starts, its poses go out
-in the session's first segment's coordinates, anchored where the phone last had a pose there. The phone is assumed not
-to have moved during the gap, but its turn is measured: the gyroscope's `rotation` of the last tracked frame and the
-new one gives the camera's rotation between them, and without a gyroscope gravity at least levels the guess
-(basir.estimate.imu). The anchor is still off by however far the phone walked. Every segment's keyframes and sightings
+in the session's first segment's coordinates, anchored where the phone last had a pose there. Its turn is measured:
+the gyroscope's `rotation` of the last tracked frame and the new one gives the camera's rotation between them, and
+without a gyroscope gravity at least levels the guess (basir.estimate.imu). The phone is assumed not to have moved:
+the anchor is off by however far it walked. A guess of that (docs/55, `GapMotion`: the walking speed at the drop and
+the phone's acceleration over the gap) is logged and checked on every merge, not applied: on the 2026-12-15 13:28
+walk it was 2.26 m off where holding the last position was 1.44 m off. Every segment's keyframes and sightings
 then share one world (the session's), and directions work across a drop instead of only within the segment an object
 was seen in. When the tracker merges a segment back into an earlier one, its exact anchor replaces the guess: later
 poses use it, and the segment's stored keyframes and sightings get the correction (`on_correct`, a `t_world_session`
@@ -43,8 +45,8 @@ from basir.core.types import CameraIntrinsics
 from basir.estimate.calibration import centre_median, scale_from
 from basir.estimate.depth import encode_depth, small_size
 from basir.estimate.gravity import GravityUp
-from basir.estimate.imu import camera_turn, level
-from basir.estimate.tracker import UP_IN_FIRST_CAMERA, FeatureTracker, Track
+from basir.estimate.imu import GapMotion, camera_turn, level
+from basir.estimate.tracker import UP_IN_FIRST_CAMERA, DepthBudget, FeatureTracker, Track
 
 logger = logging.getLogger("basir.api.estimate")
 
@@ -121,10 +123,16 @@ class ColourOnlyEstimator:
         depth_scale: float = 1.0,
         on_calibrated: Callable[[str, float, float], None] | None = None,
         chain: bool = True,
+        ration_depth: bool = False,
+        calibrated: bool = True,
     ) -> None:
         self.device, self.session = device, session
         self.depth_scale = depth_scale  # this phone's calibration (docs/32): every estimated depth is multiplied by it
         self.on_calibrated = on_calibrated  # (device, scale, distance_m): keep the new scale for later sessions
+        # docs/57: a phone never calibrated is tracked (calibration measures through it) but nothing it sends is kept
+        # (no keyframes, map or sightings) until it is: its depths would all be off by its unknown scale
+        self.calibrated = calibrated
+        self.held = 0  # frames not passed on while uncalibrated
         # (merged segment world, world it joined, T_into_from, that world's up): the live map folds it in, memory
         # moves its keyframes into that world (docs/09, docs/32)
         self.on_merge: Callable[[str, str, Any, tuple[float, float, float]], None] | None = None
@@ -141,12 +149,29 @@ class ColourOnlyEstimator:
         # (segment, its last pose there, that frame's gyroscope rotation): the next segment's anchor
         self._last: tuple[int, Any, list[float] | None] | None = None
         self.turns: dict[str, int] = {"gyroscope": 0, "gravity": 0, "none": 0}  # how new anchors' rotation was set
+        # docs/55: how far the phone moved during a gap, measured but not applied; `guessed` keeps each chained
+        # anchor as that guess would have put it, so a merge says which was nearer (metres off: [guess, held])
+        self.motion = GapMotion()
+        self.guessed: dict[int, Any] = {}
+        self.anchor_errors: list[tuple[float, float]] = []
         self._calibration: (
             tuple[float, list[float], asyncio.Future[tuple[float | None, str]], Callable[[int, int], None] | None]
             | None
         ) = None
         self.depth_fn, self.sink = depth_fn, sink
+        # docs/55: up to `hz` frames a second are tracked (CPU); depth (GPU) only for the frames that keep their
+        # points (segment start, re-join, keyframe) and one a second otherwise; the rest are located without it
         self.period = 1.0 / hz
+        self.budget = DepthBudget()
+        self.ration_depth = ration_depth  # False: every frame waits for its depth (as before docs/55)
+        self.offered = 0  # frames that reached the estimator (the phone's real rate, docs/55)
+        self._rate_mark: tuple[float, int, int] = (
+            time.monotonic(),
+            0,
+            0,
+        )  # (when, offered, estimated) at the last rates()
+        self.tracked_only = 0  # frames located without depth (pose only: guidance, not the map or memory)
+        self.keyframe_depth = 0  # depth estimated because the tracker asked for it
         self.depth_width, self.hfov_deg = depth_width, hfov_deg
         self.tracker_factory = tracker_factory
         self.tracker: Any = None
@@ -185,6 +210,7 @@ class ColourOnlyEstimator:
         return pose, world, session, up
 
     def offer(self, frame: QueuedFrame) -> None:
+        self.offered += 1
         if self._latest is not None:
             self.skipped += 1
         self._latest = frame
@@ -222,8 +248,19 @@ class ColourOnlyEstimator:
             return True
         return self._root(a) == self._root(b)
 
+    def rates(self) -> tuple[float, float]:
+        """Frames a second received and located since the last call (docs/55: the status log line)."""
+        now = time.monotonic()
+        then, offered, estimated = self._rate_mark
+        self._rate_mark = (now, self.offered, self.estimated)
+        span = max(1e-6, now - then)
+        return round((self.offered - offered) / span, 1), round((self.estimated - estimated) / span, 1)
+
     def stats(self) -> dict[str, Any]:
         return {
+            "offered": self.offered,
+            "tracked_only": self.tracked_only,
+            "keyframe_depth": self.keyframe_depth,
             "estimated": self.estimated,
             "bridged": self.bridged,
             "pauses": self.pauses,
@@ -237,8 +274,11 @@ class ColourOnlyEstimator:
             "joined": sorted(self.joined),
             "chained": sorted(s for s in self.anchors if s not in self.exact),
             "turns": dict(self.turns),
+            "anchor_errors": list(self.anchor_errors),
             "lost_for_s": round(time.time() - self.lost_since, 1) if self.lost_since is not None else 0.0,
             "depth_scale": self.depth_scale,
+            "calibrated": self.calibrated,
+            "held_uncalibrated": self.held,
             "up": {s: (g.up, g.frozen is not None) for s, g in self.ups.items()},
             "last_error": self.last_error,
         }
@@ -273,18 +313,29 @@ class ColourOnlyEstimator:
         """Estimate one frame; returns the completed frame (also given to the sink), or None while lost."""
         import numpy as np
 
+        t0 = time.perf_counter()
         if self.paused:  # the first back frame after the front camera (docs/43)
             self.paused = False
             if self.tracker is not None:
                 before = self._out[1] if self._out is not None else None
                 turn = camera_turn(before, frame.header.rotation) if before and frame.header.rotation else None
                 self.tracker.resume(turn)
-        t0 = time.perf_counter()
-        depth_raw, depth_header = await self.depth_fn(frame.jpeg, self.depth_width)
-        depth_raw, depth_header = self._scaled(depth_raw, depth_header)
+        depth_raw: bytes | None = None
+        depth_header: dict[str, float] | None = None
+        fetched: list[tuple[bytes, dict[str, float]]] = []
+        now = time.monotonic()
         t1 = time.perf_counter()
-        ESTIMATE_SECONDS.labels("depth").observe(t1 - t0)
-        track, k = await asyncio.to_thread(self._track, frame, depth_raw, depth_header)
+        if not self.ration_depth or self.tracker is None or self._calibration is not None or self.budget.periodic(now):
+            self.budget.used(now)
+            depth_raw, depth_header = await self.depth_fn(frame.jpeg, self.depth_width)
+            depth_raw, depth_header = self._scaled(depth_raw, depth_header)
+            t1 = time.perf_counter()
+            ESTIMATE_SECONDS.labels("depth").observe(t1 - t0)
+            track, k = await asyncio.to_thread(self._track, frame, depth_raw, depth_header)
+        else:
+            track, k = await asyncio.to_thread(self._track, frame, None, None, self._fetcher(frame, fetched), fetched)
+            if fetched:
+                depth_raw, depth_header = fetched[0]
         ESTIMATE_SECONDS.labels("track").observe(time.perf_counter() - t1)
         if track.lost:
             self.lost += 1
@@ -303,6 +354,7 @@ class ColourOnlyEstimator:
             if self.lost_since is None:
                 self.lost_since = time.time()
             self._tell(True, track.segment)
+            self._gap(frame.header)
             return self._bridge(frame, k)
         self.lost_since = None
         self._tell(False, track.segment)
@@ -313,7 +365,10 @@ class ColourOnlyEstimator:
         joined = self.joined.get(segment)
         if self.chain and joined is None:
             gravity = self.ups.setdefault(self.session, GravityUp())
-            pose = self._anchor(track, frame.header.rotation, frame.header.gravity, gravity.up) @ track.pose
+            pose = (
+                self._anchor(track, frame.header.rotation, frame.header.gravity, gravity.up, frame.header) @ track.pose
+            )
+            self.motion.tracked(frame.header.timestamp, pose[:3, 3])
             world, memory_session = self.session, segment  # one world for the whole session
             if frame.header.gravity is not None:
                 gravity.add(pose, frame.header.gravity)
@@ -339,10 +394,15 @@ class ColourOnlyEstimator:
             up=list(up),
             world=world,
             estimated=True,
+            pose_source="camera" if depth_raw is not None else "track",
         )
         done = replace(frame, header=header, depth=depth_raw)
         self.estimated += 1
+        self.tracked_only += depth_raw is None
         self._out = (np.asarray(pose, dtype=np.float64), frame.header.rotation, world, memory_session, tuple(up))
+        if not self.calibrated:
+            self.held += 1
+            return done
         self.sink(done, world, memory_session)
         return done
 
@@ -372,8 +432,27 @@ class ColourOnlyEstimator:
         )
         done = replace(frame, header=header, depth=None)
         self.bridged += 1
+        if not self.calibrated:
+            self.held += 1
+            return done
         self.sink(done, self.session, segment_world(self.session, before))
         return done
+
+    def _gap(self, header: Any) -> None:
+        """A frame while tracking is lost (or the new segment's first): its acceleration, turned from camera axes into
+        the session's by the last tracked pose and the gyroscope's turn since, moves the gap's guess on (docs/55)."""
+        import numpy as np
+
+        if not self.chain or self._last is None or self._last[0] not in self.anchors:
+            return
+        accel = None
+        if header.accel is not None:
+            before, last_pose, last_rotation = self._last
+            R = (self.anchors[before] @ last_pose)[:3, :3]
+            if last_rotation is not None and header.rotation is not None:
+                R = R @ camera_turn(last_rotation, header.rotation)
+            accel = R @ np.asarray(header.accel, dtype=np.float64)
+        self.motion.lost(header.timestamp, accel)
 
     def _anchor(
         self,
@@ -381,9 +460,11 @@ class ColourOnlyEstimator:
         rotation: list[float] | None = None,
         gravity: list[float] | None = None,
         up: tuple[float, float, float] | None = None,
+        header: Any = None,
     ) -> Any:
         """T_root_segment for this frame's segment. A new segment is anchored where the phone last had a pose, turned
-        by what the gyroscope measured since (`rotation` of both frames), else levelled by `gravity` against `up`."""
+        by what the gyroscope measured since (`rotation` of both frames), else levelled by `gravity` against `up`. The
+        gap's guess of how far it moved (`header`'s time and acceleration, docs/55) is logged and kept, not applied."""
         import numpy as np
 
         anchor = self.anchors.get(track.segment)
@@ -402,14 +483,25 @@ class ColourOnlyEstimator:
                 now[:3, :3] = level(now[:3, :3], gravity, up)
                 how = "gravity"
             self.turns[how] += 1
+            guess = "no time"
+            if header is not None:
+                self._gap(header)
+                offset = self.motion.offset()
+                moved = now.copy()
+                moved[:3, 3] = moved[:3, 3] + offset
+                self.guessed[track.segment] = moved @ np.linalg.inv(track.pose)
+                source = "accelerometer" if self.motion.accelerometer else "walking speed"
+                guess = f"{float(np.linalg.norm(offset)):.2f} m from the {source}"
             anchor = now @ np.linalg.inv(track.pose)
             self._group.setdefault(track.segment, track.segment)
             logger.info(
-                "Colour-only tracking of %s: segment %d chained to segment %d at its last pose (turn from %s)",
+                "Colour-only tracking of %s: segment %d chained to segment %d at its last pose"
+                " (turn from %s; the gap guess, not applied, would move it %s)",
                 self.device,
                 track.segment,
                 before,
                 how,
+                guess,
             )
         self.anchors[track.segment] = anchor
         return anchor
@@ -438,6 +530,7 @@ class ColourOnlyEstimator:
             return
         exact = into_anchor @ T_into_from
         self.anchors[from_segment] = exact
+        guessed = self.guessed.pop(from_segment, None)
         self._group.setdefault(from_segment, from_segment)
         self._group.setdefault(into_segment, into_segment)
         self._group[self._root(from_segment)] = self._root(into_segment)
@@ -455,8 +548,15 @@ class ColourOnlyEstimator:
                 shift,
             )
             return
+        guess_shift = float(np.linalg.norm((exact @ np.linalg.inv(guessed))[:3, 3])) if guessed is not None else None
+        if guess_shift is not None:
+            self.anchor_errors.append((round(guess_shift, 3), round(shift, 3)))
         logger.info(
-            "Colour-only tracking of %s: segment %d's anchor corrected by %.2f m", self.device, from_segment, shift
+            "Colour-only tracking of %s: segment %d's anchor corrected by %.2f m (%s)",
+            self.device,
+            from_segment,
+            shift,
+            f"the gap guess would have been off by {guess_shift:.2f} m" if guess_shift is not None else "no gap guess",
         )
         self.on_correct(segment_world(self.session, from_segment), self.session, correction, up)
 
@@ -480,6 +580,7 @@ class ColourOnlyEstimator:
                 scale, why = scale_from(medians, distance)
                 if scale is not None:
                     self.depth_scale = scale
+                    self.calibrated = True  # docs/57: from now on its frames are kept
                     if self.tracker is not None:
                         self.tracker.restart()  # a new segment: old and new depth scales never share a tracker map
                     if self.on_calibrated is not None:
@@ -526,18 +627,63 @@ class ColourOnlyEstimator:
         if joined is not None:
             self.joined[segment] = joined
 
-    def _track(self, frame: QueuedFrame, depth_raw: bytes, depth_header: dict[str, float]) -> tuple[Track, Any]:
+    def _fetcher(
+        self, frame: QueuedFrame, fetched: list[tuple[bytes, dict[str, float]]]
+    ) -> Callable[[bytes, int], tuple[bytes, dict[str, float]] | None]:
+        """Depth for a frame the tracker keeps (docs/55), asked from the tracker's thread: the event loop stays free
+        while the worker estimates it. Kept in `fetched` so the frame carries it on to the map and memory."""
+        loop = asyncio.get_running_loop()
+
+        def fetch(jpeg: bytes, width: int) -> tuple[bytes, dict[str, float]] | None:
+            if not fetched:
+
+                async def estimate() -> tuple[bytes, dict[str, float]]:
+                    return await self.depth_fn(jpeg, width)
+
+                raw, header = asyncio.run_coroutine_threadsafe(estimate(), loop).result(timeout=10.0)
+                fetched.append(self._scaled(raw, header))
+                self.keyframe_depth += 1
+                self.budget.used(time.monotonic())
+            return fetched[0]
+
+        return fetch
+
+    def _track(
+        self,
+        frame: QueuedFrame,
+        depth_raw: bytes | None,
+        depth_header: dict[str, float] | None,
+        fetch: Callable[[bytes, int], tuple[bytes, dict[str, float]] | None] | None = None,
+        fetched: list[tuple[bytes, dict[str, float]]] | None = None,
+    ) -> tuple[Track, Any]:
+        """Locate one frame. With `depth_raw` it is used as before; without, the tracker asks for it (`fetch`) only
+        when it keeps this frame's points: a segment start, a re-join or a new keyframe (docs/55)."""
         import numpy as np
 
         rgb = decode_colour(frame.jpeg)
         k = colour_intrinsics(frame.header.intrinsics, rgb.shape[1], rgb.shape[0], self.hfov_deg)
-        w, h = int(depth_header["width"]), int(depth_header["height"])
-        if (w, h) != small_size(rgb.shape[1], rgb.shape[0], self.depth_width):
-            raise ValueError("depth size does not match the colour image")
+        size = small_size(rgb.shape[1], rgb.shape[0], self.depth_width)
         if self.tracker is None or (self.tracker.intrinsics.width, self.tracker.intrinsics.height) != (
             k.width,
             k.height,
         ):
             self.tracker = self.tracker_factory(k)  # features on the full colour image, depth read at its own size
-        depth_m = np.frombuffer(depth_raw, "<u2").reshape(h, w).astype(np.float32) * float(depth_header["scale"])
-        return self.tracker.track(rgb, depth_m, frame.header.timestamp), k
+
+        def metres(raw: bytes, header: dict[str, float]) -> Any:
+            w, h = int(header["width"]), int(header["height"])
+            if (w, h) != size:
+                raise ValueError("depth size does not match the colour image")
+            return np.frombuffer(raw, "<u2").reshape(h, w).astype(np.float32) * float(header["scale"])
+
+        if depth_raw is not None and depth_header is not None:
+            return self.tracker.track(rgb, metres(depth_raw, depth_header), frame.header.timestamp), k
+
+        def source(need: str) -> Any:
+            if DepthBudget.allows(need) and fetch is not None:
+                got = fetch(frame.jpeg, self.depth_width)
+                return None if got is None else metres(*got)
+            if fetched:  # already fetched for this frame (it started a segment): use it for the rest too
+                return metres(*fetched[0])
+            return None  # the previous-frame candidate: only when depth is at hand
+
+        return self.tracker.track(rgb, source, frame.header.timestamp), k

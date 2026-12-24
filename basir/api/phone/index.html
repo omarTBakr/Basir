@@ -179,6 +179,17 @@
     #calibration .row button { flex: 1; }
     #cal-distance { width: 6em; min-height: var(--tap-lg); font-size: 1.25rem; padding: 0 10px; border-radius: var(--radius-lg); border: 2px solid var(--border-strong); background: var(--bg); color: inherit; direction: ltr; }
     /* docs/40: the guided test walk's step card, over the camera under the top bar; tap it for the next step */
+    #building-bar { width: 100%; height: 14px; margin: 8px 0; }
+    #cal-required { position: fixed; inset: 0; z-index: 40; overflow-y: auto; padding: calc(24px + env(safe-area-inset-top)) 18px 24px; background: rgba(15,23,42,.94); color: #fff; pointer-events: auto; }
+    #cal-required h2 { margin-top: 0; }
+    #cal-required #calibration h3 { display: none; }
+    /* docs/57: while scanning there is no guidance, only how much of the room is covered, silently */
+    #scan-covered { position: fixed; left: 50%; transform: translateX(-50%); top: calc(12px + env(safe-area-inset-top)); z-index: 30; margin: 0; padding: 6px 14px; border-radius: 999px; background: rgba(15,23,42,.78); color: #fff; font-size: 16px; pointer-events: none; }
+    #scan-covered[hidden] { display: none; }
+    #scan-done.ready { background: #16a34a; box-shadow: 0 0 0 6px rgba(34,197,94,.35); animation: scan-ready 1.2s ease-in-out infinite alternate; }
+    @keyframes scan-ready { to { box-shadow: 0 0 0 12px rgba(34,197,94,.15); } }
+    @media (prefers-reduced-motion: reduce) { #scan-done.ready { animation: none; } }
+    #scan-done { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(120px + env(safe-area-inset-bottom)); z-index: 30; width: auto; min-height: 56px; padding: 0 28px; font-size: 20px; pointer-events: auto; }
     #walk-card { position: fixed; left: 10px; right: 10px; top: calc(52px + env(safe-area-inset-top)); z-index: 30; background: rgba(15,23,42,.92); color: #fff;
                  border-radius: var(--radius-xl); padding: 14px 16px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
     #walk-card .count { font-size: var(--text-sm); color: #cbd5e1; }
@@ -245,6 +256,14 @@
       <div class="sighting" id="ask-sighting" hidden><img id="ask-sighting-img" alt="Where it was seen" data-i18n-alt="seen-where"><div id="ask-sighting-text" dir="auto"></div></div>
     </section>
 
+    <section class="card" id="s-building" hidden>
+      <div class="step" data-i18n="scan-building-title">Building the room</div>
+      <p id="building-text" aria-live="polite"></p>
+      <progress id="building-bar" max="1" value="0"></progress>
+      <p class="muted" data-i18n="scan-building-help">The laptop lends its graphics card to the build, so the camera is off until it ends. You can keep this page open.</p>
+      <button class="primary" id="building-done" hidden data-i18n="scan-back">Start the camera again</button>
+    </section>
+
     <section class="card" id="s-error" hidden>
       <div class="step bad" data-i18n="problem">Problem</div>
       <p id="error-text"></p>
@@ -257,6 +276,13 @@
     <canvas id="face-canvas" aria-hidden="true"></canvas>
     <div class="bar top"><span id="overlay-text" aria-live="polite">Streaming…</span><span class="front-badge" id="front-badge" hidden data-i18n="front-badge">Front camera · faces only</span><span class="rec-dot" id="rec-dot" hidden>● REC</span></div>
     <div class="bad banner" id="overlay-warn" hidden></div>
+    <button id="scan-done" class="primary" hidden data-i18n="scan-done">Done scanning</button>
+    <p id="scan-covered" hidden></p>
+    <div id="cal-required" hidden role="dialog" aria-modal="true" aria-labelledby="cal-required-title">
+      <h2 id="cal-required-title" data-i18n="cal-required-title">Once per phone: measure distance</h2>
+      <p data-i18n="cal-required-text">Basir guesses depth from the camera. Measure it once so distances are right: stand 2 metres from a flat wall, aim the camera at its middle and tap Measure. It is saved for this phone.</p>
+      <div id="cal-required-slot"></div>
+    </div>
     <canvas id="guide-canvas"></canvas>
     <div class="stage">
       <div class="sighting" id="overlay-sighting" hidden><img id="overlay-sighting-img" alt="Where it was seen" data-i18n-alt="seen-where"><div id="overlay-sighting-text" dir="auto"></div></div>
@@ -339,6 +365,16 @@
     <button class="toggle" id="mute" aria-pressed="false">Spoken answers: on</button>
     <button class="toggle" id="free" aria-pressed="false">Hands-free: off</button>
     <button class="rec" id="record" hidden>● Record</button>
+    <section id="sensor-settings">
+      <h3 data-i18n="sensors">Phone sensors</h3>
+      <p class="muted" data-i18n="sensors-help">What the phone sends with the camera. Leave them on: without the gyroscope, directions after a turn are rough.</p>
+      <button class="toggle on" id="sensor-gyro" aria-pressed="true">Gyroscope: on</button>
+      <p class="muted sensor-state" id="sensor-gyro-state" aria-live="polite"></p>
+      <button class="toggle on" id="sensor-gravity" aria-pressed="true">Gravity: on</button>
+      <p class="muted sensor-state" id="sensor-gravity-state" aria-live="polite"></p>
+      <button class="toggle on" id="sensor-motion" aria-pressed="true">Motion: on</button>
+      <p class="muted sensor-state" id="sensor-motion-state" aria-live="polite"></p>
+    </section>
     <section id="cue-settings">
       <h3 data-i18n="cues">Directions you hear and feel</h3>
       <button class="toggle" id="cue-sound" aria-pressed="true">Guidance sound: on</button>
@@ -346,6 +382,12 @@
       <button id="cue-try" data-i18n="cue-try">Try the cues</button>
       <p class="muted" id="cue-help" data-i18n="cue-help"></p>
       <p class="muted" id="cue-now" aria-live="polite"></p>
+    </section>
+    <section id="scan-settings">
+      <h3 data-i18n="scan">Scan the room</h3>
+      <p class="muted" data-i18n="scan-help">Walk slowly around the whole room once, looking at every wall, then tap Done. The laptop builds a clean 3D room from it (about 10 minutes) and finds things in it from then on.</p>
+      <button class="primary" id="scan-start" data-i18n="scan-start">Start scanning</button>
+      <p class="muted" id="scan-status" aria-live="polite"></p>
     </section>
     <section id="walk-settings">
       <h3 data-i18n="walk">Guided test walk</h3>
@@ -367,6 +409,7 @@
       <button id="front-enrol" hidden data-i18n="front-enrol">Learn my face again</button>
       <p class="muted" id="front-status" aria-live="polite"></p>
     </section>
+    <span id="calibration-home" hidden></span>
     <section id="calibration" hidden>
       <h3 data-i18n="calibrate">Calibrate distance</h3>
       <p class="muted" data-i18n="calibrate-text">Stand this far from a flat wall, aim the camera at its middle and tap Measure.</p>
@@ -397,6 +440,7 @@
   <script src="/phone/phone.js"></script>
   <script type="module" src="/phone/ask.js"></script>
   <script type="module" src="/phone/walk.js"></script>
+  <script type="module" src="/phone/scan.js"></script>
   <script type="module" src="/phone/people.js"></script>
 </body>
 </html>

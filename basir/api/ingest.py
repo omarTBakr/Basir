@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 import functools
 import json
 import logging
+import math
 from pathlib import Path
 import time
 from typing import Any
@@ -42,6 +43,7 @@ from basir.api.mapping import MapManager
 from basir.api.metrics import FRAMES_DROPPED, FRAMES_RECEIVED, QUEUE_DEPTH, WS_CONNECTIONS
 from basir.api.middleware import add_standard_middleware, get_request_id, ip_or_local_host
 from basir.api.pairing import PairingRequests
+from basir.api.posed import PosedDepthEstimator, needs_depth, pose_only
 from basir.api.protocol import DEVICE_ID, ProtocolError, decode_frame, valid_device_id
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
@@ -50,6 +52,7 @@ from basir.guidance.reacquire import LiveFrame, Target
 from basir.guidance.session import Trust, TrustLevel
 from basir.ingest.recorder import RecordedFrame, SessionRecorder, new_session_id, valid_session_id
 from basir.ingest.walks import WALK_NAME, clean_mark, load_walks
+from basir.scan.coverage import ScanCoverage
 from basir.spatial.directions import POSE_MAX_AGE_S, CurrentPose
 from basir.spatial.walked import Trail
 
@@ -62,10 +65,24 @@ logger = logging.getLogger("basir.ingest")
 
 POLICY_VIOLATION = 1008  # WebSocket close codes
 TRY_AGAIN_LATER = 1013
+BUILDING_REASON = "building the room: try again when it is ready"  # the phone shows the build's progress on this
+
+
+def rebuilding(websocket: WebSocket) -> bool:
+    """True while the GPU is lent to a map or room build. The flag lives on the Console app: a phone's socket is on
+    the phone app, whose state points to the Console (docs/57: the first scan's phone was let back in mid-build)."""
+    owner = getattr(websocket.app.state, "console", websocket.app)
+    return bool(getattr(owner.state, "rebuilding", False))
+
+
+HINT_EVERY_S = 1.0  # docs/57: the scan hint is reconsidered this often (sent only when it changed)
+SCAN_WALK = "scan"  # the recording's walk name for a room scan (session.json), docs/57
+SCAN_MIN_FRAMES = 60  # fewer and the room cannot be built: say so and build nothing
 REPLACED = 4001  # a newer, authenticated connection from the same phone took over
 TAKEOVER_TIMEOUT_S = 5.0
 AUTH_TIMEOUT_S = 10.0  # a LAN client must send its auth message this soon after connecting
 PHONE_PAGE = Path(__file__).parent / "phone"
+ROBOT_PAGE = Path(__file__).parent / "robot"  # docs/59: the robot's 10" screen
 SHARED_ASSETS = frozenset({"tokens.css", "basir-logo-dark.svg"})  # served to phones from static/ (docs/50)
 JPEG_MAGIC = b"\xff\xd8"
 
@@ -93,12 +110,45 @@ class IngestState:
     # colour-only phones (docs/32): makes a ColourOnlyEstimator(device, session, sink); None = such frames get none
     estimate: Callable[[str, str, Callable[[QueuedFrame, str, str], None]], ColourOnlyEstimator] | None = None
     estimators: dict[str, ColourOnlyEstimator] = field(default_factory=dict)  # by device, while connected
+    # docs/59: frames with a pose and no depth (the robot's LiDAR-map pose): makes a PosedDepthEstimator(device,
+    # session, sink, session_of); None = such frames go on as they are
+    posed: Callable[..., PosedDepthEstimator] | None = None
+    posed_estimators: dict[str, PosedDepthEstimator] = field(default_factory=dict)  # by device, while connected
     calibrations: dict[str, asyncio.Task[None]] = field(default_factory=dict)  # a running distance calibration
     lifetime: Any = None  # basir.people.lifetime.SessionLifetime: phone session roots and their end (docs/41)
     people: Any = None  # basir.people.service.PeopleService, when people are on (docs/41)
     teach: Any = None  # basir.teach.service.TeachService: objects Basir is not sure about (docs/42)
     blur_recordings: bool = True  # docs/48: faces blurred in a recording once it stops
     blurring: set[asyncio.Task[Any]] = field(default_factory=set)
+    # docs/57: (device, recording folder, frames) -> minutes the room build takes; starts it once the phone is gone
+    on_scan: Callable[[str, Path, int], float] | None = None
+    scan_grace_s: float = 60.0  # a scan whose phone left is built if it does not come back within this
+    scan_waits: dict[str, asyncio.Task[Any]] = field(default_factory=dict)  # by device
+    coverage: dict[str, ScanCoverage] = field(default_factory=dict)  # docs/57: a scanning phone's guidance, by device
+
+    def end_scan(self, device: str, root: Path, frames: int) -> tuple[str, float]:
+        """A room scan ended (Done, Stop, or its phone gone): build the room, or say it is too short (docs/57)."""
+        if frames < SCAN_MIN_FRAMES or self.on_scan is None:
+            logger.info("Room scan of %s: %d frames, too short to build", device, frames)
+            self._blur_later(root)
+            return "too_short", 0.0
+        logger.info("Room scan of %s ended with %d frames: building the room", device, frames)
+        return "building", self.on_scan(device, root, frames)
+
+    def scan_left(self, device: str, root: Path, frames: int) -> None:
+        """The scanning phone disconnected: build its scan unless it resumes within `scan_grace_s`."""
+
+        async def wait() -> None:
+            await asyncio.sleep(self.scan_grace_s)
+            self.scan_waits.pop(device, None)
+            current = self.recordings.get(device)
+            if current is not None and current.root == root:
+                return  # it came back and goes on scanning
+            self.end_scan(device, root, frames)
+
+        if (old := self.scan_waits.pop(device, None)) is not None:
+            old.cancel()
+        self.scan_waits[device] = asyncio.create_task(wait())
 
     def current_pose(self, device: str | None = None, max_age_s: float = POSE_MAX_AGE_S) -> CurrentPose | None:
         """`device`'s latest pose, or (no device) the most recent of any phone; None if older than `max_age_s`, or
@@ -118,6 +168,11 @@ class IngestState:
         """True while `device` streams colour only and its tracker has lost its place for `LOST_POSE_S`."""
         lost = getattr(self.estimators.get(device), "lost_since", None)
         return lost is not None and time.time() - lost > LOST_POSE_S
+
+    def scanning(self, device: str) -> bool:
+        """True while `device` records a room scan: no guidance then, only detection and the scan (docs/57)."""
+        recorder = self.recordings.get(device)
+        return recorder is not None and recorder.walk == SCAN_WALK
 
     def needs_sensors(self, device: str) -> bool:
         """True when `device` streams colour only and says its motion sensors are off: guidance needs them for an
@@ -152,12 +207,13 @@ class IngestState:
 
         return trust
 
-    def stop_recording(self, device: str) -> dict[str, Any] | None:
+    def stop_recording(self, device: str, blur: bool = True) -> dict[str, Any] | None:
         recorder = self.recordings.pop(device, None)
         if recorder is None:
             return None
         status = recorder.close()
-        self._blur_later(recorder.root)
+        if blur:  # a room scan is blurred after its build: the build has the GPU first (docs/57)
+            self._blur_later(recorder.root)
         return status
 
     def _blur_later(self, folder: Path) -> None:
@@ -207,6 +263,7 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
 
     app.include_router(guide_phone_router)
     app.mount("/phone", RevalidatedStaticFiles(directory=PHONE_PAGE), name="phone")
+    app.mount("/robot", RevalidatedStaticFiles(directory=ROBOT_PAGE, html=True), name="robot")
     app.mount("/static/ask", RevalidatedStaticFiles(directory=PHONE_PAGE.parent / "static" / "ask"), name="ask-assets")
 
     @app.get("/static/{name}", include_in_schema=False)
@@ -223,6 +280,13 @@ def create_ingest_app(console: FastAPI) -> FastAPI:
         if state is not None and request.client:
             state.pairing.seen(request.client.host)
         return FileResponse(PHONE_PAGE / "index.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/build")
+    def build_status() -> dict[str, Any]:
+        """The room build's progress for the phone's waiting page (docs/57): no token, it says nothing private."""
+        from basir.api.ui import build_progress
+
+        return build_progress(console) or {"state": "none", "percent": 0.0, "line": ""}
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -308,6 +372,9 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
     if state is None:
         await websocket.close(TRY_AGAIN_LATER, "server is starting")
         return
+    if rebuilding(websocket):  # the GPU is lent to the map rebuild (docs/54)
+        await websocket.close(TRY_AGAIN_LATER, BUILDING_REASON)
+        return
     verified = getattr(websocket.app.state, "require_token", False)
     if verified and not await _authenticate(websocket, state, device_id):
         return
@@ -341,8 +408,12 @@ async def stream(websocket: WebSocket, device_id: str) -> None:
         state.maps.disconnected(device_id)  # map evicted after MAP_IDLE_TTL_S
         if state.lifetime is not None:  # the session ends unless the phone is back within the grace period
             state.lifetime.disconnected(device_id)
-        if (stopped := state.stop_recording(device_id)) is not None:  # the phone resumes it on reconnect
+        scan = state.recordings.get(device_id)
+        scan_root = scan.root if scan is not None and scan.walk == SCAN_WALK else None
+        if (stopped := state.stop_recording(device_id, blur=scan_root is None)) is not None:  # resumed on reconnect
             logger.info("Recording %s paused at %d frames (disconnected)", device_id, stopped["frames"])
+            if scan_root is not None:  # docs/57: built if the phone does not come back to it
+                state.scan_left(device_id, scan_root, int(stopped["frames"]))
         session.closed.set()
         with suppress(KeyError):
             QUEUE_DEPTH.remove(device_id)
@@ -401,7 +472,10 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     root = lifetime.base(device) if lifetime is not None else memory_session
     estimator: ColourOnlyEstimator | None = None
     estimator_task: asyncio.Task[None] | None = None
+    posed: PosedDepthEstimator | None = None
+    posed_task: asyncio.Task[None] | None = None
     origins = OriginSessions(memory_session)  # an AR restart (new origin) gets its own memory session
+    hint_at, last_progress = 0.0, None
     try:
         while True:
             message = await websocket.receive()
@@ -429,6 +503,11 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                 if estimator_task is not None:
                     await _cancel_and_wait(estimator_task)
                 estimator, estimator_task = None, None
+                if posed is not None and state.posed_estimators.get(device) is posed:
+                    del state.posed_estimators[device]
+                if posed_task is not None:
+                    await _cancel_and_wait(posed_task)
+                posed, posed_task = None, None
             if header.camera == "front":  # docs/42: the selfie camera is for faces only, never mapped or recorded
                 front = _front_frame(state, device, QueuedFrame(device, header, jpeg, time.perf_counter()))
                 if state.people is not None:
@@ -448,8 +527,30 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                         header.depth,
                         header.gravity,
                         header.rotation,
+                        header.accel,
                     )
                 )
+            if (coverage := state.coverage.get(device)) is not None:  # docs/57: how much of the room is covered
+                if recorder is None or recorder.walk != SCAN_WALK:
+                    state.coverage.pop(device, None)
+                else:
+                    try:
+                        coverage.look(header.timestamp, header.rotation, header.gravity)
+                        if estimator is not None and estimator.lost_since is not None:
+                            coverage.tracked(header.timestamp, None)
+                        if header.timestamp - hint_at >= HINT_EVERY_S:
+                            hint_at = header.timestamp
+                            # no guidance while scanning: the phone only hears how much is covered, silently (the
+                            # full hint, where to point next, is for a robot: GET /api/scan/{device}/hint)
+                            hint = coverage.hint(header.timestamp)
+                            progress = {"type": "scan_progress", "covered": hint["covered"], "ready": hint["ready"]}
+                            if progress != last_progress:
+                                last_progress = progress
+                                await websocket.send_text(json.dumps(progress))
+                    except (WebSocketDisconnect, RuntimeError):
+                        raise
+                    except Exception:  # the coverage count must never end the stream
+                        logger.exception("Scan coverage of %s failed on one frame", device)
             if needs_estimate(frame) and state.estimate is not None:
                 if estimator is None:
                     sink = functools.partial(_fan_out, state)
@@ -460,6 +561,19 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
                     state.estimators[device] = estimator
                     estimator_task = asyncio.create_task(estimator.run())
                 estimator.offer(frame)
+            elif needs_depth(frame) and state.posed is not None:
+                if posed is None:
+                    posed = state.posed(device, memory_session, functools.partial(_fan_out, state), origins.session)
+                    owner = getattr(websocket.app.state, "console", websocket.app)
+                    if (scales := getattr(owner.state, "depth_scales", None)) is not None:
+                        posed.on_scale = functools.partial(_save_lidar_scale, scales, device)
+                    state.posed_estimators[device] = posed
+                    posed_task = asyncio.create_task(posed.run())
+                posed.offer(frame)  # depth for the newest, at most estimate_hz; this one goes on for its pose
+                for reply in posed.take_replies():  # docs/61: obstacles below the LiDAR plane, LiDAR depth scale
+                    await websocket.send_text(json.dumps(reply))
+                in_session = origins.session(header.world)
+                _fan_out(state, pose_only(frame), header.world or in_session, in_session)
             else:
                 in_session = origins.session(header.world)
                 _fan_out(state, frame, header.world or in_session, in_session)
@@ -472,8 +586,12 @@ async def _receive_frames(websocket: WebSocket, state: IngestState, session: Dev
     finally:
         if estimator is not None and state.estimators.get(device) is estimator:  # before the await: see stream()
             del state.estimators[device]
+        if posed is not None and state.posed_estimators.get(device) is posed:
+            del state.posed_estimators[device]
         if estimator_task is not None:
             await _cancel_and_wait(estimator_task)
+        if posed_task is not None:
+            await _cancel_and_wait(posed_task)
 
 
 async def _cancel_and_wait(task: asyncio.Task[Any]) -> None:
@@ -552,9 +670,12 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
     `session`: the memory session its keyframes go to (an estimated frame's tracking segment has its own)."""
     header = frame.header
     gyro = header.pose_source == "gyro"  # a tracking drop bridged by the gyroscope: guidance only (docs/39)
-    if not gyro:
+    # docs/55: a colour-only frame tracked without depth of its own: a real pose (trail, recording, guidance), but
+    # the map and memory keep to the frames with depth, as before
+    pose_only = gyro or header.pose_source == "track"
+    if not pose_only:
         state.maps.submit(frame, world, session if header.estimated and session != world else None)
-    if state.memory is not None and not gyro:
+    if state.memory is not None and not pose_only:
         state.memory.offer(
             frame.device,
             session,
@@ -579,13 +700,15 @@ def _fan_out(state: IngestState, frame: QueuedFrame, world: str, session: str) -
         )
         if not gyro:
             state.trails.setdefault(frame.device, Trail()).add(world, session, state.poses[frame.device].pose[:3, 3])
+            if header.estimated and (coverage := state.coverage.get(frame.device)) is not None:
+                coverage.tracked(header.timestamp, state.poses[frame.device].pose[:3, 3], header.up)
         if (recorder := state.recordings.get(frame.device)) is not None and header.estimated and not gyro:
             recorder.estimated(header.timestamp, session, header.pose, header.intrinsics, header.up)
         if state.guidance is not None:
             state.guidance.submit(frame, world, session)
     if state.people is not None:  # docs/41: faces in view, at most PEOPLE_CHECK_HZ
         state.people.offer(frame.device, session, frame, world)
-    if state.teach is not None and header.pose_source != "gyro":  # docs/42: objects Basir cannot name
+    if state.teach is not None and not pose_only:  # docs/42: objects Basir cannot name
         state.teach.offer(frame.device, session, frame, world)
 
 
@@ -638,6 +761,8 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
 
     `{"type": "record", "on": bool, "session"?: id, "walk"?: name}`: start (or resume that session) / stop
     recording, optionally of a guided test walk; answered with `{"type": "recording", ...}` (`SessionRecorder.status`).
+    `{"type": "scan", "on": bool}`: the room scan (docs/57): start recording the walk, or end it and build the room
+    (`{"type": "scan", "state": "building", "minutes"}`, then the socket is closed: the build takes the GPU).
     `{"type": "walks"}`: the guided test walks (docs/40), answered with `{"type": "walks", "walks": [...]}`.
     `{"type": "mark", "step", "kind", ...}`: a guided walk moved to a step; into the recording's marks.jsonl,
     answered with `{"type": "marked", "step", "recording": bool}`.
@@ -672,14 +797,45 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
         )
         return
     device, kind = session.device, body.get("type")
+    if kind in ("scan", "record") and body.get("on") and rebuilding(websocket):  # docs/57: nothing over a build
+        why = "the room is being built: wait until it ends"
+        reply_type = "scan" if kind == "scan" else "recording"
+        await websocket.send_text(json.dumps({"type": reply_type, "state": "error", "on": False, "error": why}))
+        return
+    # a robot sending map poses is not a colour-only phone: its first few frames before SLAM had a pose must not make
+    # it look uncalibrated (docs/59; its depth scale comes from its LiDAR)
+    unmeasured = device not in state.posed_estimators and not getattr(state.estimators.get(device), "calibrated", True)
+    if kind in ("scan", "record") and body.get("on") and unmeasured:  # docs/57: calibrate once, first
+        reply_type = "scan" if kind == "scan" else "recording"
+        why = "calibrate this phone's distance first (once per phone)"
+        reply = {"type": reply_type, "state": "error", "on": False, "error": why, "calibrate": True}
+        await websocket.send_text(json.dumps(reply))
+        return
     if kind == "status":
-        keys = ("battery", "charging", "pressure", "fps_target", "mode", "skipped", "rotation_source", "sensors")
+        keys = (
+            "battery",
+            "charging",
+            "pressure",
+            "fps_target",
+            "fps_sent",
+            "encode_ms",
+            "encoder",
+            "mode",
+            "skipped",
+            "rotation_source",
+            "sensors",
+        )
         session.client_status = {k: body[k] for k in keys if k in body} | {"at": time.time()}
         if isinstance(body.get("rotation_source"), str):
             state.rotation_sources[device] = body["rotation_source"]
         estimator = state.estimators.get(device)
         sensors = body.get("sensors")
-        if estimator is not None and body.get("rotation_source") == "none" and isinstance(sensors, dict):
+        turned_off = [str(n) for n in sensors.get("off", [])][:3] if isinstance(sensors, dict) else []
+        if estimator is not None and turned_off:  # the user's choice in Settings → Phone sensors
+            logger.info("Phone %s: sensors turned off in its Settings: %s", device, ", ".join(turned_off))
+        if estimator is not None and body.get("rotation_source") == "none" and "gyro" in turned_off:
+            pass  # said above: off by the user, not a missing permission
+        elif estimator is not None and body.get("rotation_source") == "none" and isinstance(sensors, dict):
             # docs/38: the 2026-12-10 19:10 walk sent no gyroscope or gravity at all, and directions across every
             # tracking drop were guesses. Say why, once per status, so the next walk's log shows the cause.
             logger.warning(
@@ -694,23 +850,34 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             )
         if estimator is not None:  # one line per 10 s: the next recorded walk shows why frames were few or lost
             stats = estimator.stats()
+            received, located = estimator.rates()
             logger.info(
-                "Phone %s status: %s fps target, %s frames skipped on the phone, rotation from %s; tracker segment %s,"
-                " lost for %.1f s, new anchors turned by %s",
+                "Phone %s status: %s fps target, %s sent (JPEG %s ms on the %s), %s received, %s located,"
+                " %s frames skipped on the phone, rotation from %s; tracker segment %s, lost for %.1f s,"
+                " new anchors turned by %s",
                 device,
                 body.get("fps_target"),
+                body.get("fps_sent"),
+                body.get("encode_ms"),
+                body.get("encoder", "page"),
+                received,
+                located,
                 body.get("skipped"),
                 body.get("rotation_source"),
                 stats["segment"],
                 stats["lost_for_s"],
                 stats["turns"],
             )
+    elif kind == "record" and not body.get("on") and getattr(state.recordings.get(device), "walk", None) == SCAN_WALK:
+        await _scan(websocket, state, device, False)  # docs/57: stopping a room scan ends it: the room is built
     elif kind == "record":
         if body.get("on"):
             reply = await _start_recording(state, device, body.get("session"), body.get("walk"))
         else:
             reply = state.stop_recording(device) or {"type": "recording", "on": False}
         await websocket.send_text(json.dumps(reply))
+    elif kind == "scan":
+        await _scan(websocket, state, device, bool(body.get("on")))
     elif kind == "walks":
         try:
             walks = [w.model_dump(exclude_none=True) for w in await asyncio.to_thread(load_walks)]
@@ -744,6 +911,34 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             )
             return
         await websocket.send_text(json.dumps(reply))
+    elif kind == "locate":
+        # docs/61: the robot's "take me to it": the remembered object, in the robot's map frame, answered with
+        # {"type": "located", "q", "found", "position"?, "label"?, "message"}
+        await websocket.send_text(
+            json.dumps(await _locate_for_robot(websocket, state, device, body.get("q"), sure=body.get("sure") is True))
+        )
+    elif kind == "search_look":
+        # docs/61: a stop of the robot's search, its views' pictures; answered with {"type": "search_look", "q",
+        # "found", "position"?, "label"?, "scores": [[x, y, bearing, score], ...]}
+        await websocket.send_text(json.dumps(await _search_look(websocket, state, device, body)))
+    elif kind == "lidar_scale":
+        # docs/61: the robot's LiDAR points projected into its image, `points` = [[u, v, z], ...]; measured on the
+        # next estimated frame, answered with {"type": "lidar_scale", "ok", "scale", "why"} after it
+        posed = state.posed_estimators.get(device)
+        points, size = body.get("points"), body.get("image_size")
+        if posed is None:
+            await websocket.send_text(json.dumps({"type": "lidar_scale", "ok": False, "why": "no posed frames yet"}))
+            return
+        try:
+            array = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+            width, height = (int(v) for v in size or ())
+            if not (0 < len(array) <= 2000 and width > 0 and height > 0):
+                raise ValueError("size")
+        except (TypeError, ValueError):
+            why = "'points' must be up to 2000 [u, v, z] and 'image_size' [width, height]"
+            await websocket.send_text(json.dumps({"type": "lidar_scale", "ok": False, "why": why}))
+            return
+        posed.measure_lidar(array, (width, height))
     elif kind == "calibration_status":
         estimator = state.estimators.get(device)
         scale = estimator.depth_scale if estimator is not None and estimator.depth_scale != 1.0 else None
@@ -751,9 +946,10 @@ async def _control(websocket: WebSocket, state: IngestState, session: DeviceSess
             owner = getattr(websocket.app.state, "console", websocket.app)
             if (scales := getattr(owner.state, "depth_scales", None)) is not None:
                 scale = scales.get(device)
-        await websocket.send_text(
-            json.dumps({"type": "calibration", "ok": scale is not None, "scale": scale, "why": ""})
-        )
+        # docs/57: `required` = this phone must calibrate before anything it streams is kept
+        required = estimator is not None and not estimator.calibrated
+        reply = {"type": "calibration", "ok": scale is not None, "scale": scale, "why": "", "required": required}
+        await websocket.send_text(json.dumps(reply))
     elif kind == "record_status":
         recorder = state.recordings.get(device)
         await websocket.send_text(json.dumps(recorder.status() if recorder else {"type": "recording", "on": False}))
@@ -821,6 +1017,291 @@ async def _people_list(state: IngestState, device: str) -> dict[str, Any]:
     }
 
 
+async def _locate_for_robot(
+    websocket: WebSocket, state: IngestState, device: str, q: Any, sure: bool = False
+) -> dict[str, Any]:
+
+    if not isinstance(q, str) or not q.strip() or len(q) > 200:
+        return {"type": "located", "q": q, "found": False, "message": "'q' must name a thing"}
+    owner = getattr(websocket.app.state, "console", websocket.app)
+    locator = getattr(getattr(owner.state, "ask", None), "locator", None)
+    if locator is None or not hasattr(locator, "find"):
+        return {"type": "located", "q": q, "found": False, "message": "the memory is not running"}
+    settings = getattr(owner.state, "settings", None)
+    home_world = getattr(settings, "home_world", "home")
+    room = await _robot_room_object(locator, device, q, home_world)
+    if room is not None:
+        return room
+    result, goal = await _live_goal(locator, state, device, q, home_world, sure=sure)
+    if goal is None:
+        why = result.message if result.status != "found" else "I remember it, but not on the robot's map."
+        return {"type": "located", "q": q, "found": False, "message": why}
+    position, sighting = goal
+    return {
+        "type": "located",
+        "q": q,
+        "found": True,
+        "position": [round(v, 3) for v in position],
+        "label": result.phrase_en or q,
+        "seen": getattr(sighting, "seen", ""),
+        "from": _seen_from(sighting, home_world),
+        "message": result.message,
+    }
+
+
+UNSURE_CHECKS = ("unsure", "no_match")  # the picture check did not confirm the find (basir.memory.locator)
+
+
+async def _live_goal(
+    locator: Any,
+    state: IngestState,
+    device: str,
+    q: str,
+    home_world: str,
+    sure: bool = False,
+    since_s: float | None = None,
+) -> tuple[Any, Any]:
+    """The locator's answer and, from its sightings, where the robot should drive (None: not on its map).
+
+    `sure`: only a find the picture check did not doubt. A search keeps looking rather than drive to a doubtful one:
+    in the Gazebo home the first unsure "red ball" was 2.3 m from the ball (2026-12-23). `since_s`: only what was
+    seen in that many last seconds (a search stop's own views)."""
+    from basir.api.posed import robot_goal
+
+    if since_s is None:
+        result = await locator.find(q.strip(), from_device=device)
+    else:
+        result = await locator.find(q.strip(), since_minutes=since_s / 60, from_device=device)
+    if sure and getattr(result, "checked", "") in UNSURE_CHECKS:
+        return result, None
+    current = state.poses.get(device)
+    return result, robot_goal(result.sightings, device, current.world if current else None, home_world)
+
+
+def _seen_from(sighting: Any, home_world: str) -> list[float] | None:
+    """Where the camera stood for a sighting in the robot's map (the robot triangulates with it, docs/61)."""
+    where = getattr(sighting, "seen_from", None)
+    if where is None or getattr(sighting, "world", None) == home_world or len(where) < 3:
+        return None
+    return [round(float(v), 3) for v in where[:3]]
+
+
+SEARCH_MAX_VIEWS = 8
+SEARCH_MAX_JPEG = 400_000  # base64 characters per view
+
+
+def _search_views(raw: Any) -> list[tuple[float, float, float, bytes]] | None:
+    """A `search_look`'s views as (x, y, bearing, jpeg), or None when the body is wrong."""
+    import base64
+    import binascii
+
+    if not isinstance(raw, list) or not 0 < len(raw) <= SEARCH_MAX_VIEWS:
+        return None
+    views = []
+    for v in raw:
+        if not isinstance(v, dict) or not isinstance(v.get("jpeg"), str) or len(v["jpeg"]) > SEARCH_MAX_JPEG:
+            return None
+        try:
+            x, y, bearing = (float(v[k]) for k in ("x", "y", "bearing"))
+            jpeg = base64.b64decode(v["jpeg"], validate=True)
+        except (KeyError, TypeError, ValueError, binascii.Error):
+            return None
+        if not all(math.isfinite(n) for n in (x, y, bearing)) or not jpeg.startswith(b"\xff\xd8"):
+            return None
+        views.append((x, y, bearing, jpeg))
+    return views
+
+
+SEARCH_HFOV_DEG = 78.0  # the robot camera's, when a search_look does not say
+
+
+async def _seen_in_views(
+    locator: Any, views: list[tuple[float, float, float, bytes]], phrase: str, hfov_deg: float
+) -> tuple[str, list[float]] | None:
+    """docs/61: the thing in one of a search stop's own pictures, as (label, [x, y, bearing] of the ray to it).
+
+    The memory keeps only some of the robot's frames as keyframes (2-17 a minute in Gazebo), so a stop could miss
+    what its pictures showed. Detection runs on every view; the picture check must pick one (a doubtful find costs
+    a drive to it). Only a bearing: the robot's map gives the distance, two bearings the place."""
+    import cv2
+
+    from basir.memory import describe as dsc
+
+    perception = getattr(locator, "perception", None)
+    if perception is None or not hasattr(perception, "detect"):
+        return None
+    try:
+        found = await perception.detect([v[3] for v in views], phrase)
+    except Exception as e:  # the search goes on by its views
+        logger.warning("Robot search: detecting %r failed: %s", phrase, e)
+        return None
+    det_min = float(getattr(locator, "det_min", 0.35))
+    best: list[tuple[float, int, list[float]]] = []
+    for i, boxes in enumerate(found):
+        ok = [b for b in boxes or [] if float(b.get("score", 0.0)) >= det_min]
+        if ok:
+            b = max(ok, key=lambda b: float(b["score"]))
+            best.append((float(b["score"]), i, [float(v) for v in b["box"]]))
+    if not best:
+        return None
+    best.sort(reverse=True)
+    reranker = getattr(locator, "reranker", None)
+    if reranker is None:  # no picture check: only a sure detection
+        if best[0][0] < float(getattr(locator, "confident", 0.6)):
+            return None
+        chosen = best[0]
+    else:
+        pool = best[: int(getattr(reranker, "top", 4))]
+        crops = []
+        for _, i, box in pool:
+            image = cv2.imdecode(np.frombuffer(views[i][3], np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                return None
+            crops.append(dsc.crop(image, box))
+        verdict = await reranker.choose(crops, phrase)
+        logger.info(
+            "Robot search: picture check %r over %d views: %s %s (%s)",
+            phrase,
+            len(pool),
+            verdict.outcome,
+            verdict.pick,
+            verdict.why,
+        )
+        if verdict.outcome != "pick" or verdict.pick is None or not 0 <= verdict.pick < len(pool):
+            return None
+        chosen = pool[verdict.pick]
+    _, i, box = chosen
+    image = cv2.imdecode(np.frombuffer(views[i][3], np.uint8), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        return None
+    width = image.shape[1]
+    fx = (width / 2) / math.tan(math.radians(hfov_deg) / 2)
+    x, y, bearing, _ = views[i]
+    off = math.atan(((box[0] + box[2]) / 2 - width / 2) / fx)  # right of centre is clockwise: yaw goes down
+    turned = math.atan2(math.sin(bearing - off), math.cos(bearing - off))
+    return phrase, [round(x, 3), round(y, 3), round(turned, 4)]
+
+
+async def _search_look(websocket: WebSocket, state: IngestState, device: str, body: dict[str, Any]) -> dict[str, Any]:
+    """docs/61: one stop of the robot's search. Is the thing in one of the stop's pictures (`_seen_in_views`; the
+    memory's keyframes since the stop began only when there is no detector)? If not, how much each view looked
+    like it (SigLIP 2, picture against "a photo of a <thing>"), so the robot goes on towards the most alike."""
+    q = body.get("q")
+    reply: dict[str, Any] = {"type": "search_look", "q": q, "found": False, "scores": []}
+    views = _search_views(body.get("views"))
+    since = body.get("since_s", 30.0)  # the stop's own views only, not an old place remembered
+    since_s = (
+        min(120.0, max(5.0, float(since))) if isinstance(since, int | float) and not isinstance(since, bool) else 30.0
+    )
+    if not isinstance(q, str) or not q.strip() or len(q) > 200 or views is None:
+        return reply | {"message": f"'q' must name a thing and 'views' be 1 to {SEARCH_MAX_VIEWS} pictures"}
+    owner = getattr(websocket.app.state, "console", websocket.app)
+    locator = getattr(getattr(owner.state, "ask", None), "locator", None)
+    if locator is None or not hasattr(locator, "find"):
+        return reply | {"message": "the memory is not running"}
+    home_world = getattr(getattr(owner.state, "settings", None), "home_world", "home")
+    hfov = body.get("hfov_deg", SEARCH_HFOV_DEG)
+    hfov_deg = (
+        min(150.0, max(30.0, float(hfov)))
+        if isinstance(hfov, int | float) and not isinstance(hfov, bool) and math.isfinite(hfov)
+        else SEARCH_HFOV_DEG
+    )
+    seen = await _seen_in_views(locator, views, q.strip(), hfov_deg)
+    if seen is not None:  # every picture of the stop, not only those the memory kept as keyframes
+        label, ray = seen
+        logger.info("Robot %s search: saw the %s, bearing %.2f from %s", device, label, ray[2], ray[:2])
+        return reply | {"found": True, "label": label, "ray": ray, "seen": "just now"}
+    result, goal = None, None
+    # the memory only when no detector ran on the pictures: its keyframes are some of the same pictures, and asking
+    # again gave the picture check a second chance to be wrong (Gazebo's red ball taken for an umbrella, 2026-12-23)
+    if not hasattr(getattr(locator, "perception", None), "detect"):
+        try:
+            result, goal = await _live_goal(locator, state, device, q, home_world, sure=True, since_s=since_s)
+        except Exception as e:  # the search goes on by its views
+            logger.warning("Robot search: locating %r failed: %s", q, e)
+    if goal is not None:
+        position, sighting = goal
+        label = getattr(result, "phrase_en", "") or q
+        logger.info("Robot %s search: saw the %s at %s", device, label, [round(v, 2) for v in position])
+        return reply | {
+            "found": True,
+            "position": [round(float(v), 3) for v in position],
+            "label": label,
+            "seen": getattr(sighting, "seen", ""),
+            "from": _seen_from(sighting, home_world),
+        }
+    perception = getattr(locator, "perception", None)
+    if perception is None:
+        return reply | {"message": "no picture model"}
+    phrase = (getattr(result, "phrase_en", "") or q).strip()
+    try:
+        images = np.asarray(await perception.embed_images([v[3] for v in views]), dtype=np.float64)
+        text = np.asarray(await perception.embed_text([f"a photo of a {phrase}"]), dtype=np.float64)[0]
+    except Exception as e:
+        logger.warning("Robot search: scoring views failed: %s", e)
+        return reply | {"message": "could not score the views"}
+    images /= np.linalg.norm(images, axis=1, keepdims=True) + 1e-9
+    text /= np.linalg.norm(text) + 1e-9
+    scores = images @ text
+    reply["scores"] = [
+        [round(x, 3), round(y, 3), round(b, 3), round(float(s), 4)]
+        for (x, y, b, _), s in zip(views, scores, strict=True)
+    ]
+    logger.info("Robot %s search for %r: view scores %s", device, phrase, [round(float(s), 3) for s in scores])
+    return reply
+
+
+async def _robot_room_object(locator: Any, device: str, q: str, home_world: str) -> dict[str, Any] | None:
+    """docs/61: the object of that name in the room built from this robot's own scan, as a `located` reply in its
+    map's frame; None when the room is someone else's or has no such object.
+
+    The locator searches a device's own world, and the robot lives in robot-map, so it never offered the robot the
+    room built from its scan: objects merged over several views. In the Gazebo home that object was 0.2 m from the
+    truth, the live sighting the locator gave instead 1.7 m (2026-12-22)."""
+    from basir.memory.locator import matching_labels
+    from basir.memory.store_sessions import SCAN_PREFIX
+    from basir.rebuild.walk import POSED_TO_ROOM
+
+    store = getattr(locator, "store", None)
+    if store is None or not hasattr(store, "world_sessions"):
+        return None
+    try:
+        sessions = await store.world_sessions(home_world, SCAN_PREFIX)
+        if not any(s.startswith(f"{SCAN_PREFIX}{device}_") for s in sessions):
+            return None
+        english = q.strip().lower()
+        labels = {english, *matching_labels(english, list(getattr(locator, "nouns", []) or []))}
+        found = [
+            o
+            for o in await store.objects(world=home_world, limit=1000)
+            if o.xyz is not None and ((o.label or "").lower() in labels or (o.name or "").lower() in labels)
+        ]
+    except Exception as e:  # a database hiccup: the locator still answers
+        logger.warning("Robot room lookup failed: %s", e)
+        return None
+    if not found:
+        return None
+    best = max(found, key=lambda o: (o.sightings, o.last_seen))
+    position = np.linalg.inv(POSED_TO_ROOM) @ np.array([*best.xyz[:3], 1.0])
+    return {
+        "type": "located",
+        "q": q,
+        "found": True,
+        "position": [round(float(v), 3) for v in position[:3]],
+        "label": best.name or best.label,
+        "seen": "in the scanned room",
+        "message": f"The {best.name or best.label} in the room the robot scanned.",
+    }
+
+
+def _save_lidar_scale(scales: Any, device: str, scale: float) -> None:
+    """docs/61: the robot's depth scale, measured against its LiDAR; kept like a phone's calibration."""
+    try:
+        scales.set(device, scale, 0.0)
+    except OSError as e:
+        logger.warning("Could not save the LiDAR depth scale of %s: %s", device, e)
+
+
 async def _calibrate(
     websocket: WebSocket, state: IngestState, device: str, estimator: ColourOnlyEstimator, distance: float
 ) -> None:
@@ -843,7 +1324,44 @@ async def _calibrate(
         state.calibrations.pop(device, None)
 
 
+async def _scan(websocket: WebSocket, state: IngestState, device: str, on: bool) -> None:
+    """The room scan (docs/57): a recording named "scan"; when it ends, the room is built from it."""
+    if on:
+        current = state.recordings.get(device)
+        if current is not None and current.walk != SCAN_WALK:
+            reply: dict[str, Any] = {"type": "scan", "state": "error", "error": "stop the recording first"}
+        elif state.on_scan is None:
+            reply = {"type": "scan", "state": "error", "error": "this server cannot build a room"}
+        else:
+            status = await _start_recording(state, device, None, SCAN_WALK)
+            reply = {"type": "scan", "state": "error", "error": status["error"]} if status.get("error") else {}
+            if not reply:
+                reply = {"type": "scan", "state": "scanning", "folder": status["folder"]}
+                state.coverage.setdefault(device, ScanCoverage())  # kept when a scan resumes after a drop
+                if state.guidance is not None:  # no guidance while scanning: it would talk over Basir
+                    state.guidance.stop(device, "scanning the room")
+                await websocket.send_text(json.dumps(status))  # the record button and REC dot follow it too
+        await websocket.send_text(json.dumps(reply))
+        return
+    recorder = state.recordings.get(device)
+    if recorder is None or recorder.walk != SCAN_WALK:
+        await websocket.send_text(json.dumps({"type": "scan", "state": "error", "error": "not scanning"}))
+        return
+    status = state.stop_recording(device, blur=False) or {}
+    frames = int(status.get("frames", 0))
+    outcome, minutes = state.end_scan(device, recorder.root, frames)  # before any send: the phone may be closing
+    with suppress(Exception):  # Stop closes the phone's socket right after its message
+        await websocket.send_text(json.dumps(status))
+        if outcome == "too_short":
+            await websocket.send_text(json.dumps({"type": "scan", "state": "too_short", "frames": frames}))
+            return
+        await websocket.send_text(json.dumps({"type": "scan", "state": "building", "minutes": round(minutes)}))
+        await websocket.close(TRY_AGAIN_LATER, BUILDING_REASON)
+
+
 async def _start_recording(state: IngestState, device: str, session_id: Any, walk: Any = None) -> dict[str, Any]:
+    if (waiting := state.scan_waits.pop(device, None)) is not None:  # docs/57: the scanning phone is back
+        waiting.cancel()
     if (current := state.recordings.get(device)) is not None:
         return current.status()
     if state.datasets_dir is None:

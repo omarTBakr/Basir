@@ -29,6 +29,9 @@ class AskGuide:
         pose = self.poses.current_pose(session.device)
         if pose is None:
             return  # no posed phone right now: the one-off answer is all there is
+        scanning = getattr(self.poses, "scanning", None)
+        if scanning is not None and scanning(pose.device):
+            return  # docs/57: no guidance while the room is scanned; the spoken answer is all there is
         needs = getattr(self.poses, "needs_sensors", None)
         if needs is not None and needs(pose.device):
             # docs/39: an exact arrow needs the gyroscope; without it the phone shows how to turn the sensors on

@@ -133,7 +133,7 @@ Results on fr1_room: computer monitor (0.91), keyboard (0.79), teddy bear (0.94)
 ## 6. Try it
 
 ```
-scripts/stack.sh up --voice                      # Postgres with pgvector, Gemma, speech
+scripts/stack.sh up --voice                      # Postgres with pgvector, speech (Gemma: add --local-llm)
 uv run python scripts/remember.py fr1/room --ask "computer monitor" --ask chair   # replay a dataset into memory
 uv run python scripts/serve.py                   # then ask on the phone or in the Ask tab
 ```

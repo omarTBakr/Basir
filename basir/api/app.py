@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from basir import __version__
 from basir.api import ask, devices_page, guide, ingest, mapping, metrics, objects, people, ui, viewer
 from basir.api import memory as memory_api
+from basir.api import review as review_api
 from basir.api.airflow_view import AirflowView
 from basir.api.batcher import Batcher
 from basir.api.devices import DeviceRegistry
@@ -40,18 +41,22 @@ from basir.api.memory import SightingLinks, render_sighting
 from basir.api.middleware import LOOPBACK_HOSTS, TEST_HOSTS, add_standard_middleware
 from basir.api.mlflow_view import MLflowView
 from basir.api.pairing import PairingRequests
+from basir.api.posed import PosedDepthEstimator
 from basir.api.tokens import TokenStore
 from basir.api.viewer import LatestFrames
 from basir.api.worker import InferenceBackend, ProcessBackend
+from basir.ask.review import ReviewLog
 from basir.ask.tools import NoMemoryYet, Sighting
 from basir.estimate.calibration import DepthScales
 from basir.guidance.ask import AskGuide
+from basir.guidance.looks import same_object_from
 from basir.guidance.manager import GuidanceManager, GuidanceOptions
 from basir.memory.catalogue import Catalogue, load_nouns
 from basir.memory.locator import MemoryLocator
 from basir.memory.relocaliser import Relocaliser
 from basir.memory.service import WorkerPerception, faces_on, open_memory, perception_options
 from basir.memory.sightings import GuidanceOutcomes
+from basir.people.faces import blur_faces
 from basir.people.lifetime import SessionLifetime
 from basir.people.service import PeopleOptions, PeopleService
 from basir.pipelines.airflow_client import credentials
@@ -61,6 +66,26 @@ from utilities.config import Settings, get_settings
 from utilities.tracing import delete_traces
 
 logger = logging.getLogger("basir.api.app")
+
+
+FRAMES_PER_BUILD_MINUTE = 150  # recorded frames: the 16:46 scan, 658 frames (259 kept) rebuilt in 4.4 min (docs/57)
+
+
+def _build_home(app: FastAPI, device: str, folder: Path, frames: int) -> float:
+    """A room scan ended (docs/57): rebuild it into the home room; the minutes it should take."""
+    from basir.api.ui import start_map_rebuild
+
+    why = start_map_rebuild(app, folder, home=True)
+    if why is not None:
+        logger.warning("The room scan of %s was not built: %s", device, why)
+        app.state.ingest._blur_later(folder)
+    else:  # its faces are blurred once the worker is back (docs/48): the build reads the unblurred frames first
+        app.state.map_rebuild_task.add_done_callback(lambda _: app.state.ingest._blur_later(folder))
+    from basir.rebuild.walk import is_posed
+
+    if is_posed(folder):  # docs/61: the robot's frames are fused at its own poses, no VGGT (16 s for 231 frames)
+        return 1.5 + frames / 1000
+    return 2 + frames / FRAMES_PER_BUILD_MINUTE  # + loading the detector, SAM 2 and SigLIP for the objects
 
 
 def _colour_only_estimator(
@@ -75,7 +100,9 @@ def _colour_only_estimator(
     hfov_deg: float,
     scales: DepthScales,
     chain: bool = True,
+    require_calibration: bool = False,
 ) -> ColourOnlyEstimator:
+    saved = scales.get(device)
     return ColourOnlyEstimator(
         device,
         session,
@@ -85,9 +112,35 @@ def _colour_only_estimator(
         depth_width=depth_width,
         hfov_deg=hfov_deg,
         relocalise=relocalise,
-        depth_scale=scales.get(device) or 1.0,
+        depth_scale=saved or 1.0,
         on_calibrated=lambda d, scale, distance: scales.set(d, scale, distance),
         chain=chain,
+        ration_depth=True,  # docs/55: track every frame, depth only for the frames the tracker keeps
+        calibrated=saved is not None or not require_calibration,  # docs/57: measured once per phone, then kept
+    )
+
+
+def _posed_estimator(
+    device: str,
+    session: str,
+    sink: Any,
+    session_of: Any,
+    *,
+    depth_fn: Any,
+    hz: float,
+    depth_width: int,
+    scales: DepthScales,
+) -> PosedDepthEstimator:
+    """docs/59: depth for a device that sends its own pose (the robot), scaled by its saved depth scale."""
+    return PosedDepthEstimator(
+        device,
+        session,
+        depth_fn,
+        sink,
+        hz=hz,
+        depth_width=depth_width,
+        depth_scale=scales.get(device) or 1.0,
+        session_of=session_of,
     )
 
 
@@ -104,6 +157,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             perception_options=perception_options(settings),
         )
         await asyncio.to_thread(engine.start)
+        app.state.engine = engine  # the map rebuild stops and restarts it (basir.rebuild.handover)
         memory, why = await open_memory(settings, engine)
         app.state.memory, app.state.memory_off_reason = memory, why
         bus = InProcessFrameBus(settings.ingest_queue_size)
@@ -123,6 +177,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             memory=memory,
             blur_recordings=settings.blur_faces_in_recordings,
         )
+        app.state.ingest.on_scan = functools.partial(_build_home, app)  # docs/57
         if memory is not None:
             reranker = reranker_from(settings)
             app.state.ask.locator = MemoryLocator(
@@ -137,6 +192,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 separate_sessions=settings.separate_sessions,
                 nouns=load_nouns(),
                 remember_s=settings.remember_max_age_s,
+                home_scan=settings.home_from_scan,
             )
             if reranker is not None:  # in the background: a missing llm container only means a cold first check
                 app.state.rerank_warm = asyncio.create_task(reranker.warm())
@@ -145,9 +201,11 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
         app.state.ask.on_sighting = functools.partial(_mark_sighting, app.state.ingest)
         if settings.estimate and getattr(engine, "perception", False):
             depth_fn = (memory.perception if memory is not None else WorkerPerception(engine)).estimate_depth
+            # docs/57: with SEPARATE_SESSIONS on, sessions still join a scanned room (HOME_FROM_SCAN), never claim one
+            joins = not settings.separate_sessions or settings.home_from_scan
             relocaliser = (
-                Relocaliser(memory.store, memory.perception, settings.home_world)
-                if memory is not None and settings.home_world and not settings.separate_sessions
+                Relocaliser(memory.store, memory.perception, settings.home_world, claim=not settings.separate_sessions)
+                if memory is not None and settings.home_world and joins
                 else None
             )
             app.state.relocaliser = relocaliser
@@ -160,6 +218,14 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 hfov_deg=settings.estimate_hfov_deg,
                 scales=app.state.depth_scales,
                 chain=settings.estimate_chain_segments,
+                require_calibration=settings.require_calibration,
+            )
+            app.state.ingest.posed = functools.partial(
+                _posed_estimator,
+                depth_fn=depth_fn,
+                hz=settings.estimate_hz,
+                depth_width=settings.estimate_depth_width,
+                scales=app.state.depth_scales,
             )
         catalogue = None
         if memory is not None and settings.catalogue:
@@ -183,6 +249,9 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
                 GuidanceOptions.from_settings(settings),
                 route_for=routes.route_for,
                 trust_for=app.state.ingest.trust_for,
+                looks=_stored_looks(memory),
+                picture=_stored_picture(memory),
+                same=same_object_from(settings),
             )
             guidance.on_outcome = GuidanceOutcomes(memory.store, app.state.ingest, load_nouns())
             guidance.on_event = app.state.ingest.record_guide
@@ -235,6 +304,17 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             restart_grace_s=settings.session_restart_grace_s,
         )
         app.state.ingest.lifetime = app.state.lifetime = lifetime
+        review = None
+        if settings.review_log:  # docs/51: every turn kept on the laptop, filed under the phone's session
+            blurring = memory is not None and faces_on(settings)  # no face model: keep no pictures at all
+            review = ReviewLog(
+                settings.review_dir,
+                root_of=lifetime.base,
+                picture=app.state.sighting_links.image if blurring else None,
+                find_faces=memory.perception.faces if memory is not None and blurring else None,
+                blur=blur_faces,
+            )
+        app.state.ask.review = app.state.review = review
         sweep = asyncio.create_task(lifetime.sweep())  # sessions an earlier run left open (docs/41, docs/48)
         heartbeat = asyncio.create_task(lifetime.heartbeat())
         batcher = Batcher(bus, engine, devices.deliver, settings.batch_max_size, settings.batch_max_wait_ms / 1000)
@@ -251,6 +331,8 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
             heartbeat.cancel()
             await asyncio.gather(sweep, heartbeat, return_exceptions=True)
             await lifetime.close()
+            if review is not None:
+                await review.drain()
             if people_service is not None:
                 await people_service.close()
             if teach_service is not None:
@@ -285,6 +367,7 @@ def create_app(settings: Settings | None = None, backend: InferenceBackend | Non
     app.include_router(objects.router)
     app.include_router(people.router)
     app.include_router(guide.router)
+    app.include_router(review_api.router)
     app.include_router(ask.router)  # before ui.router, whose /{key} catches the rest
     app.include_router(ui.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
@@ -298,3 +381,28 @@ def _mark_sighting(ingest: IngestState, sighting: Sighting, phrase: str) -> None
     for device, pose in list(ingest.poses.items()):
         if pose.world == sighting.world:
             ingest.maps.add_marker(device, phrase, sighting.position, sighting.seen)
+
+
+def _stored_picture(memory: Any) -> Any:
+    """docs/56: a guidance target's stored picture (its box in its keyframe, a little around it), as a JPEG."""
+    from basir.memory.models import zoom_crop
+
+    async def picture(target: Any) -> bytes | None:
+        keyframe = await memory.store.get(target.keyframe_id)
+        if keyframe is None or target.box is None:
+            return None
+        jpeg = await asyncio.to_thread(memory.store.path(keyframe).read_bytes)
+        return await asyncio.to_thread(zoom_crop, jpeg, list(target.box), 0.1, 32)
+
+    return picture
+
+
+def _stored_looks(memory: Any) -> Any:
+    """docs/56: that picture, embedded (SigLIP 2)."""
+    picture = _stored_picture(memory)
+
+    async def looks(target: Any) -> Any:
+        crop = await picture(target)
+        return None if crop is None else (await memory.perception.embed_images([crop]))[0]
+
+    return looks

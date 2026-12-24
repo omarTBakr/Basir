@@ -275,6 +275,12 @@ def test_calibration_measures_while_the_stream_keeps_receiving(client: TestClien
                     break
             if any(t.get("type") == "calibration" for t in texts):
                 break
+        # Close here and let the handler finish its cleanup: leaving the block cancels the app straight after the
+        # disconnect, and a handler still awaiting its child tasks then ends cancelled (1 run in 15-30)
+        connection = state.devices.sessions["cal-a"]
+        ws.close()
+        wait_until(connection.closed.is_set)  # after this only the already cancelled sender is awaited
+        time.sleep(0.2)
     result = next(t for t in texts if t.get("type") == "calibration")
     assert result["ok"] and result["scale"] == pytest.approx(0.8) and result["was"] == 1.0
     assert any(t.get("type") == "calibration_progress" for t in texts)

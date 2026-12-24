@@ -47,7 +47,7 @@ class GateFailed(RuntimeError):
 class ColourOnlyParams:
     tum: list[str] = field(default_factory=lambda: list(DEFAULT_TUM))
     phone: str | None = None  # a datasets/phone_* folder; None = the newest recording
-    hz: float = 4.0
+    hz: float = 10.0  # ESTIMATE_HZ: tracked frames a second; depth only for keyframes (docs/55)
 
 
 @dataclass
@@ -114,7 +114,7 @@ def replay_one(name: str, kind: str, hz: float) -> ReplaySummary:
     device = device_of(root)
     scale = (DepthScales(settings.devices_file.with_name("depth_scales.json")).get(device) if device else None) or 1.0
     depths = cached_depths(frames, settings.outputs_dir / "depth_cache" / f"{root.name}.npz")
-    report = replay(root.name, frames, depths, hz, depth_scale=scale)
+    report = replay(root.name, frames, depths, hz, depth_scale=scale, ration_depth=True)
     log_params({"sequence": root.name, "hz": hz, "frames": len(frames), "depth_scale": scale})
     metrics = {
         "tracked_share": report.tracked_share,

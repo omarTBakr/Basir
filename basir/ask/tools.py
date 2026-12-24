@@ -275,6 +275,49 @@ TEACH_TOOLS = [
 ]
 TEACH_TOOL_NAMES = frozenset(str(t["function"]["name"]) for t in TEACH_TOOLS)
 
+# docs/52: "no, that's not it" after a find. Offered only when there was a find to correct.
+WRONG_OBJECT = _tool(
+    "wrong_object",
+    "The user says the object you just found or showed is not the right one (for example: that's not it, wrong one,"
+    " مش هو، غلط). It forgets that place and searches again for the next most likely one. Call it instead of"
+    " find_object when the user corrects you.",
+    {},
+    [],
+)
+
+_WRONG_AR = "مش هو|مش هي|مش ده|مش دي|مش هذا|مش هذه|مو هو|مو هي|مش كده|ليس هو|ليست هي|ليس هذا|غلط|خطأ|غلطان|غلطانة"
+_WRONG = re.compile(
+    r"\b(not it|not that( one)?|wrong (one|thing|object|place)|that'?s wrong|it'?s wrong|that'?s not (it|my|the|a)"
+    r"|that is not (it|my|the|a)|it'?s not (it|my|the|that)|not the right (one|thing|object)|no,? that'?s not)\b"
+    rf"|(^|\s)({_WRONG_AR})(\s|$|[؟?،,.!])",
+    re.IGNORECASE,
+)
+
+
+def says_wrong_object(text: str) -> bool:
+    """True when the user says the object just shown is not the one they meant."""
+    return bool(_WRONG.search(text or ""))
+
+
+# docs/52: a question about the object of the last search ("how far is it?", "is it on my left?", «بعيد؟»). On the
+# 2026-12-14 session these matched no locating words, so the model answered from the history ("I haven't checked").
+_FOLLOW_AR = (
+    "بعيد|بعيده|بعيدة|قريب|قريبه|قريبة|يمين|يميني|شمال|شمالي|يسار|يساري|ورا|وراي|قدام|قدامي|خطوة|خطوات|متر|"
+    "المسافة|مسافة|هناك|هنا|تاني|مرة تانية|لسه|كمان|فوق|تحت"
+)
+_FOLLOW = re.compile(
+    r"\b(how far|far|close|near(by)?|left|right|behind|in front|ahead|steps?|met(er|re)s?|which (one|way|side)"
+    r"|the other (one)?|again|still there|over there|higher|lower)\b"
+    rf"|(^|\s)({_FOLLOW_AR})(\s|$|[؟?،,.])",
+    re.IGNORECASE,
+)
+
+
+def follows_up(text: str) -> bool:
+    """True for a question that only makes sense about the object of the last search."""
+    return bool(_FOLLOW.search(text or ""))
+
+
 _OBJECT_AR = "ايه ده|إيه ده|ايه دي|إيه دي|ما هذا|ما هذه|شو هاد|ايش هذا|وش هذا|ده اسمه|دي اسمها"
 _OBJECT = re.compile(
     r"\b(what('s| is) (this|that|in front of me)|what am i (holding|looking at)|this is (my|a|an|the) \w+"

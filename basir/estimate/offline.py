@@ -54,6 +54,7 @@ class ReplayReport:
     rejoins: int = 0
     closures: int = 0
     keyframes: int = 0
+    depth_frames: int = 0  # frames that had depth (all of them unless `depth_hz` rations it)
     longest_track: int = 0  # frames of the longest run without a restart
     reasons: dict[str, int] = field(default_factory=dict)
     ate_m: float | None = None  # TUM only: over the longest segment, rigid alignment
@@ -115,7 +116,10 @@ def device_of(root: Path) -> str | None:
 
 
 def cached_depths(
-    frames: list[Frame], cache: Path, model: Callable[[np.ndarray, int], np.ndarray] | None = None
+    frames: list[Frame],
+    cache: Path,
+    model: Callable[[np.ndarray, int], np.ndarray] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> list[np.ndarray]:
     """Each frame's estimated depth (metres, DEPTH_WIDTH columns), from `cache` (by timestamp) or computed and added.
 
@@ -130,8 +134,10 @@ def cached_depths(
             from basir.estimate.depth import MetricDepth
 
             model = MetricDepth("cuda")
-        for f in missing:
+        for n, f in enumerate(missing):
             known[f.timestamp] = model(f.rgb, DEPTH_WIDTH).astype(np.float16)
+            if progress is not None and (n % 10 == 9 or n == len(missing) - 1):
+                progress(n + 1, len(missing))  # docs/57: the room build's progress
         stamps = sorted(known)
         cache.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(cache, stamps=np.array(stamps), depth=np.stack([known[t] for t in stamps]))
@@ -177,10 +183,14 @@ def replay(
     intrinsics: CameraIntrinsics | None = None,
     depth_scale: float = 1.0,
     tracker_factory: Callable[[CameraIntrinsics], Any] | None = None,
+    ration_depth: bool = False,
 ) -> ReplayReport:
-    """Run the tracker over `frames` with their estimated `depths`, like ColourOnlyEstimator does."""
+    """Run the tracker over `frames` with their estimated `depths`, like ColourOnlyEstimator does.
+
+    `ration_depth`: as the server since docs/55 (`DepthBudget`): a frame is located against its keyframe and uses its
+    depth only to start or re-join a segment, become a keyframe, or once a second otherwise. False: every frame's."""
     from basir.api.estimate import guess_intrinsics
-    from basir.estimate.tracker import FeatureTracker
+    from basir.estimate.tracker import DepthBudget, FeatureTracker
 
     h, w = frames[0].rgb.shape[:2]
     k = intrinsics or guess_intrinsics(w, h, HFOV_DEG)
@@ -188,11 +198,33 @@ def replay(
     dw, dh = small_size(w, h, DEPTH_WIDTH)
     report = ReplayReport(name=name, frames=len(frames), hz=hz)
     reasons: Counter[str] = Counter()
+    budget = DepthBudget() if ration_depth else None
     t0 = time.perf_counter()
     for f, d in zip(frames, depths, strict=True):
         if d.shape != (dh, dw):
             d = cv2.resize(d, (dw, dh), interpolation=cv2.INTER_NEAREST)
-        track = tracker.track(f.rgb, d * depth_scale, f.timestamp)
+        scaled = d * depth_scale
+        if budget is None or budget.periodic(f.timestamp):
+            if budget is not None:
+                budget.used(f.timestamp)
+            report.depth_frames += 1
+            track = tracker.track(f.rgb, scaled, f.timestamp)
+        else:
+            asked: list[str] = []
+
+            def source(
+                need: str, scaled: np.ndarray = scaled, asked: list[str] = asked, t: float = f.timestamp
+            ) -> np.ndarray | None:
+                assert budget is not None
+                if asked or budget.allows(need):
+                    if not asked:
+                        budget.used(t)
+                    asked.append(need)
+                    return scaled
+                return None
+
+            track = tracker.track(f.rgb, source, f.timestamp)
+            report.depth_frames += bool(asked)
         blurred = bool(getattr(track, "blurred", False))
         tracked = track.pose is not None
         why = tracker.why_lost if (track.lost or blurred) else ""

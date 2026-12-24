@@ -1,0 +1,18 @@
+# The robot's ROS 2 stack (docs/61): LD06, base node (ESP32, IMU, servos), EKF, slam_toolbox, Nav2, scan node.
+[Unit]
+Description=Basir robot ROS 2 bringup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@USER@
+Environment=HOME=@HOME@
+EnvironmentFile=-@HOME@/.config/basir-robot/robot.env
+ExecStart=/bin/bash -c 'source /opt/basir/env.sh && exec ros2 launch basir_robot_bringup robot.launch.py lidar_yaw:=${LIDAR_YAW:-0.0}'
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

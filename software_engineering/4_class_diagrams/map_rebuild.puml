@@ -1,0 +1,183 @@
+@startuml
+!include ../_style.iuml
+title basir.rebuild and basir.scan: the after-walk rebuild, the solid room and the room scan (as built, docs/54, docs/57)
+
+package "basir.rebuild.geometry" {
+  class ChunkResult <<dataclass>> {
+    frames : list[int]
+    poses, depths, confidence, intrinsics
+  }
+  class Joined <<dataclass>> {
+    poses, depths, confidence, intrinsics
+    join_scales : list[float]
+  }
+  class ChunkJoiner {
+    poses · depths · confidence · intrinsics
+    ups (gravity per frame) · unlevelled
+    add(chunk) : list[int] (newly placed)
+    joined() : Joined
+  }
+  class "geometry (functions)" as geo {
+    chunk_starts(n, chunk, overlap)
+    umeyama(src, dst) : (s, R, t)
+    umeyama_yaw(src, dst) : turn about +Y only
+    robust_fit(src, dst, fit)
+    join_chunks(n, chunks, ups) : Joined
+    metric_scale(depths, reference) : float
+    gravity_rotation(poses, ups) : (R, spread)
+    free_space_violations(xyz, checks) : float
+    level_on_floor(xyz) · square_to_walls(xyz)
+    room_frame(xyz) : (4x4, floor tilt, wall yaw)
+  }
+}
+
+package "basir.rebuild.vggt" {
+  class VggtModel {
+    code_dir : Path
+    peak_gib : float
+    load()
+    unload()
+    __call__(rgbs, frames) : ChunkResult
+  }
+  class "ensure_code(folder)" as ensure
+}
+
+package "basir.rebuild.walk" {
+  class Estimated <<dataclass>> {
+    pose · segment · up
+  }
+  class RebuildReport <<dataclass>> {
+    frames · seconds · peak_gib
+    metres_per_unit · join_scale_min/max
+    gravity_spread_deg · points · violations
+    segments : list[SegmentOffset]
+    triangles · unlevelled_chunks
+    floor_tilt_deg · wall_yaw_deg · timings
+  }
+  class Rebuilt <<dataclass>> {
+    report · timestamps · poses · xyz · rgb
+    depths · intrinsics (per frame, for the home)
+    mesh (open3d TriangleMesh)
+  }
+  class BuildPreview {
+    add(frames)
+    cloud() : (xyz, rgb) metres, upright, 5 cm
+  }
+  class "walk (functions)" as walkfn {
+    rebuild_recording(root, model, settings)
+    select_frames(frames, estimated)
+    rebuild_frames(name, frames, reference, model, estimated, progress, preview)
+    read_estimated(root)
+    reference_depths(frames, root, settings)
+    fuse(...) · segment_offsets(...)
+    write_outputs(rebuilt, folder) : cloud.ply, mesh.ply
+    thinned(xyz, rgb)
+  }
+}
+
+package "basir.rebuild.mesh" {
+  class "tsdf_mesh(depths, intrinsics, poses, rgbs)" as tsdf {
+    VoxelBlockGrid 2 cm, truncation 8 cm
+    marching cubes · small pieces dropped
+    ≤ 400k triangles
+  }
+}
+
+package "basir.rebuild.progress" {
+  class Progress {
+    step(stage, done, total)
+    preview(xyz, rgb) : preview.npz, revision
+    passed(message, result) · failed(message)
+  }
+}
+
+package "basir.scan.coverage" {
+  class ScanCoverage {
+    sectors[12] · floor · ceiling · cells
+    look(t, rotation, gravity)
+    tracked(t, position | None, up)
+    hint() : scan_hint (key, say, turn_deg, covered, ready)
+  }
+}
+
+package "basir.rebuild.home" {
+  class HomeReport <<dataclass>> {
+    session · keyframes · sightings
+    dropped_single_view · objects
+    replaced · detached · seconds
+  }
+  class LocalPerception {
+    embed_images · detect_nouns · segment
+  }
+  class "home (functions)" as homefn {
+    home_frames(poses) : 0.3 m / 15°
+    single_views(sightings) : < 2 views
+    keyframe_files(rgb, depth, K)
+    store_home(rebuilt, frames, store, perception, nouns, device, world)
+  }
+}
+
+package "basir.memory" {
+  class Catalogue {
+    source = "explore" | "scan"
+    scan(kf)
+  }
+  class "MemoryStore (SessionStore)" as store {
+    world_sessions(world, prefix)
+    detach_world(world, keep_prefix)
+    session_sightings · delete_sightings
+    clear_world_objects(world)
+    remembered(labels, root, since, source)
+  }
+  class Relocaliser {
+    claim : bool
+  }
+}
+
+package "basir.rebuild.handover" {
+  interface Containers {
+    running(name) · stop(name) · start(name)
+  }
+  class Docker
+  class GpuHandover {
+    container : str
+    busy : bool
+    run(command) : int
+  }
+  class "command_runner(log)" as runner
+}
+
+package "basir.pipelines.map_rebuild" {
+  class RebuildParams <<dataclass>> {
+    recording · chunk = 24 · overlap = 8
+    home : bool
+  }
+  class "make_home(root, rebuilt, settings)" as makehome
+  class "run_locally(params)" as runloc
+  class GateFailed
+}
+
+Docker ..|> Containers
+GpuHandover --> Containers
+GpuHandover --> runner
+VggtModel --> ensure
+VggtModel ..> ChunkResult : returns
+walkfn --> geo
+walkfn --> ChunkJoiner
+walkfn --> BuildPreview
+walkfn --> tsdf : solid room
+runloc --> Progress
+walkfn ..> VggtModel : model callable
+walkfn ..> Rebuilt : returns
+Rebuilt *-- RebuildReport
+runloc --> walkfn
+runloc --> VggtModel
+runloc ..> GateFailed
+runloc --> makehome : home step
+makehome --> homefn
+homefn --> Catalogue
+homefn --> store
+homefn ..> HomeReport : returns
+homefn --> LocalPerception
+Relocaliser --> store : joins the scanned home
+@enduml

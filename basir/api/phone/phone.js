@@ -80,6 +80,7 @@
     let text = t(key);
     for (const [k, v] of Object.entries(values)) text = text.replace(`{${k}}`, v);
     try { navigator.vibrate?.(BUZZ[key] || [200]); } catch (e) { /* not supported */ }
+    if (window.BasirScanning?.()) return;  // docs/57: nothing is said while scanning, the buzz is enough
     if (["hearing", "thinking", "speaking"].includes(askState)) pendingSay = text;  // said when Basir is done
     else sayNow(text);
   }
@@ -131,9 +132,34 @@
   const placeSettings = (inOverlay) => (inOverlay ? $("overlay") : document.body).appendChild($("settings"));
 
   function show(id) {
-    for (const s of ["connecting", "pairing", "ready", "streaming", "error"]) $(`s-${s}`).hidden = s !== id;
+    for (const s of ["connecting", "pairing", "ready", "streaming", "error", "building"]) $(`s-${s}`).hidden = s !== id;
   }
   function fail(text) { $("error-text").textContent = text; show("error"); $("s-ask").hidden = true; }
+
+  // docs/57: while the laptop builds the scanned room, how far it is (GET /build every 3 s), then back to the camera
+  let buildTimer = null;
+  function building(text) {
+    $("building-text").textContent = text || "";
+    $("building-bar").value = 0;
+    $("building-done").hidden = true;
+    show("building"); $("s-ask").hidden = true;
+    clearInterval(buildTimer);
+    const poll = async () => {
+      try {
+        const b = await (await fetch("/build", { cache: "no-store" })).json();
+        if (b.line) $("building-text").textContent = b.line;
+        $("building-bar").value = b.percent || 0;
+        if (b.state === "passed" || b.state === "failed") {
+          clearInterval(buildTimer); buildTimer = null;
+          $("building-done").hidden = false;
+          try { navigator.vibrate?.(b.state === "passed" ? [40, 40, 120] : [80, 40, 80]); } catch (e) { /* none */ }
+          if (b.state === "passed") sayNow(t("scan-ready"));
+        }
+      } catch (e) { /* the laptop is busy: next time */ }
+    };
+    poll(); buildTimer = setInterval(poll, 3000);
+  }
+  $("building-done").addEventListener("click", () => { clearInterval(buildTimer); buildTimer = null; ready(); });
 
   // ---- pairing ------------------------------------------------------------
   async function pairFlow() {
@@ -158,6 +184,11 @@
   }
 
   async function ready() {
+    // docs/57: a room build has the laptop's GPU: show its progress, not the Start buttons, until it ends
+    try {
+      const b = await (await fetch("/build", { cache: "no-store" })).json();
+      if (b.state === "running") return building(b.line);
+    } catch (e) { /* an older laptop: no /build */ }
     show("ready");
     $("s-ask").hidden = false;  // asking works once paired, streaming or not (phone/ask.js)
     let ar = false;
@@ -173,7 +204,7 @@
   // ---- wire protocol v2 -------------------------------------------------------
   let ws = null, seq = 0, sent = 0, sentTimes = [], busy = false;
   const sentRotations = new Map();  // frame seq -> the gyroscope rotation sent with it (docs/39)
-  let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null, skipped = 0;
+  let fps = AR_FPS, maxFps = AR_FPS, latency = null, mode = null, skipped = 0, encodeMs = null;
   let reconnectStarted = 0, reconnectTimer = null, adaptTimer = null, statusTimer = null;
   let recording = false, recSession = null, recWalk = null, recTimer = null;
   const streaming = () => !!(session || stream || resumeAR);
@@ -198,7 +229,7 @@
         if (m.type === "owner" || m.type === "owner_enrolled") onOwner(m);
         if (m.type === "calibration_progress") $("cal-status").textContent = `${t("cal-busy")} ${m.frames}/${m.of}`;
         // the guided walk (phone/walk.js) and the People sheet (phone/people.js) listen to their own replies
-        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply"].includes(m.type)) {
+        if (["walks", "marked", "recording", "session_ended", "people_list", "people_reply", "scan", "scan_progress"].includes(m.type)) {
           window.dispatchEvent(new CustomEvent("basir-stream-message", { detail: m }));
         }
       };
@@ -210,6 +241,7 @@
           store.del("basir-token");
           return fail("The laptop no longer knows this phone, or its token expired. Tap Try again to pair it again.");
         }
+        if (e.code === 1013 && /building/.test(e.reason || "")) { stop(); return building(t("scan-building-title")); }  // docs/57
         if (e.code === 4001) { stop(); return fail("This phone connected again from another tab or page, which took over the stream."); }
         if (!streaming()) { stop(); return fail(`The connection closed (${e.code}). Tap Try again.`); }
         reconnect();  // Wi-Fi dropped or the laptop restarted: keep the camera running and retry
@@ -261,11 +293,12 @@
     if (!ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify({ type: "status", battery: battery ? battery.level : null, charging: battery ? battery.charging : null,
                              pressure, fps_target: Math.round(fps * 10) / 10, mode, skipped,
+                             fps_sent: sentTimes.length / 2, encode_ms: encodeMs === null ? null : Math.round(encodeMs), encoder: encoderName(),
                              rotation_source: rotationSource, sensors }));
     // Camera mode without any motion sensor: say so on screen, once, with how to turn them on.
     if (mode === "camera" && rotationSource === "none" && !sensorsWarned && Date.now() - streamSince > 5000) {
       sensorsWarned = true;
-      sensorsMsg = sensors.secure
+      sensorsMsg = !sensorOn.gyro ? t("sensor-gyro-off-warning") : sensors.secure
         ? "Motion sensors are off: directions after a turn can't be trusted. Chrome: ⋮ → Site settings → Motion sensors → Allow, then reload."
         : "Motion sensors need a secure page: open the https:// address and reload.";
       setStreamText(statusLine());
@@ -286,6 +319,9 @@
     setStreamText(statusLine());
     placeSettings(true);
     $("overlay").classList.toggle("camera", kind === "camera");
+    if (kind === "camera") {  // docs/57: is this phone calibrated? (the laptop knows once its first frame arrived)
+      for (const ms of [1500, 4000]) setTimeout(() => { if (ws && ws.readyState === 1 && mode === "camera") ws.send(JSON.stringify({ type: "calibration_status" })); }, ms);
+    }
     setTimeout(startFront, 1500);  // docs/42: once the back camera runs
     $("overlay-flip").hidden = kind !== "camera";  // docs/43: AR owns the back camera
     $("overlay").hidden = false;
@@ -300,7 +336,21 @@
     $("cal-status").textContent = t("cal-busy");
     ws.send(JSON.stringify({ type: "calibrate", distance_m: distance }));
   });
+  // docs/57: a phone never calibrated must measure once before anything it streams is kept: the calibration
+  // section moves onto a full-screen card (no skip) and back into Settings once the scale is saved
+  function requireCalibration(on) {
+    const card = $("cal-required"), section = $("calibration");
+    if (on) { $("cal-required-slot").appendChild(section); section.hidden = false; card.hidden = false; $("cal-distance").focus(); }
+    else if (!card.hidden) { $("calibration-home").after(section); section.hidden = mode !== "camera"; card.hidden = true; }
+  }
+  window.BasirCalibration = { require: () => requireCalibration(true), needed: () => !$("cal-required").hidden };
   function onCalibration(m) {
+    if (m.required) { requireCalibration(true); return; }
+    if (m.ok && m.scale && !$("cal-required").hidden) {
+      requireCalibration(false);
+      $("cal-status").textContent = t("cal-saved");
+      sayNow(t("cal-saved"));
+    }
     $("cal-measure").disabled = false;
     if (m.ok && m.scale) {
       const was = m.was !== undefined && m.was !== null ? ` (${t("cal-was")} ${Number(m.was).toFixed(2)})` : "";
@@ -336,6 +386,10 @@
     streaming: () => streaming() && !!mode,
     recording: () => recording,
     session: () => recSession,
+    end(text) { stop(); fail(text); },  // docs/57: the laptop took the GPU to build the room: stop, say when to return
+    start: () => startCamera(),  // docs/57: Start scanning starts the camera itself
+    connected: () => !!ws && ws.readyState === 1,
+    building(text) { stop(); building(text); },  // docs/57: the room build's progress page
   };
 
   function message(header, jpeg, depth) {
@@ -365,18 +419,81 @@
 
   const jpegOf = (canvas) => new Promise((ok) => canvas.toBlob((b) => b.arrayBuffer().then(ok), "image/jpeg", 0.7));
 
+  // docs/55: the stream's JPEG on a thread of its own (encoder.js). Chrome encodes toBlob in the page's idle time:
+  // with the preview drawing, the realme took 0.3-2.3 s a frame. Falls back to toBlob here where there is no
+  // OffscreenCanvas or the worker fails three times.
+  const ENCODER_TRIES = 3;
+  let encoderFails = 0, encoderId = 0;
+  const encoderWaits = new Map();
+  const encoder = (() => {
+    try { return "OffscreenCanvas" in window && "createImageBitmap" in window ? new Worker("/phone/encoder.js") : null; }
+    catch (e) { return null; }
+  })();
+  const giveUpOnEncoder = (why) => {
+    encoderFails = ENCODER_TRIES;
+    for (const w of encoderWaits.values()) w.fail(new Error(why));
+    encoderWaits.clear();
+  };
+  if (encoder) {
+    encoder.onmessage = (ev) => {
+      const w = encoderWaits.get(ev.data.id);
+      if (!w) return;
+      encoderWaits.delete(ev.data.id);
+      if (ev.data.error) w.fail(new Error(ev.data.error)); else w.ok(ev.data.jpeg);
+    };
+    encoder.onerror = () => giveUpOnEncoder("encoder worker failed");
+  }
+  const encoderName = () => (encoder && encoderFails < ENCODER_TRIES ? "worker" : "page");
+  async function jpegOfVideo(video, width, height, canvas) {
+    if (encoderName() === "worker") {
+      try {
+        const bitmap = await createImageBitmap(video, { resizeWidth: width, resizeHeight: height, resizeQuality: "medium" });
+        const id = encoderId++;
+        return await new Promise((ok, fail) => {
+          encoderWaits.set(id, { ok, fail });
+          setTimeout(() => { if (encoderWaits.delete(id)) fail(new Error("encoder took over 3 s")); }, 3000);
+          encoder.postMessage({ id, bitmap, quality: 0.7 }, [bitmap]);
+        });
+      } catch (e) { encoderFails += 1; }
+    }
+    canvas.width = width; canvas.height = height;
+    canvas.getContext("2d").drawImage(video, 0, 0, width, height);
+    return jpegOf(canvas);
+  }
+
   // ---- gravity (docs/32): which way is up in the camera picture, so the laptop never has to assume the phone
   // was held level. accelerationIncludingGravity points up at rest (device axes: x right, y to the top, z out of
   // the screen); turned by the screen rotation, then into OpenCV camera axes (x right, y down, z out of the back).
   let gravity = null, gSmooth = null;
   // What the motion sensors do, sent with each status (docs/38): a walk with none of them gives rough directions.
-  const sensors = { secure: window.isSecureContext, motion_events: 0, rate: false, accel: false, sensor_error: null };
+  const sensors = { secure: window.isSecureContext, motion_events: 0, rate: false, accel: false, linear: false, sensor_error: null, off: [] };
+  // Settings → Phone sensors: each one can be turned off (basir-sensor-<name> = "0"); on by default. Off means it
+  // is not read and not sent: the laptop then works as with a phone that has none (rough directions after a turn).
+  const SENSOR_NAMES = ["gyro", "gravity", "motion"];
+  const sensorOn = Object.fromEntries(SENSOR_NAMES.map((n) => [n, store.get(`basir-sensor-${n}`) !== "0"]));
+  const sensorsOff = () => SENSOR_NAMES.filter((n) => !sensorOn[n]);
+  sensors.off = sensorsOff();
+  // docs/55: the mean acceleration (m/s², gravity removed, camera axes) since the last frame, sent with the next one
+  let accelSum = [0, 0, 0], accelCount = 0;
+  const takeAccel = () => {
+    if (!accelCount) return null;
+    const a = accelSum.map((v) => Math.round(v / accelCount * 1e3) / 1e3);
+    accelSum = [0, 0, 0]; accelCount = 0;
+    return a.every((v) => Number.isFinite(v) && Math.abs(v) < 50) ? a : null;
+  };
   window.addEventListener("devicemotion", (ev) => {
     sensors.motion_events += 1;
     sensors.rate = sensors.rate || !!(ev.rotationRate && ev.rotationRate.alpha != null);
     sensors.accel = sensors.accel || !!(ev.accelerationIncludingGravity && ev.accelerationIncludingGravity.x != null);
+    const m = ev.acceleration;  // docs/55: without gravity, for how far the phone moved while tracking was lost
+    if (m && m.x != null && sensorOn.motion) {
+      const ta = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+      const mx = m.x * Math.cos(ta) - m.y * Math.sin(ta), my = m.x * Math.sin(ta) + m.y * Math.cos(ta);
+      accelSum[0] += mx; accelSum[1] -= my; accelSum[2] -= m.z; accelCount += 1;  // camera axes, like gravity
+      sensors.linear = true;
+    }
     const a = ev.accelerationIncludingGravity;
-    if (!a || a.x == null) return;
+    if (!a || a.x == null || !sensorOn.gravity) return;
     gSmooth = gSmooth ? gSmooth.map((v, i) => 0.85 * v + 0.15 * [a.x, a.y, a.z][i]) : [a.x, a.y, a.z];
     const n = Math.hypot(...gSmooth);
     if (n < 5 || n > 15) return;  // shaking or falling: no clean gravity now
@@ -389,7 +506,38 @@
   // its tracker was lost. A unit quaternion [x, y, z, w] of the screen's axes in a reference frame of the phone's
   // own; only differences between two frames are used. RelativeOrientationSensor where Chrome allows it, else the
   // gyroscope's rotation rate from devicemotion, integrated here.
-  let rotation = null, rotationSource = "none", qInt = [0, 0, 0, 1], lastMotion = null;
+  let rotation = null, rotationSource = "none", qInt = [0, 0, 0, 1], lastMotion = null, orientationSensor = null;
+
+  // Settings → Phone sensors (see sensorOn above): turn one on or off now; the next frame and status follow.
+  function setSensor(name, on) {
+    sensorOn[name] = !!on;
+    store.set(`basir-sensor-${name}`, on ? "1" : "0");
+    sensors.off = sensorsOff();
+    if (name === "gyro") {
+      if (!on) { rotation = null; rotationSource = "none"; lastMotion = null; }
+      try { if (orientationSensor) on ? orientationSensor.start() : orientationSensor.stop(); } catch (e) { /* refused */ }
+      sensorsWarned = false;
+    }
+    if (name === "gravity" && !on) { gravity = null; gSmooth = null; }
+    if (name === "motion" && !on) { accelSum = [0, 0, 0]; accelCount = 0; }
+    showSensors();
+    sendStatus();
+  }
+  function showSensors() {
+    const working = { gyro: rotationSource !== "none", gravity: gravity !== null, motion: sensors.linear };
+    for (const n of SENSOR_NAMES) {
+      const b = $(`sensor-${n}`);
+      if (!b) continue;
+      b.textContent = `${t(`sensor-${n}`)}: ${t(sensorOn[n] ? "on" : "off")}`;
+      b.classList.toggle("on", sensorOn[n]);
+      b.setAttribute("aria-pressed", String(sensorOn[n]));
+      $(`sensor-${n}-state`).textContent = !sensorOn[n] ? t("sensor-off") : (working[n] ? t("sensor-working") : t("sensor-none"));
+    }
+  }
+  for (const n of SENSOR_NAMES) $(`sensor-${n}`)?.addEventListener("click", () => setSensor(n, !sensorOn[n]));
+  showSensors();
+  setInterval(showSensors, 2000);  // "working" once readings come in
+  window.BasirSensors = { set: setSensor, on: (n) => sensorOn[n], off: sensorsOff };
   const qmul = (a, b) => [
     a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
     a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
@@ -399,16 +547,18 @@
   try {
     if ("RelativeOrientationSensor" in window) {
       const sensor = new RelativeOrientationSensor({ frequency: 30, referenceFrame: "screen" });
-      sensor.addEventListener("reading", () => { if (sensor.quaternion) { rotation = qround(sensor.quaternion); rotationSource = "sensor"; } });
+      orientationSensor = sensor;
+      sensor.addEventListener("reading", () => { if (sensor.quaternion && sensorOn.gyro) { rotation = qround(sensor.quaternion); rotationSource = "sensor"; } });
       sensor.addEventListener("error", (ev) => {
         sensors.sensor_error = (ev.error && (ev.error.name || ev.error.message)) || "error";
         if (rotationSource === "sensor") rotationSource = "none";
         rotation = null;
       });
-      sensor.start();
+      if (sensorOn.gyro) sensor.start();
     } else sensors.sensor_error = "not in this browser";
   } catch (e) { sensors.sensor_error = e.name || String(e); /* not allowed here: the rotation rate below */ }
   window.addEventListener("devicemotion", (ev) => {
+    if (!sensorOn.gyro) { lastMotion = null; return; }
     if (rotationSource === "sensor") return;
     const r = ev.rotationRate;
     const now = performance.now();
@@ -486,14 +636,19 @@
     } catch (e) { return fail(`Could not start the camera (${e.message}).`); }
     const video = $("video");
     video.hidden = false; await showStream(video, stream);
-    const canvas = document.createElement("canvas");
+    // docs/55: up to two encodes in flight (on the encoder worker, else two canvases here), so a slow encode runs
+    // while the next frame is taken; each capture is timed from the last one's start, not from its encode's end
+    const canvases = [document.createElement("canvas"), document.createElement("canvas")];
+    let encoding = 0, nextCanvas = 0;
     mode = "camera";
     $("mode-text").textContent = modeText();
     $("depth").textContent = "none";
     show("streaming");
     streamStarted("camera");
+    let captured = 0, lastSentOrder = -1;
     const tick = async () => {
       if (!stream) return;
+      const started = performance.now();
       if (!busy && !front.switching && video.videoWidth && facing === "front") {
         // docs/43: flipped: the front camera's pictures go to the face check only, FRONT_HZ a second
         if (performance.now() - frontSentAt >= 1000 / FRONT_HZ) {
@@ -501,15 +656,24 @@
           await sendFront(video, front.enrolFrames);
           busy = false;
         }
-      } else if (!busy && !front.switching && video.videoWidth) {
-        busy = true;
-        canvas.width = COLOUR_WIDTH; canvas.height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
-        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-        const turn = rotation;  // read at capture, before the encode
-        send({ ...(gravity ? { gravity } : {}), ...(turn ? { rotation: turn } : {}) }, await jpegOf(canvas), null);
-        busy = false;
+      } else if (!busy && !front.switching && video.videoWidth && encoding < canvases.length) {
+        const canvas = canvases[nextCanvas]; nextCanvas = (nextCanvas + 1) % canvases.length;
+        const turn = rotation, accel = takeAccel();  // read at capture, before the encode
+        // the capture time, not the send time: the turn and the acceleration belong to this moment
+        const header = { timestamp: started / 1000, ...(gravity ? { gravity } : {}), ...(turn ? { rotation: turn } : {}),
+                         ...(accel ? { accel } : {}) };
+        const order = captured++;
+        encoding++;
+        const encodeStart = performance.now();
+        const height = Math.round(COLOUR_WIDTH * video.videoHeight / video.videoWidth);
+        jpegOfVideo(video, COLOUR_WIDTH, height, canvas).then((jpeg) => {
+          encoding--;
+          const took = performance.now() - encodeStart;
+          encodeMs = encodeMs === null ? took : 0.8 * encodeMs + 0.2 * took;
+          if (order > lastSentOrder) { lastSentOrder = order; send(header, jpeg, null); }  // never out of order
+        });
       }
-      timer = setTimeout(tick, 1000 / fps);
+      timer = setTimeout(tick, Math.max(0, 1000 / fps - (performance.now() - started)));
     };
     tick();
   }
@@ -886,9 +1050,11 @@
   }
 
   function stop() {
+    requireCalibration(false);
     const socket = ws; ws = null;
     if (socket) {
-      if (recording && socket.readyState === 1) socket.send(JSON.stringify({ type: "record", on: false }));
+      // docs/57: Stop during a room scan ends the scan, which builds the room, like Done
+      if (recording && socket.readyState === 1) socket.send(JSON.stringify(recWalk === "scan" ? { type: "scan", on: false } : { type: "record", on: false }));
       socket.close();
     }
     clearTimeout(timer); timer = null;

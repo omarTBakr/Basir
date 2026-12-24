@@ -18,6 +18,8 @@ from basir.memory.store_types import (
     session_root,
 )
 
+SCAN_PREFIX = "scan_"  # the memory sessions of a room scan (docs/57): scan_<device>_<time>
+
 
 class SessionStore(StoreBase):
     """Session ends, live sessions, sightings and worlds."""
@@ -141,10 +143,16 @@ class SessionStore(StoreBase):
             )
 
     async def remembered(
-        self, labels: Sequence[str], root: str | None = None, since: float | None = None, limit: int = 50
+        self,
+        labels: Sequence[str],
+        root: str | None = None,
+        since: float | None = None,
+        limit: int = 50,
+        source: str | None = None,
     ) -> list[Remembered]:
         """Fresh (not stale) sightings of any of `labels`, newest first, within phone session `root` (and its
-        segments) when given; positions moved by the session's t_world_session into its world."""
+        segments) when given, of one `source` when given; positions moved by the session's t_world_session into its
+        world."""
         sql = (
             "SELECT s.id, s.label, coalesce(m.world, s.session), s.xyz, s.score, extract(epoch from s.t_wall),"
             " s.device, s.session, s.keyframe_id::text, s.box, s.source, m.t_world_session, k.pose"
@@ -159,6 +167,9 @@ class SessionStore(StoreBase):
         if since is not None:
             sql += " AND s.t_wall >= %s"
             args.append(datetime.fromtimestamp(since, UTC))
+        if source is not None:
+            sql += " AND s.source = %s"
+            args.append(source)
         sql += " ORDER BY s.t_wall DESC LIMIT %s"
         args.append(limit)
         async with self._pool.connection() as conn:
@@ -189,6 +200,72 @@ class SessionStore(StoreBase):
                 )
             )
         return out
+
+    # --- the home scan (docs/57) ---------------------------------------------------------------------------------
+
+    async def world_sessions(self, world: str, prefix: str) -> list[str]:
+        """Sessions in `world` whose name starts with `prefix` (the home scans: `scan_`)."""
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT session FROM memory_sessions WHERE world = %s AND starts_with(session, %s)"
+                    " ORDER BY created",
+                    (world, prefix),
+                )
+            ).fetchall()
+        return [r[0] for r in rows]
+
+    async def detach_world(self, world: str, keep_prefix: str) -> list[str]:
+        """Every session in `world` not named `keep_prefix`… goes back to its own coordinates: a new home scan has
+        a new origin, so a transform measured against the old one is wrong now. Returns the sessions detached."""
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    "UPDATE memory_sessions SET world = session, t_world_session = NULL"
+                    " WHERE world = %s AND NOT starts_with(session, %s) RETURNING session",
+                    (world, keep_prefix),
+                )
+            ).fetchall()
+        return [r[0] for r in rows]
+
+    async def session_sightings(self, session: str) -> list[tuple[int, str, tuple[float, float, float]]]:
+        """(id, label, xyz) of every sighting a session stored."""
+        async with self._pool.connection() as conn:
+            rows = await (
+                await conn.execute("SELECT id, label, xyz FROM object_sightings WHERE session = %s", (session,))
+            ).fetchall()
+        return [(int(r[0]), r[1], (float(r[2][0]), float(r[2][1]), float(r[2][2]))) for r in rows]
+
+    async def delete_sightings(self, ids: Sequence[int]) -> int:
+        if not ids:
+            return 0
+        async with self._pool.connection() as conn:
+            done = await conn.execute("DELETE FROM object_sightings WHERE id = ANY(%s)", (list(ids),))
+        return int(done.rowcount or 0)
+
+    async def delete_objects(self, ids: Sequence[str]) -> int:
+        """Remove catalogue objects by id, with their thumbnails (not their sightings)."""
+        if not ids:
+            return 0
+        async with self._pool.connection() as conn:
+            gone = await (
+                await conn.execute("DELETE FROM objects WHERE id = ANY(%s::uuid[]) RETURNING thumb_path", (list(ids),))
+            ).fetchall()
+        for (rel,) in gone:
+            self._unlink(rel)
+        return len(gone)
+
+    async def clear_world_objects(self, world: str) -> int:
+        """Forget the catalogue objects of a world (not the ones a person taught); their thumbnails too."""
+        async with self._pool.connection() as conn:
+            gone = await (
+                await conn.execute(
+                    "DELETE FROM objects WHERE world = %s AND taught_session IS NULL RETURNING thumb_path", (world,)
+                )
+            ).fetchall()
+        for (rel,) in gone:
+            self._unlink(rel)
+        return len(gone)
 
     async def mark_stale(self, ids: Sequence[int]) -> None:
         """Guidance went to these places and the object was not there."""

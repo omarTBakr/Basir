@@ -25,7 +25,8 @@ from basir.api.framebus import QueuedFrame
 from basir.api.rgbd import decode_depth
 from basir.core.geometry import WEBXR_UP
 from basir.core.priority import GUIDANCE, WORKER_CALLER
-from basir.guidance.reacquire import LiveFrame, Perception, Reacquirer, Target, Tracker
+from basir.guidance.looks import LOOKS_UNSURE, SameObjectCheck
+from basir.guidance.reacquire import LOOKS_MIN, LiveFrame, Looks, Perception, Picture, Reacquirer, Target, Tracker
 from basir.guidance.session import GuidanceSession, Route, Trust
 from basir.spatial.heading import Heading
 
@@ -48,6 +49,8 @@ class GuidanceOptions:
     det_min: float = 0.35
     confirm_checks: int = 2
     total_check_hz: float = 4.0  # all guided phones together; past it each one's checks slow down (docs/31)
+    looks_min: float = LOOKS_MIN  # docs/56: a box this much like the stored picture is the object
+    looks_unsure: float = LOOKS_UNSURE  # docs/58: from here up to looks_min, Claude is asked (when there is one)
 
     @classmethod
     def from_settings(cls, settings: Any) -> GuidanceOptions:
@@ -60,6 +63,8 @@ class GuidanceOptions:
             track_s=settings.guidance_track_s,
             det_min=settings.locate_det_min,
             total_check_hz=settings.guidance_total_check_hz,
+            looks_min=settings.guidance_looks_min,
+            looks_unsure=settings.guidance_looks_unsure,
         )
 
 
@@ -107,8 +112,13 @@ class GuidanceManager:
         options: GuidanceOptions | None = None,
         route_for: Callable[[str], Route | None] | None = None,
         trust_for: Callable[[str], Trust | None] | None = None,
+        looks: Looks | None = None,
+        picture: Picture | None = None,
+        same: SameObjectCheck | None = None,
     ) -> None:
         self.perception = perception
+        self.looks = looks  # docs/56: a target's stored picture, embedded (None: the 3D check only)
+        self.picture, self.same = picture, same  # docs/58: the stored picture and Claude, for unsure looks
         self.options = options or GuidanceOptions()
         self.active: dict[str, _Active] = {}
         self.route_for = route_for  # device -> floor-path planner on its map (docs/32), or plain directions
@@ -129,7 +139,16 @@ class GuidanceManager:
         session = GuidanceSession(
             phrase,
             targets,
-            Reacquirer(self.perception, o.found_m, o.det_min),
+            Reacquirer(
+                self.perception,
+                o.found_m,
+                o.det_min,
+                looks=self.looks,
+                looks_min=o.looks_min,
+                picture=self.picture,
+                same=self.same,
+                looks_unsure=o.looks_unsure,
+            ),
             Tracker(self.perception),
             lang=lang,
             check_every_s=1 / o.check_hz,
@@ -265,12 +284,14 @@ class GuidanceManager:
             ended = (
                 getattr(session, "why", None) or "replaced"
             )  # timeout, gone, arrived, stopped, ...; else a new search
+            asked = getattr(getattr(session, "reacquirer", None), "asked", [])  # docs/58: Claude's same-object answers
             logger.info(
-                "Guidance for %s to %r ended after %.0f s (%s)",
+                "Guidance for %s to %r ended after %.0f s (%s)%s",
                 device,
                 session.phrase,
                 time.time() - session.stats.started,
                 ended,
+                f"; Claude asked {len(asked)}, said yes {sum(1 for a in asked if a)}" if asked else "",
             )
 
     def _record(self, device: str, event: dict[str, Any], frame: LiveFrame) -> None:

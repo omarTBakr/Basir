@@ -11,6 +11,7 @@ participant "llm :18085\n(llama.cpp, Gemma 4 E4B)" as llm
 participant "Locator\n(MemoryLocator)" as locator
 participant "Langfuse :13001\n(prompts + traces)" as langfuse
 participant "AskMonitor\n(Conversation.record)" as monitor
+participant "ReviewLog\n(review/<session>/turns.jsonl)" as review
 actor "Developer\n(Console: Conversations tab)" as dev
 
 user -> page : hold "Hold to ask"
@@ -64,6 +65,7 @@ end
 session --> page : done {text, lang}
 session --> page : turn_end
 monitor --> dev : turn {timings, tools, LLM rounds, spoken sentences, status}
+session -> review : the same events (fan_out): one line per turn,\nthe picture shown saved with faces blurred (docs/51)
 
 alt user talks over the answer (the mic stays open while Basir speaks)
   speech --> session : speech_start

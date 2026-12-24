@@ -2,11 +2,18 @@
 <p class="muted">The object catalogue needs the keyframe memory, which is off: {{ reason or "not started" }}.</p>
 {% else %}
 <p class="muted">
-  Objects live as long as their phone session and are erased when it ends.
+  Objects live as long as their phone session and are erased when it ends, except those of the room scan.
   {{ objects | length }} objects{% if worlds %} in {{ worlds | length }} world{{ "s" if worlds | length != 1 }}{% endif %}.
   {% if pending %}{{ pending }} keyframes still to scan (only while the GPU is idle).{% else %}Every keyframe is scanned.{% endif %}
   {% if catalogue and catalogue.last_error %}<span class="bad">Last error: {{ catalogue.last_error }}</span>{% endif %}
   {% if not catalogue %}The background scan is off (CATALOGUE=false).{% endif %}
+</p>
+<p id="home-scan">
+  {% if home_scan %}The room scan <strong>{{ home_scan }}</strong> is the home room ({{ home_world }}): new sessions join it,
+  and its objects stay after a session ends.
+  <button class="btn" hx-post="/api/home_scan/forget" hx-target="#home-scan" hx-swap="innerHTML"
+          hx-confirm="Forget the scanned room and the objects found in it?">Forget the home scan</button>
+  {% else %}<span class="muted">No room scanned yet: on the phone, Settings → Scan the room.</span>{% endif %}
 </p>
 {% if objects %}
 <div class="object-cards">

@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.20.0",
     "cryptography>=50.0.2",
+    "einops>=0.8",  # VGGT, the map rebuild model (docs/54)
     "fastapi>=0.162.2",
     "httpx>=0.28.1",
     "jinja2>=3.1.6",
@@ -54,7 +55,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "robot"]  # robot/basir_robot: the robot client (docs/59), not part of the server package
 markers = [
     "network: hits the internet (deselected by default; run with -m network)",
     "slow: spawns processes, servers or downloads; runs by default, skip with -m 'not network and not slow'",
@@ -91,8 +92,14 @@ clip = { git = "https://github.com/ultralytics/CLIP.git", rev = "7ffa84b3bfa40c4
 # override here, per module, only for a new dependency that has none.
 
 # ultralytics (YOLO-World / YOLOE in basir/bench/detectors.py) is in the optional `bench` group,
-# which CI does not install: without this mypy fails there on the import. onnx2torch (the face
+# which CI does not install: without this mypy fails there on the import. vggt (the map rebuild, docs/54) is
+# fetched at run time into a cache folder, so it is never installed. onnx2torch (the face
 # model's ONNX loader, docs/41) ships no type information.
 [[tool.mypy.overrides]]
-module = ["ultralytics", "ultralytics.*", "onnx2torch", "onnx2torch.*"]
+module = ["ultralytics", "ultralytics.*", "onnx2torch", "onnx2torch.*", "vggt", "vggt.*"]
+ignore_missing_imports = true
+
+# ROS 2 (rclpy, tf2_ros) exists only on the robot and in the simulator container (robot/, docs/59).
+[[tool.mypy.overrides]]
+module = ["rclpy", "rclpy.*", "tf2_ros", "tf2_ros.*", "std_msgs.*", "nav_msgs.*", "sensor_msgs.*", "sensor_msgs_py.*", "smbus2.*", "serial.*", "geometry_msgs.*"]
 ignore_missing_imports = true

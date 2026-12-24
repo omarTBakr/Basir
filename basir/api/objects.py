@@ -6,6 +6,7 @@ GET  /api/objects?world=&label=   the same as JSON
 GET  /objects/{id}/thumb.jpg      an object's mask thumbnail
 POST /api/objects/clear           forget the catalogue and scan every keyframe again (not of ended sessions)
 DELETE /api/objects/{id}          remove one object, its thumbnail and its sightings (docs/41)
+POST /api/home_scan/forget        forget the scanned room: its keyframes, sightings and objects (docs/57)
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+
+from basir.memory.store_sessions import SCAN_PREFIX
 
 router = APIRouter()
 
@@ -50,6 +53,9 @@ async def _listing(request: Request, world: str | None, label: str | None) -> di
     try:
         objects = await store.objects(world=_filter(world), label=_filter(label))
         pending = await store.uncatalogued_count()
+        home = request.app.state.settings.home_world
+        sessions = getattr(store, "world_sessions", None)
+        scans = await sessions(home, SCAN_PREFIX) if home and sessions is not None else []
     except Exception as err:
         return {"on": False, "reason": f"its database is unreachable ({type(err).__name__})", "objects": []}
     return {
@@ -58,6 +64,8 @@ async def _listing(request: Request, world: str | None, label: str | None) -> di
         "pending": pending,
         "objects": [o.as_dict() for o in objects],
         "worlds": sorted({o.world for o in objects}),
+        "home_scan": scans[-1] if scans else None,  # docs/57
+        "home_world": home,
     }
 
 
@@ -92,6 +100,19 @@ async def object_thumb(request: Request, object_id: str) -> Response:
 async def objects_clear(request: Request) -> JSONResponse:
     removed = await _store(request).clear_objects()
     return JSONResponse({"removed": removed})
+
+
+@router.post("/api/home_scan/forget", response_class=PlainTextResponse)
+async def home_scan_forget(request: Request) -> str:
+    """Forget the scanned room (docs/57): live sessions stop joining it until the room is scanned again."""
+    store = _store(request)
+    home = request.app.state.settings.home_world
+    scans = await store.world_sessions(home, SCAN_PREFIX) if home else []
+    for session in scans:
+        await store.delete_session(session)
+    objects = await store.clear_world_objects(home) if scans else 0
+    detached = await store.detach_world(home, SCAN_PREFIX) if scans else []
+    return f"forgot the room scan: {len(scans)} scan(s), {objects} objects; {len(detached)} sessions back on their own"
 
 
 @router.delete("/api/objects/{object_id}")

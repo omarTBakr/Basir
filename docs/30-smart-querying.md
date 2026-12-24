@@ -29,7 +29,7 @@ Plain questions ("where is the laptop?") take exactly the spatial memory path, w
    | near | Grounding DINO looks for the other object on the same keyframes (cached). The score is exp(−distance / 1.5 box diagonals) to its nearest box; 0 when it is not in the frame | 0.3 |
    | place | SigLIP 2 similarity of the whole keyframe to "a photo of a kitchen" (one pgvector query), spread to 0–1 | 0.2 |
 
-4. **The picture check** (`basir/query/rerank.py`). This runs **only when the best two distinct candidates score
+4. **The picture check** (`basir/query/rerank.py`; on Claude since docs/58, `ClaudeReranker`). This runs **only when the best two distinct candidates score
    within 0.2** (`QUERY_RERANK_MARGIN`), that is, when the scores alone cannot tell them apart.
    - The local Gemma 4 E4B gets the 4 best distinct crops side by side in one numbered image and answers with JSON:
      `{"pick": n | null, "why": "..."}`.

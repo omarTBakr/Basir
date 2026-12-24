@@ -6,10 +6,10 @@ autonumber "<b>0"
 actor User as user
 participant "Phone page /\nConsole Ask tab" as ui
 participant "AskSession\n(basir/ask/session.py)" as ask
-participant "Gemma 4\n(llama.cpp)" as llm
+participant "Claude Haiku 5.5\n(Anthropic API)" as llm
 participant "run_tool\n(basir/ask/tools.py)" as tool
 participant "MemoryLocator\n(basir/memory/locator.py)" as loc
-participant "Reranker\n(basir/query/rerank.py)" as rr
+participant "ClaudeReranker\n(basir/query/rerank.py)" as rr
 participant "WorkerPerception →\nGPU worker" as gpu
 database "MemoryStore\n(Postgres + pgvector)" as store
 participant "IngestState\n(current poses)" as poses
@@ -27,10 +27,15 @@ tool -> tool : split_name(): "wooden chair" → noun "chair",\nattributes ["wood
 tool -> loc : find(phrase, since_minutes, phrase_en, from_device[, describe])
 opt not described, REMEMBER_MAX_AGE_S on (2026-12-09, docs/33)
   loc -> poses : current_pose(from_device)
-  loc -> loc : matching_labels(phrase_en, nouns): "my car keys" → keys
+  loc -> loc : matching_labels(phrase_en, nouns): "my car keys" → keys,\n+ this session's taught labels naming the same thing ("bed" ↔ "my bed", docs/52)
   loc -> store : remembered(labels, since = now − 6 h)\n(fresh sightings, moved by t_world_session into their world)
   alt a sighting in the phone's current world
-    loc --> tool : FindResult: newest sighting of ≤ 3 places,\ndirection + distance from the current pose, "seen N min ago"
+    loc -> rr : choose(crops of the ≤ 3 places, phrase) (docs/52)
+    alt none of them
+      loc -> store : mark_stale(ids); then the keyframe search below
+    else pick / timeout
+      loc --> tool : FindResult: the picked place first (checked = confirmed),\ndirection + distance from the current pose, "seen N min ago"
+    end
     note right of loc : no keyframe search; guidance starts as usual
   else none, or no current pose
     loc -> loc : the keyframe search below
@@ -74,11 +79,16 @@ loop top 5 ranked frames with depth and pose
 end
 opt attributes or near, and the best two distinct candidates within 0.2
   loc -> rr : choose(4 best distinct crops, "wooden chair")
-  rr -> llm : one numbered montage (vision projector on the CPU),\nthinking off, 1.5 s timeout
+  rr -> llm : one numbered montage as an image block,\nthinking off, 4 s timeout (docs/58)
   llm --> rr : {"pick": n | null, "why": "…"}
   rr --> loc : Verdict(pick / none / timeout)
   loc -> loc : pick first (its SAM 2 mask and position);\nnone → checked = no_match
 end
+opt nothing checked yet (docs/52: every answer is checked)
+  loc -> rr : choose(4 best distinct crops, "mug")
+  rr --> loc : pick → first, checked = confirmed;\nnone → checked = unsure ("say you are not sure")
+end
+note over loc, gpu : docs/52: places the user rejected ("that's not it" → wrong_object →\nreject()) are dropped; a SAM 2 mask that is not one object in its box\n(mask_ok: < 12 % of the box, mostly outside, or in bits) is not used\nfor the position nor drawn: the picture shows the box only
 loc -> loc : choose(): best + others > 0.5 m away in the same world\n(no positions: pick(), ≥ 2 min apart)
 loc -> poses : current_pose(from_device) (≤ 30 s old)
 loc -> loc : directions() only if the pose is in the sighting's world:\nbearing, distance, height → "at 1 o'clock, to your right,\nabout 3 steps away (2.1 m)" (docs/46: clock hour, steps)

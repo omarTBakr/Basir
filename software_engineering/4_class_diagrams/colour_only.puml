@@ -13,11 +13,18 @@ package basir.estimate {
     +segment: int
     +last_inliers: int
     +closures / rejoins / merges: int
-    +track(rgb, depth_m): Track
+    +depth_waits: int
+    +track(rgb, depth_m | DepthSource): Track
     -_align(keyframe, features): pose
     -_close_loop(): older keyframe nearby
     -_rejoin(): while lost
     -_try_merge(): new segment → earlier one
+  }
+  class DepthBudget {
+    +every_s = 1.0
+    +periodic(t): bool
+    +allows(need): start, rejoin, keyframe, weak
+    +used(t)
   }
   class _Keyframe << (D,#dddddd) dataclass >> {
     points, descriptors
@@ -34,6 +41,12 @@ package basir.estimate {
     +camera_turn(q_before, q_after): 3x3
     +level(R_world_cam, gravity_cam, up): 3x3
     +quaternion_matrix(q): 3x3
+  }
+  class GapMotion {
+    +accelerometer: bool
+    +tracked(t, position)
+    +lost(t, accel_session | None)
+    +offset(): metres, at most 1
   }
   class GravityUp {
     +settle = 20, agree_deg = 5
@@ -59,18 +72,25 @@ package basir.api.estimate {
     +anchors: dict[int, T_root_segment]
     +exact: set[int]  ' segments in segment 0's merge group
     +turns: {gyroscope, gravity, none}
+    +motion: GapMotion  ' docs/55
+    +anchor_errors: guess vs held, m per merge
     +lost_since: float | None
     +on_tracking (callback: the live map)
     +ups: dict[str, GravityUp]
     +on_merge / on_correct (callbacks)
     +depth_scale: float
+    +ration_depth: bool  ' docs/55: on in the app
+    +budget: DepthBudget
+    +tracked_only / keyframe_depth / offered: int
+    +rates(): received, located fps
     +offer(frame)
     +calibrate(distance_m): (scale | None, why)
     +run()
     +process(frame): QueuedFrame | None
     +stats(): dict
     +anchored(session_a, session_b): bool
-    -_anchor(track, rotation, gravity, up): turned by the gyroscope
+    -_anchor(track, rotation, gravity, up, header): turned by the gyroscope; GapMotion's guess logged
+    -_gap(header): acceleration into session axes
     -_exact(newer, into, T): measured on a merge
   }
 }
@@ -106,6 +126,8 @@ package basir.spatial {
   }
 }
 ColourOnlyEstimator --> FeatureTracker
+ColourOnlyEstimator --> DepthBudget : which frames wait for depth
+ColourOnlyEstimator --> GapMotion : how far it moved while lost (measured only)
 ColourOnlyEstimator --> GravityUp : one per segment
 ColourOnlyEstimator ..> imu : a new segment's turn
 ColourOnlyEstimator ..> cal

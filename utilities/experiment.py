@@ -98,6 +98,21 @@ def open_run(
     return run_id
 
 
+def log_to_run(run_id: str | None, metrics: dict[str, float], artifacts: Iterable[Path] = ()) -> None:
+    """Log metrics and files to a run made by `open_run` while it is open (a pipeline's parent run)."""
+    if run_id is None:
+        return
+    try:
+        client = MlflowClient(get_settings().mlflow_uri)
+    except Exception as e:
+        _warn(f"MLflow logging failed: {e}")
+        return
+    for key, value in metrics.items():
+        _safe(client.log_metric, run_id, key, float(value))
+    for path in artifacts:
+        _safe(client.log_artifact, run_id, str(path))
+
+
 def close_run(run_id: str | None, failed: bool = False, tags: dict[str, str] | None = None) -> None:
     """Set `tags` on a run made by `open_run` and end it FINISHED (or FAILED)."""
     if run_id is None:

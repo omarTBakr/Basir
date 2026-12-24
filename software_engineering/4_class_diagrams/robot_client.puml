@@ -1,0 +1,90 @@
+@startuml
+!include ../_style.iuml
+title The robot program (robot/basir_robot) and the laptop's posed frames (as built, docs/59)
+
+package "robot/basir_robot (on the Pi)" {
+  interface Camera {
+    +latest() : Shot | None
+    +close()
+  }
+  class Shot {
+    +taken : float
+    +jpeg : bytes
+    +width : int
+    +height : int
+    +number : int
+  }
+  class UvcCamera
+  class FileCamera
+  Camera <|.. UvcCamera
+  Camera <|.. FileCamera
+
+  interface PoseSource {
+    +locate(taken) : Located | None
+    +status() : dict
+  }
+  class Located {
+    +pose : 4x4 T_world_cam
+    +world : str
+    +up : list
+    +age_s : float
+  }
+  class NoPose
+  class FixedPose
+  class TfPose <<rclpy>>
+  PoseSource <|.. NoPose
+  PoseSource <|.. FixedPose
+  PoseSource <|.. TfPose
+
+  class Link {
+    +server, device, token
+    +fingerprint : sha256
+    +save() / load()
+    +stream_url
+  }
+  class Streamer {
+    +run()
+    +stop()
+    +send_control(message) : bool
+    +message(seq, taken, jpeg, w, h) : bytes
+  }
+  class Telemetry
+  class RobotWeb {
+    +serve(port)
+    +forward(message) : bool
+  }
+  class "wire.encode()" as wire
+  class Intrinsics
+
+  Streamer --> Link
+  Streamer --> Camera
+  Streamer --> PoseSource
+  Streamer --> Telemetry
+  Streamer ..> wire
+  wire ..> Intrinsics
+  RobotWeb --> Camera
+  RobotWeb ..> Streamer : control, status
+}
+
+package "basir/api (the laptop)" {
+  class PosedDepthEstimator {
+    +offer(frame)
+    +run()
+    +process(frame) : QueuedFrame
+  }
+  class "posed" as posedfns <<functions>> {
+    +needs_depth(frame)
+    +pose_only(frame)
+    +scaled_depth(raw, header, scale)
+    +lidar_scale(depth, columns, row, ranges)
+  }
+  class IngestState {
+    +posed : factory
+    +posed_estimators
+  }
+  IngestState --> PosedDepthEstimator
+  PosedDepthEstimator ..> posedfns
+}
+
+Streamer ..> IngestState : WSS /ws/stream/{device}
+@enduml

@@ -1,6 +1,6 @@
 @startuml
 !include ../_style.iuml
-title Colour-only frame — depth, scale, pose, merges, gravity up, relocalisation, fan-out (as built, docs/32)
+title Colour-only frame — tracked every frame, depth for kept frames, scale, pose, merges, gravity up, fan-out (as built, docs/32, docs/55)
 autonumber "<b>0"
 
 participant "Phone\n(colour only)" as phone
@@ -13,19 +13,28 @@ participant "_fan_out\nmap · memory · pose · guidance" as fan
 participant "MapManager" as maps
 database "MemoryStore" as db
 
-phone -> ingest : JPEG + gravity (camera-frame up from devicemotion), no depth, no pose
+phone -> phone : capture every 1/fps from the last capture's start;\nup to 2 JPEG encodes in flight on the encoder worker\n(OffscreenCanvas; else two canvases on the page), sent in order
+phone -> ingest : JPEG + gravity, rotation, accel (camera axes, gravity removed),\ncapture timestamp; no depth, no pose
 ingest -> ingest : latest.publish, recorder, bus.put (live inference unchanged)
 ingest -> est : offer(frame)  (latest wins, never blocks)
-loop at most ESTIMATE_HZ
-  est -> gpu : estimate_depth(jpeg, 256)
-  gpu --> est : uint16 depth + header depth dict
-  est -> est : _scaled: depth × this phone's scale (depth_scales.json)\nwhile calibrating: collect the centre median first
-  est -> trk : track(rgb, depth, timestamp)  (intrinsics: phone's, or 65° across the long side)
+loop at most ESTIMATE_HZ (10): every frame is tracked
+  alt first frame, calibrating, or no depth for 1 s (DepthBudget.periodic)
+    est -> gpu : estimate_depth(jpeg, 256)
+    gpu --> est : uint16 depth + header depth dict
+    est -> est : _scaled: depth × this phone's scale (depth_scales.json)\nwhile calibrating: collect the centre median first
+    est -> trk : track(rgb, depth, timestamp)  (intrinsics: phone's, or 65° across the long side)
+  else any other frame (docs/55)
+    est -> trk : track(rgb, depth source, timestamp)
+    opt the tracker keeps this frame: start, re-join, new keyframe,\nor a weak match (previous-frame candidate)
+      trk -> gpu : estimate_depth (from the tracker's thread; the event loop stays free)
+      gpu --> trk : depth (scaled), kept for this frame
+    end
+  end
   trk -> trk : match the keyframe, the previous frame and the 2 keyframes\nnearest the predicted pose; best PnP (5 px)\nrefused: > 4 m from its keyframe, a re-join > 1.5 m away,\na jump > 0.5 m / 45° per step (gap allowance ≤ 4 steps)\nno pose for 3 s → new segment (a new number)
   trk --> est : Track(pose | None, segment, lost, merged)
   alt chained segments (ESTIMATE_CHAIN_SEGMENTS, default)
     opt first frame of a new segment
-      est -> est : now = anchor[before] · last pose there, turned by\ncamera_turn(rotation then, rotation now) (gyroscope),\nelse level(now, gravity, up); anchor[new] = now · pose⁻¹\n(the position is still a guess: the phone may have walked)
+      est -> est : now = anchor[before] · last pose there, turned by\ncamera_turn(rotation then, rotation now) (gyroscope),\nelse level(now, gravity, up); anchor[new] = now · pose⁻¹\n(the position is held; GapMotion's guess of how far it moved,\nwalking speed + accel, is logged and checked at a merge, not applied)
     end
     opt merged = (newer segment, T_into_newer)
       est -> est : anchor[newer] = anchor[into] · T (measured);\nthe two segments join one group (anchored → plain directions)
@@ -44,12 +53,12 @@ loop at most ESTIMATE_HZ
   end
   est -> est : GravityUp[session when chained, else segment].add(pose, gravity)\nup = mean of R_world_cam·gravity, frozen when the 20-reading mean\nholds within 4° (or after 60 readings)
   alt pose is None (lost)
-    est -> est : count lost; hold the frame back; lost_since = now\n(lost ≥ 1.5 s: current_pose() is None, no stale directions)
+    est -> est : count lost; hold the frame back; lost_since = now;\nGapMotion.lost(t, accel turned into session axes)\n(lost ≥ 1.5 s: current_pose() is None, no stale directions)
     est -> maps : tracking(device, {lost, segment, segments, merges}) on a change
   else segment joined home
     est -> fan : header(pose = T_home_session @ pose, world = home, estimated)\nmemory session = <segment>.h
   else chained (not joined)
-    est -> fan : header(pose = anchor[segment] @ pose, world = <session>, estimated)\nmemory session = <segment>: one world for the whole session
+    est -> fan : header(pose = anchor[segment] @ pose, world = <session>, estimated)\nmemory session = <segment>: one world for the whole session\nno depth for this frame: pose_source = "track": pose, trail, recording,\nguidance, people; not the live map, memory or teach
   else not joined yet (chaining off)
     est ->> rel : offer(device, segment, jpeg, K, pose)  (≤ every 2 s)
     est -> fan : header(pose, world = <segment>, up = gravity up\n(else -y of first camera), estimated)

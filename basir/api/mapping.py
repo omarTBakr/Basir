@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Any
@@ -68,7 +69,8 @@ MARKER_TTL_S = 300.0
 CAMERA_EVERY_S = 0.5  # the phone's position goes to viewers this often, keyframe or not
 ESTIMATED_MIN_OBS = 1  # estimated depth rarely hits a 2 cm voxel twice: a colour-only phone's map shows every hit
 MAP_EXPERIMENT = "console-live-map"
-CLOUD_EXPERIMENTS = ("phase0-pointcloud", MAP_EXPERIMENT)
+REBUILD_EXPERIMENT = "map-rebuild"  # basir.pipelines.map_rebuild (docs/54)
+CLOUD_EXPERIMENTS = ("phase0-pointcloud", MAP_EXPERIMENT, REBUILD_EXPERIMENT)
 POLICY_VIOLATION, TRY_AGAIN_LATER = 1008, 1013  # WebSocket close codes
 
 router = APIRouter()
@@ -187,6 +189,9 @@ class MapSession:
     pending_part: str | None = None
     camera_sent: float = 0.0  # when the camera position was last sent outside a keyframe
     tracking: dict[str, Any] = field(default_factory=dict)  # the colour-only tracker's state, for viewers
+    # docs/55: a colour-only phone (estimated depth): every map of it, shown, background or part, shows what one
+    # keyframe saw. Set once and kept, also across a reconnect (a new world) and a reset.
+    estimated: bool = False
 
     def live_markers(self, now: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if now is None else now
@@ -286,8 +291,12 @@ class MapManager:
         up = [float(v) for v in header.up] if header.up is not None else [0.0, 1.0, 0.0]  # absent = WebXR
         if world is None or world == session.world:
             session.send_up(up, time.monotonic())
-        if header.estimated and session.keyframes == 0 and not session.parts:
-            session.vmap.min_obs = ESTIMATED_MIN_OBS  # estimated depth: show what one keyframe saw, the map grows live
+        if header.estimated and not session.estimated:
+            # estimated depth: show what one keyframe saw, the map grows live. Before docs/55 only the session's first
+            # map got this: after a reconnect (a new world) the 2026-12-15 13:28 walk showed 107 k of 1.2 M voxels.
+            session.estimated = True
+            for vmap in (session.vmap, *(w.vmap for w in session.background.values()), *session.parts.values()):
+                vmap.min_obs = ESTIMATED_MIN_OBS
         now = time.monotonic()
         if (world is None or world == session.world) and now - session.camera_sent >= CAMERA_EVERY_S:
             session.camera_sent = now
@@ -411,20 +420,19 @@ class MapManager:
                 if world is None or world == session.world:
                     await self._fuse_step(session, frame, part)
                 elif session.world is not None and session_root(world) != session_root(session.world):
-                    self._switch(session, world, WorldMap(*self._empty()))  # a new connection: start again now
+                    self._switch(session, world, WorldMap(*self._empty(session)))  # a new connection: start again now
                     await self._fuse_step(session, frame)
                 else:
                     await self._fuse_background(session, frame, world)
 
-    def _empty(self) -> tuple[VoxelMap, KeyframeGate]:
+    def _empty(self, session: MapSession | None = None) -> tuple[VoxelMap, KeyframeGate]:
         s = self.settings
-        return VoxelMap(s.map_voxel_m, s.map_max_points, s.map_min_obs), KeyframeGate(
-            s.map_keyframe_m, s.map_keyframe_deg
-        )
+        min_obs = ESTIMATED_MIN_OBS if session is not None and session.estimated else s.map_min_obs
+        return VoxelMap(s.map_voxel_m, s.map_max_points, min_obs), KeyframeGate(s.map_keyframe_m, s.map_keyframe_deg)
 
     async def _fuse_background(self, session: MapSession, frame: QueuedFrame, world: str) -> None:
         """Fuse a frame of another tracking segment off screen; show that world once it has enough keyframes."""
-        other = session.background.pop(world, None) or WorldMap(*self._empty())
+        other = session.background.pop(world, None) or WorldMap(*self._empty(session))
         session.background[world] = other  # most recent last
         _trim(session.background)
         if world not in session.background:  # it was the smallest: it comes back with its next frame
@@ -501,7 +509,7 @@ class MapManager:
             session.broadcast(json.dumps(session.meta()))
             logger.info("Live map of %s: %s folded into %s (%d voxels shown)", session.device, source, into, len(shown))
             return
-        dst = session.background.pop(into, None) or WorldMap(*self._empty())
+        dst = session.background.pop(into, None) or WorldMap(*self._empty(session))
         dst.vmap.absorb(src.vmap, transform)
         dst.trail = dst.trail + _moved_trail(src.trail, transform)
         dst.keyframes += src.keyframes
@@ -594,7 +602,7 @@ class MapManager:
 
     def _clear(self, session: MapSession) -> None:
         """Empty the map, trail and markers and tell the viewers; the caller holds `session.lock`."""
-        session.vmap, session.gate = self._empty()
+        session.vmap, session.gate = self._empty(session)
         session.background.clear()
         session.parts.clear()
         session.trail.clear()
@@ -653,6 +661,10 @@ def _maps(request: Request | WebSocket) -> MapManager:
 def _check_device(device_id: str) -> None:
     if not valid_device_id(device_id):
         raise HTTPException(404, "invalid device id")
+
+
+MESH_FILE = "mesh.ply"  # the rebuild's solid room next to its cloud (docs/57)
+RUN_ID = re.compile(r"[0-9a-f]{32}")
 
 
 @router.websocket("/ws/map/{device_id}")
@@ -746,6 +758,31 @@ async def map_run_cloud(request: Request, run_id: str) -> Response:
     return Response(body, media_type="application/octet-stream")
 
 
+@router.get("/api/map/runs/{run_id}/mesh")
+async def map_run_mesh(request: Request, run_id: str) -> Response:
+    """A saved run's solid room (docs/57): its `mesh.ply` as is (binary PLY with vertex colours), for PLYLoader."""
+    if not RUN_ID.fullmatch(run_id):
+        raise HTTPException(404, "invalid run id")
+    try:
+        body = await asyncio.to_thread(_load_run_mesh, request.app.state.settings.mlflow_uri, run_id)
+    except (FileNotFoundError, OSError) as e:
+        raise HTTPException(404, f"run {run_id} has no solid room") from e
+    return Response(body, media_type="application/octet-stream")
+
+
+def _load_run_mesh(tracking_uri: str, run_id: str) -> bytes:
+    import mlflow
+
+    with tempfile.TemporaryDirectory(prefix="basir-mesh-") as tmp:
+        try:
+            local = mlflow.artifacts.download_artifacts(
+                run_id=run_id, artifact_path=MESH_FILE, tracking_uri=tracking_uri, dst_path=tmp
+            )
+        except Exception as e:  # mlflow raises its own errors for a missing artifact
+            raise FileNotFoundError(str(e)) from e
+        return Path(local).read_bytes()
+
+
 def _list_cloud_runs(tracking_uri: str) -> list[dict[str, Any]]:
     from mlflow.tracking import MlflowClient
 
@@ -761,10 +798,25 @@ def _list_cloud_runs(tracking_uri: str) -> list[dict[str, Any]]:
             "run_id": r.info.run_id,
             "name": r.info.run_name,
             "started": r.info.start_time,
-            "points": r.data.metrics.get("points_downsampled") or r.data.metrics.get("voxels"),
+            "points": r.data.metrics.get("points_downsampled")
+            or r.data.metrics.get("voxels")
+            or r.data.metrics.get("points"),
+            "up": _up_tag(r.data.tags.get("basir.up")),
+            "triangles": int(r.data.metrics.get("triangles") or 0),  # docs/57: a solid room to open (mesh.ply)
         }
         for r in runs
+        # a pipeline's steps carry no cloud (its parent run does), nor does a run that failed or is still going
+        if "basir.step" not in r.data.tags and r.data.tags.get("basir.status", "succeeded") == "succeeded"
     ]
+
+
+def _up_tag(value: str | None) -> list[float] | None:
+    """A run's `basir.up` tag ("0,1,0") as the cloud's up axis, None when absent or malformed."""
+    try:
+        up = [float(v) for v in (value or "").split(",")]
+    except ValueError:
+        return None
+    return up if len(up) == 3 and any(up) else None
 
 
 def _load_run_cloud(tracking_uri: str, run_id: str) -> bytes:
@@ -772,7 +824,8 @@ def _load_run_cloud(tracking_uri: str, run_id: str) -> bytes:
     import open3d as o3d
 
     client = mlflow.tracking.MlflowClient(tracking_uri=tracking_uri)
-    ply = next((a.path for a in client.list_artifacts(run_id) if a.path.endswith(".ply")), None)
+    plies = [a.path for a in client.list_artifacts(run_id) if a.path.endswith(".ply") and a.path != MESH_FILE]
+    ply = plies[0] if plies else None
     if ply is None:
         raise FileNotFoundError(f"run {run_id} has no .ply artifact")
     with tempfile.TemporaryDirectory(prefix="basir-cloud-") as tmp:  # deleted once read, so nothing leaks

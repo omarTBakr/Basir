@@ -2,7 +2,8 @@
 # Manage Basir's local stack (MLflow, Airflow, Postgres, Prometheus, Grafana).
 #
 #   scripts/stack.sh up        # build, start and wait until healthy
-#   scripts/stack.sh up --voice   # also the Ask feature's llm and speech services (GPU)
+#   scripts/stack.sh up --voice   # also the Ask feature's speech service (GPU)
+#   scripts/stack.sh up --voice --local-llm   # and the local Gemma (only for LLM_PROVIDER=local, docs/58)
 #   scripts/stack.sh up --langfuse   # also Langfuse (Ask traces, versioned prompts); flags combine
 #   scripts/stack.sh down      # stop (volumes are kept)
 #   scripts/stack.sh status    # containers, URLs and Prometheus target health
@@ -141,7 +142,7 @@ print_urls() {
   Langfuse (--langfuse) http://127.0.0.1:13001 (admin@basir.local, LANGFUSE_ADMIN_PASSWORD in env/stack.env)
   Prometheus      http://127.0.0.1:19090
   Postgres        127.0.0.1:${pg_port:-15433}
-  LLM (--voice)   http://127.0.0.1:18085   (llama.cpp, OpenAI API)
+  LLM (--local-llm) http://127.0.0.1:18085   (llama.cpp, OpenAI API)
   Speech (--voice) http://127.0.0.1:18090  (Whisper + TTS)
 EOF
 }
@@ -192,6 +193,7 @@ case "$command" in
         for flag in "$@"; do
             case "$flag" in
                 --voice) profiles+=(--profile voice); warn_gpu_holders ;;
+                --local-llm) profiles+=(--profile local-llm) ;;
                 --langfuse) profiles+=(--profile langfuse); langfuse=1 ;;
                 *) usage ;;
             esac
@@ -202,11 +204,11 @@ case "$command" in
         ;;
     down)
         ensure_engine
-        compose --profile voice --profile langfuse down
+        compose --profile voice --profile local-llm --profile langfuse down
         ;;
     status)
         ensure_engine
-        compose --profile voice --profile langfuse ps --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
+        compose --profile voice --profile local-llm --profile langfuse ps --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
         print_urls
         print_targets
         ;;

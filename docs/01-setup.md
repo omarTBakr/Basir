@@ -77,11 +77,12 @@ Only what the built features use is configurable. Each later feature adds its ow
 | `LOCATE_FIRST_K`, `LOCATE_CONFIDENT` | `8`, `0.5` | Detect this many of them first; the rest only without a detection this sure (`0` = all at once) ([28](28-latency.md)) |
 | `MEMORY_IDLE_UNLOAD_S`, `MEMORY_WARM` | `0`, `true` | Free Grounding DINO + SAM 2 after this long idle (`0` = never); load and run them when the worker starts |
 | `DETECTOR_COMPILE` | `false` | `torch.compile` Grounding DINO (measured 1.11x and a recompile per phrase length: off) |
-| `ESTIMATE`, `ESTIMATE_HZ` | `true`, `4` | Colour-only phones: estimate depth and pose on the laptop, this many frames a second per phone ([32](32-colour-only.md)) |
+| `ESTIMATE`, `ESTIMATE_HZ` | `true`, `10` | Colour-only phones: estimate depth and pose on the laptop; this many frames a second are tracked per phone, only kept frames wait for depth ([32](32-colour-only.md), [55](55-faster-tracking.md)) |
 | `ESTIMATE_CHAIN_SEGMENTS` | `true` | Colour-only: a tracking restart continues from the last pose, so the session stays one world and directions survive a drop (approximate until a merge) ([32](32-colour-only.md)) |
 | `ESTIMATE_DEPTH_WIDTH`, `ESTIMATE_HFOV_DEG` | `256`, `65` | Columns of the estimated depth; field of view assumed without the phone's intrinsics |
 | `SEPARATE_SESSIONS` | `true` | Every phone session is independent: its own live map and world, its questions search only its own keyframes, no relocalisation; the Console still searches all ([35](35-separate-sessions.md)) |
 | `HOME_WORLD` | `home` | With `SEPARATE_SESSIONS=false`: the world colour-only sessions relocalise into (the first one claims it); empty = off |
+| `HOME_FROM_SCAN` | `true` | Once a room is scanned, colour-only sessions join it even with `SEPARATE_SESSIONS` on; no session claims home without a scan ([57](57-home-scan.md)) |
 | `CATALOGUE`, `CATALOGUE_CHUNK`, `CATALOGUE_MIN_SCORE` | `true`, `128`, `0.25` | The background object catalogue: on, nouns per OWLv2 pass, box score floor (OWLv2 scale, [37](37-detector-benchmark.md)) ([33](33-objects-guide.md)) |
 | `CATALOGUE_MERGE_M`, `CATALOGUE_IDLE_S` | `0.5`, `0.5` | Same label and world this close is one object; quiet time on the GPU worker before each scan |
 | `CATALOGUE_EXPLORE_S` | `2.0` | While a phone streams, scan its newest keyframe this often (0 = only when idle) |
@@ -96,6 +97,7 @@ Only what the built features use is configurable. Each later feature adds its ow
 | `GUIDANCE_TOTAL_CHECK_HZ` | `4` | Checks a second for all guided phones together; with more than two guided at once each one slows down, so questions keep their ~2 s ([31](31-live-load.md)) |
 | `QUERY_RERANK` | `true` | Smart querying picture check: the local Gemma (vision projector on the CPU, `LLM_MMPROJ_OFFLOAD` in `env/stack.env` to move it) picks the described object among the top crops ([30](30-smart-querying.md)) |
 | `QUERY_RERANK_TOP`, `QUERY_RERANK_SIDE`, `QUERY_RERANK_MARGIN`, `QUERY_RERANK_TIMEOUT_S` | `4`, `160`, `0.2`, `1.5` | Crops shown; pixels per crop; check only when the best two score closer than this; give up after this long |
+| `GUIDANCE_LOOKS_MIN` | `0.85` | A live box is the object when it looks this much like its stored picture (SigLIP 2 cosine), wherever the pose puts it ([56](56-guide-by-looks.md)) |
 | `GUIDANCE_FOUND_M`, `GUIDANCE_MISSING_CHECKS`, `GUIDANCE_SPEAK_EVERY_S` | `0.5`, `3`, `4` | A live mask is the object within this distance; checks that see the spot empty before "it may have moved"; at most one spoken hint this often |
 
 Derived values are read-only properties on `Settings`, not settings: `datasets_dir`, `outputs_dir`, `mlflow_uri`, `mlflow_artifacts_dir`, `mlflow_ui_url`, `devices_file`, `certs_dir`, `live_map_dir`, `langfuse_enabled`, `effective_device` (with `auto` resolved) and `default_camera_intrinsics` (the TUM / Kinect v1 camera, used when a dataset has no calibration of its own; see [Geometry](02-geometry.md#camera-intrinsics)).

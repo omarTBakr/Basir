@@ -153,6 +153,7 @@ class Catalogue:
         idle_for: Callable[[], float] | None = None,
         poll_s: float = 2.0,
         explore_s: float = 0.0,
+        source: str = "explore",
     ) -> None:
         self.store, self.perception = store, perception
         self.nouns, self.chunk = nouns, chunk
@@ -165,6 +166,7 @@ class Catalogue:
         self.last_error: str | None = None
         self._task: asyncio.Task[None] | None = None
         self._frames: dict[str, Any] = {}  # session -> (world, T_world_session)
+        self.source = source  # what its sightings are marked as: "explore", or "scan" for the home scan (docs/57)
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._run())
@@ -265,7 +267,7 @@ class Catalogue:
             return
         try:
             label, score = box["label"], float(box["score"])
-            await add(kf.session, kf.device, label, xyz.tolist(), score, kf.t_wall, kf.id, box["box"])
+            await add(kf.session, kf.device, label, xyz.tolist(), score, kf.t_wall, kf.id, box["box"], self.source)
         except Exception as e:  # the catalogue itself still works without the history
             logger.warning("Keeping a sighting of %s failed: %r", box["label"], e)
 

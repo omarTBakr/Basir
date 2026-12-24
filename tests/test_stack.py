@@ -32,7 +32,7 @@ SERVICES = {
     "prometheus",
     "grafana",
 }
-VOICE_SERVICES = {"llm", "speech"}  # profile `voice`: scripts/stack.sh up --voice
+VOICE_SERVICES = {"llm", "speech"}  # profiles `voice` (speech) and `local-llm` (llm, docs/58)
 # profile `langfuse`: scripts/stack.sh up --langfuse (all in Docker/langfuse/compose.yml)
 LANGFUSE_SERVICES = {
     "langfuse-db",
@@ -81,8 +81,8 @@ def compose_config() -> dict[str, Any]:
 
 @pytest.fixture(scope="module")
 def voice_config() -> dict[str, Any]:
-    """The stack as `scripts/stack.sh up --voice` starts it."""
-    return _compose_config("--profile", "voice")
+    """The stack as `scripts/stack.sh up --voice --local-llm` starts it."""
+    return _compose_config("--profile", "voice", "--profile", "local-llm")
 
 
 def test_langfuse_profile_stays_on_loopback_and_uses_the_stack_postgres() -> None:
@@ -106,6 +106,8 @@ def test_compose_defines_every_service(compose_config: dict[str, Any]) -> None:
 
 def test_voice_profile_adds_only_llm_and_speech(voice_config: dict[str, Any]) -> None:
     assert set(voice_config["services"]) == SERVICES | VOICE_SERVICES
+    speech_only = _compose_config("--profile", "voice")  # docs/58: Gemma is not started with --voice alone
+    assert set(speech_only["services"]) == SERVICES | {"speech"}
 
 
 def test_voice_services_use_the_gpu_on_loopback_ports(voice_config: dict[str, Any]) -> None:

@@ -1,0 +1,50 @@
+@startuml
+!include ../_style.iuml
+title After-walk map rebuild: a walk through VGGT for a clean 3D map (as built, docs/54)
+autonumber "<b>0"
+
+actor User as user
+participant "Pipelines tab\n(POST /api/pipelines/map_rebuild/run)" as tab
+participant "GpuHandover" as hand
+participant "Gemma container\n(basir-llm-1)" as llm
+participant "GPU worker\n(ProcessBackend)" as worker
+participant "scripts/run_pipeline.py map_rebuild\n→ map_rebuild.run_locally" as run
+participant "walk.rebuild_recording" as walk
+participant "VggtModel\n(VGGT-1B, GPU)" as vggt
+database "MLflow\nmap-rebuild" as ml
+participant "3D map tab" as map
+
+user -> tab : Rebuild the newest walk's map
+alt a phone is connected, or a rebuild is going
+  tab --> user : refused / "already rebuilding…"
+else
+  tab -> tab : rebuilding = true\n(new phones closed with 1013 "try again")
+  tab ->> hand : run(command), output to outputs/rebuild/last.log
+  tab --> user : rebuilding…
+  opt Gemma running
+    hand -> llm : docker stop
+  end
+  hand -> worker : stop
+  hand -> run : subprocess (GPU free but the speech model)
+  run -> ml : open_run(basir.pipeline = map_rebuild, basir.up = 0,1,0)
+  run -> walk : newest datasets/phone_* (frames with a tracker pose)
+  walk -> walk : reference depth: the phone's own,\nor Depth Anything V2 (cached) × calibrated scale
+  loop chunks of 24 frames, 8 shared
+    walk -> vggt : frames
+    vggt --> walk : poses, intrinsics, depth, confidence (chunk's own frame and scale)
+  end
+  walk -> walk : join_chunks (similarity on shared frames' depth points)\nmetric_scale · gravity_rotation (+Y up)\nfuse (2 cm voxels) · free_space_violations · segment_offsets
+  walk --> run : cloud, poses, report
+  run -> ml : cloud.ply, poses.txt, report.json on the parent run;\nchild runs check_env / rebuild / gate (violations ≤ 25 %)
+  run --> hand : exit code
+  hand -> worker : start (always)
+  opt Gemma was running
+    hand -> llm : docker start (always)
+  end
+  tab -> tab : rebuilding = false
+end
+user -> map : Saved run → "rebuilt-<recording>"
+map -> ml : /api/map/runs (parent runs, with their up axis)
+map -> ml : /api/map/runs/{id}/cloud
+map --> user : the rebuilt cloud, standing upright
+@enduml

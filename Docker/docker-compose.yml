@@ -1,8 +1,8 @@
 # Basir local stack: experiment tracking, pipeline orchestration (Airflow) and monitoring, and
-# (profile `voice`) the Ask feature's LLM and speech services, (profile `langfuse`) Langfuse.
+# (profile `voice`) the Ask feature's speech service, (profile `local-llm`) the local LLM (docs/58), (profile `langfuse`) Langfuse.
 #
 #   scripts/stack.sh up       # start (creates env/stack.env on first run)
-#   scripts/stack.sh up --voice   # also llm (llama.cpp, Gemma 4) and speech (Whisper, TTS)
+#   scripts/stack.sh up --voice   # also speech (Whisper, TTS); add --local-llm for llm (llama.cpp, Gemma 4)
 #   scripts/stack.sh status   # URLs, container health, Prometheus targets
 #
 # Each service lives in its own folder (Docker/<service>/compose.yml) next to its config

@@ -1,0 +1,54 @@
+@startuml
+!include ../_style.iuml
+title The robot: pair once, stream the camera with its map pose, the 10-inch screen (as built, docs/59)
+autonumber "<b>0"
+
+actor User as user
+participant "Robot screen\n(Chromium kiosk,\n/robot/ robot.js)" as page
+participant "Robot program\n(basir_robot on the Pi)" as robot
+participant "Screen helper\n(127.0.0.1:8090)" as helper
+participant "Phone listener\n(:18001, TLS)" as ingest
+participant "PosedDepthEstimator" as posed
+participant "GPU worker\n(estimate_depth)" as gpu
+participant "Fan-out\n(map, keyframes,\nsightings, pose)" as fan
+participant "Ask socket\n(/ws/ask/robot-1)" as ask
+
+== once ==
+robot -> ingest : POST /pair {device: robot-1}
+ingest --> robot : code 4821 (shown on the Devices tab)
+user -> ingest : Devices tab → Approve
+robot -> ingest : GET /pair/{id}
+ingest --> robot : token (once)
+robot -> robot : pin the certificate's SHA-256,\nsave link.json (mode 600)
+
+== streaming ==
+robot -> ingest : WSS /ws/stream/robot-1, {"type": "auth", token}\n(certificate checked against the pin)
+loop 10 fps
+  robot -> ingest : header {pose = T_map_cam, world = robot-map,\nup = [0,0,1], gravity, intrinsics} + JPEG
+  alt pose and no depth
+    ingest -> posed : offer (newest wins)
+    ingest -> fan : this frame, pose only (trail, guidance)
+    posed -> gpu : depth (at most ESTIMATE_HZ)
+    gpu --> posed : metric depth
+    posed -> fan : frame + depth × device scale
+  else no pose (colour-only, as a phone)
+    ingest -> ingest : ColourOnlyEstimator (tracker)
+  end
+  ingest --> robot : result {latency_ms, dropped}
+end
+
+== the screen ==
+page -> helper : GET /status (each second, Origin = the laptop)
+helper --> page : camera, link numbers, pose, control replies
+user -> page : Camera tab
+page -> helper : GET /feed.mjpg (only while the tab is open)
+user -> page : Scan → Start scan
+page -> helper : POST /control {"type": "scan", "on": true}
+helper -> robot : send_control
+robot -> ingest : {"type": "scan", "on": true} (docs/57)
+user -> page : Find → hold to ask
+page -> helper : GET /link
+helper --> page : device, token
+page -> ask : auth, 16 kHz speech (voice.js)
+ask --> page : answer text, sighting picture, speech (HDMI speakers)
+@enduml

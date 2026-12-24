@@ -34,6 +34,7 @@ of failures after the return start a new one (chained by the gyroscope like any 
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import math
 
@@ -68,11 +69,41 @@ def rotation_deg(t: np.ndarray) -> float:
     return math.degrees(math.acos(float(np.clip((np.trace(t[:3, :3]) - 1) / 2, -1.0, 1.0))))
 
 
+DepthSource = Callable[[str], "np.ndarray | None"]
+"""This frame's depth, asked only when needed (docs/55): `need` is "start", "rejoin" or "keyframe" (the frame's
+points are kept: give it; None makes a due keyframe wait a frame) or "remember" (the previous-frame candidate: only if
+already at hand). Locating a frame needs no depth of its own: PnP uses its keyframe's."""
+
+
+class DepthBudget:
+    """Which frames get depth when tracking runs faster than depth can be estimated (docs/55).
+
+    Starting, re-joining a segment and every new keyframe always get it: on TUM fr1/room putting a due keyframe off
+    by even one frame split the walk (1 segment uncapped, 2 at 8 a second, 3 at 4). Other frames are located against
+    their keyframe without depth, except that when nothing asked for `every_s` the next frame gets it anyway, so the
+    live map and memory still see a phone that stands still. Times are seconds on any one clock."""
+
+    def __init__(self, every_s: float = 1.0) -> None:
+        self.every_s = every_s
+        self.last = -math.inf
+
+    def periodic(self, t: float) -> bool:
+        return t - self.last >= self.every_s
+
+    @staticmethod
+    def allows(need: str) -> bool:
+        return need in ("start", "rejoin", "keyframe", "weak")
+
+    def used(self, t: float) -> None:
+        self.last = t
+
+
 class FeatureTracker:
     """ORB features matched to the last keyframe, pose by PnP + RANSAC on the keyframe's (estimated) depth.
 
     Depth errors only bend the scale a little here, where photometric RGB-D odometry diverges on them (docs/32).
-    `depth_m` may be smaller than `rgb` (same aspect): keypoints read it at scaled coordinates.
+    `depth_m` may be smaller than `rgb` (same aspect): keypoints read it at scaled coordinates. It may also be a
+    `DepthSource`, so a frame that only needs locating never waits for depth (docs/55).
     """
 
     def __init__(
@@ -145,6 +176,8 @@ class FeatureTracker:
         self._resume: np.ndarray | None = None  # set by resume(): the gap's turn, applied at the next frame
         self._prior: np.ndarray | None = None  # after a pause: where the camera should be (last pose, turned)
         self._resume_deg = 180.0  # after a pause: the turn allowed away from `_prior`
+        self._depth: DepthSource = lambda need: None  # this frame's depth, asked for by need
+        self.depth_waits = 0  # keyframes put off because depth was rationed
 
     def _features(self, gray: np.ndarray) -> tuple[list[object], np.ndarray | None]:
         keypoints, descriptors = self._orb.detectAndCompute(gray, None)
@@ -179,15 +212,22 @@ class FeatureTracker:
         return np.stack([x, y, z[ok]], axis=1), descriptors[ok]
 
     def _remember(
-        self, keypoints: list[object], descriptors: np.ndarray, depth_m: np.ndarray, pose: np.ndarray
+        self, keypoints: list[object], descriptors: np.ndarray, pose: np.ndarray, need: str = "remember"
     ) -> None:
-        """Keep this tracked frame to match the next one against (not a keyframe: not stored in the map)."""
+        """Keep this tracked frame to match the next one against (not a keyframe: not stored in the map). Without
+        depth at hand the older remembered frame stays (its pose is still right, just further back)."""
+        depth_m = self._depth(need)
+        if depth_m is None:
+            return
         lifted = self._lift(keypoints, descriptors, depth_m)
         self._prev = None if lifted is None else _Keyframe(lifted[0], lifted[1], pose, -1)
 
     def _keyframe(
-        self, keypoints: list[object], descriptors: np.ndarray, depth_m: np.ndarray, pose: np.ndarray
+        self, keypoints: list[object], descriptors: np.ndarray, pose: np.ndarray, need: str = "keyframe"
     ) -> bool:
+        depth_m = self._depth(need)
+        if depth_m is None:
+            return False
         lifted = self._lift(keypoints, descriptors, depth_m)
         if lifted is None:
             return False
@@ -325,14 +365,12 @@ class FeatureTracker:
             return None  # re-joining is to the place the phone was lost, not across the room
         return best[0]
 
-    def _start(
-        self, keypoints: list[object], descriptors: np.ndarray | None, depth_m: np.ndarray, lost: int | None = None
-    ) -> Track:
+    def _start(self, keypoints: list[object], descriptors: np.ndarray | None, lost: int | None = None) -> Track:
         if self.loop_closure and self._map and lost is not None:  # keep the lost segment to merge back into
             self._bases = [*self._bases, (lost, self._map, self._last_pose)][-4:]
         self._map, self._prev = [], None
         self._velocity = np.eye(4)
-        if descriptors is None or not self._keyframe(keypoints, descriptors, depth_m, np.eye(4)):
+        if descriptors is None or not self._keyframe(keypoints, descriptors, np.eye(4), "start"):
             self._kf = None
             return Track(None, self.segment, keyframe=False, lost=True)
         self._last_pose = np.eye(4)
@@ -340,10 +378,10 @@ class FeatureTracker:
         self.failures = 0
         return Track(np.eye(4), self.segment, keyframe=True, lost=self.frames > 1)
 
-    def _fail(self, keypoints: list[object], descriptors: np.ndarray | None, depth_m: np.ndarray) -> Track:
+    def _fail(self, keypoints: list[object], descriptors: np.ndarray | None) -> Track:
         if self.loop_closure and self._map:
             pose = self._rejoin(keypoints, descriptors)
-            if pose is not None and descriptors is not None and self._keyframe(keypoints, descriptors, depth_m, pose):
+            if pose is not None and descriptors is not None and self._keyframe(keypoints, descriptors, pose, "rejoin"):
                 self.rejoins += 1
                 self._last_pose, self._last_ok, self._velocity = pose, self._now, np.eye(4)
                 self._prior = None
@@ -354,7 +392,7 @@ class FeatureTracker:
             self._prior = None
             self._segments += 1
             self.segment = self._segments
-            return self._start(keypoints, descriptors, depth_m, lost)
+            return self._start(keypoints, descriptors, lost)
         return Track(None, self.segment, keyframe=False, lost=True)
 
     def restart(self) -> None:
@@ -374,8 +412,16 @@ class FeatureTracker:
         self._resume_deg = self.max_step_deg if turn is not None else 180.0
         self.resumes += 1
 
-    def track(self, rgb: np.ndarray, depth_m: np.ndarray, t: float | None = None) -> Track:
-        """Align one frame. `t` (seconds) times the loss rule; without it frames are `period_s` apart."""
+    def track(self, rgb: np.ndarray, depth_m: np.ndarray | DepthSource, t: float | None = None) -> Track:
+        """Align one frame. `t` (seconds) times the loss rule; without it frames are `period_s` apart.
+
+        `depth_m`: the frame's depth, or a `DepthSource` asked only when this frame starts or re-joins a segment or
+        becomes a keyframe (docs/55)."""
+        if callable(depth_m):
+            self._depth = depth_m
+        else:
+            fixed = depth_m
+            self._depth = lambda need: fixed
         k = self.intrinsics
         if rgb.shape[:2] != (k.height, k.width):
             raise ValueError("colour must match the tracker's intrinsics size")
@@ -394,17 +440,17 @@ class FeatureTracker:
             return Track(None, self.segment, keyframe=False, lost=False, blurred=True)
         keypoints, descriptors = self._features(gray)
         if self._kf is None:
-            return self._start(keypoints, descriptors, depth_m)
+            return self._start(keypoints, descriptors)
         if descriptors is None or len(keypoints) < self.min_inliers:
             self.why_lost = f"{len(keypoints)} features (blur, dark or a plain wall)"
-            return self._fail(keypoints, descriptors, depth_m)
+            return self._fail(keypoints, descriptors)
         kf = self._kf
         predicted = self._prior if self._prior is not None else self._last_pose @ self._velocity
         candidates = [kf] + ([self._prev] if self._prev is not None and self._prev is not kf else [])
         candidates += [c for c in self._near(predicted, 0)[:2] if c is not kf]
         found = self._best(candidates, keypoints, descriptors, self.min_inliers)
         if found is None:
-            return self._fail(keypoints, descriptors, depth_m)
+            return self._fail(keypoints, descriptors)
         pose, inliers = found
         # frames since the last pose (blur skips), capped: a 6 s gap would otherwise allow a 12 m jump
         gap = min(self.max_gap_steps, max(1.0, (self._now - self._last_ok) / self.period_s))
@@ -414,7 +460,7 @@ class FeatureTracker:
         step = np.linalg.inv(self._prior if self._prior is not None else self._last_pose) @ pose
         if np.linalg.norm(step[:3, 3]) > max_m or rotation_deg(step) > max_deg:
             self.why_lost = f"jump of {np.linalg.norm(step[:3, 3]):.2f} m / {rotation_deg(step):.0f} deg"
-            return self._fail(keypoints, descriptors, depth_m)
+            return self._fail(keypoints, descriptors)
         self.failures = 0
         self.last_inliers = inliers
         self._velocity = step if gap <= 1.5 and self._prior is None else np.eye(4)
@@ -422,18 +468,23 @@ class FeatureTracker:
         self._last_pose, self._last_ok = pose, self._now
         kf_from_cam = np.linalg.inv(kf.pose) @ pose
         moved = np.linalg.norm(kf_from_cam[:3, 3]) > self.kf_move_m or rotation_deg(kf_from_cam) > self.kf_turn_deg
-        if (moved or inliers < self.kf_min_inliers) and inliers >= self.kf_quality:
+        due = (moved or inliers < self.kf_min_inliers) and inliers >= self.kf_quality
+        if due and self._depth("keyframe") is None:  # depth is rationed: try again on the next frame
+            self.depth_waits += 1
+            due = False
+        if due:
             if self.loop_closure and self.loop_snap:
                 closed = self._close_loop(keypoints, descriptors, pose)
                 if closed is not None:
                     self.closures += 1
                     pose = closed
-            if self._keyframe(keypoints, descriptors, depth_m, pose):
+            if self._keyframe(keypoints, descriptors, pose):
                 self._last_pose = pose
                 if self._bases:
                     assert self._kf is not None
                     self._try_merge(keypoints, descriptors, pose, self._kf.index)
                     pose = self._last_pose  # in the earlier segment's frame once merged
                 return Track(pose, self.segment, keyframe=True, lost=False, merged=self._merged)
-        self._remember(keypoints, descriptors, depth_m, pose)
+        # weak tracking (a fast turn) leans on the previous frame next time: worth its depth then (docs/55)
+        self._remember(keypoints, descriptors, pose, "weak" if inliers < self.kf_min_inliers else "remember")
         return Track(pose, self.segment, keyframe=False, lost=False)

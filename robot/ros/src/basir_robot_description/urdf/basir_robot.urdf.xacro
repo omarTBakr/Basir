@@ -1,0 +1,182 @@
+<?xml version="1.0"?>
+<!-- The Basir robot (docs/60): a three-floor 4-wheel skid-steer base, the LD06 LiDAR scanning at 0.565 m on top of a
+     riser, GY-87 IMU, the Hollyland Lyra camera on a pan/tilt (two MG995) at about 0.51 m and the 10.1" screen at 65
+     degrees on the top floor. Sizes from robot/mechanical_design/dims.py (the frame drawn and modelled there); measure
+     the built robot and change the properties. With sim:=true it carries Gazebo Harmonic plugins and sensors. -->
+<robot name="basir" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="sim" default="false"/>
+  <!-- the LD06's zero angle relative to the robot's front (radians, counter-clockwise): the self-test measures it -->
+  <xacro:arg name="lidar_yaw" default="0.0"/>
+
+  <xacro:property name="wheel_radius" value="0.065"/>   <!-- 130 mm off-road wheels -->
+  <xacro:property name="wheel_width" value="0.06"/>
+  <xacro:property name="track" value="0.34"/>           <!-- left to right wheel centres -->
+  <xacro:property name="wheelbase" value="0.20"/>       <!-- front to rear axle -->
+  <xacro:property name="body_x" value="0.30"/>          <!-- the acrylic plates, 300 x 260 -->
+  <xacro:property name="body_y" value="0.26"/>
+  <xacro:property name="deck_z" value="0.301"/>         <!-- the top floor's surface -->
+  <xacro:property name="lidar_z" value="0.565"/>        <!-- the LD06's scan plane, above the floor -->
+  <xacro:property name="riser_top" value="0.541"/>
+  <xacro:property name="pan_z" value="0.472"/>          <!-- the pan servo's horn -->
+  <xacro:property name="pan_x" value="-0.05"/>
+  <xacro:property name="mast_x" value="-0.10"/>         <!-- the 2040 riser at the back -->
+
+  <xacro:macro name="box_inertia" params="m x y z">
+    <inertial><mass value="${m}"/>
+      <inertia ixx="${m*(y*y+z*z)/12}" iyy="${m*(x*x+z*z)/12}" izz="${m*(x*x+y*y)/12}" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </xacro:macro>
+
+  <link name="base_footprint"/>
+  <link name="base_link">
+    <visual><geometry><box size="${body_x} ${body_y} 0.08"/></geometry></visual>
+    <collision><geometry><box size="${body_x} ${body_y} 0.08"/></geometry></collision>
+    <xacro:box_inertia m="3.0" x="${body_x}" y="${body_y}" z="0.08"/>
+  </link>
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/><child link="base_link"/>
+    <origin xyz="0 0 ${wheel_radius + 0.01}"/>
+  </joint>
+
+  <!-- the three floors and their posts: one collision box from the bottom plate (0.085) to the top floor -->
+  <link name="tiers">
+    <visual><geometry><box size="${body_x} ${body_y} ${deck_z - 0.085}"/></geometry></visual>
+    <collision><geometry><box size="${body_x} ${body_y} ${deck_z - 0.085}"/></geometry></collision>
+    <xacro:box_inertia m="1.0" x="${body_x}" y="${body_y}" z="${deck_z - 0.085}"/>
+  </link>
+  <joint name="tiers_joint" type="fixed">
+    <parent link="base_link"/><child link="tiers"/><origin xyz="0 0 ${(deck_z + 0.085) / 2 - wheel_radius - 0.01}"/>
+  </joint>
+
+  <!-- the 10.1" screen on its stands, leaning back to 65 degrees from the top floor -->
+  <link name="screen">
+    <visual><geometry><box size="0.02 0.236 0.146"/></geometry></visual>
+    <collision><geometry><box size="0.02 0.236 0.146"/></geometry></collision>
+    <xacro:box_inertia m="0.6" x="0.02" y="0.236" z="0.146"/>
+  </link>
+  <joint name="screen_joint" type="fixed">
+    <parent link="base_footprint"/><child link="screen"/><origin xyz="0.070 0 0.379" rpy="0 -0.436 0"/>
+  </joint>
+
+  <xacro:macro name="wheel" params="name x y">
+    <link name="${name}_wheel">
+      <visual><origin rpy="${pi/2} 0 0"/><geometry><cylinder radius="${wheel_radius}" length="${wheel_width}"/></geometry></visual>
+      <!-- a sphere, not a cylinder: Gazebo's cylinder contacts let wheels spin in place (measured 2026-12-22) -->
+      <collision><geometry><sphere radius="${wheel_radius}"/></geometry></collision>
+      <inertial><mass value="0.3"/><inertia ixx="0.0004" iyy="0.0006" izz="0.0004" ixy="0" ixz="0" iyz="0"/></inertial>
+    </link>
+    <joint name="${name}_wheel_joint" type="continuous">
+      <parent link="base_link"/><child link="${name}_wheel"/>
+      <origin xyz="${x} ${y} ${-0.01}"/><axis xyz="0 1 0"/>
+    </joint>
+    <gazebo reference="${name}_wheel">
+      <mu1>1.0</mu1><mu2>1.0</mu2>
+    </gazebo>
+  </xacro:macro>
+  <xacro:wheel name="front_left" x="${wheelbase/2}" y="${track/2}"/>
+  <xacro:wheel name="rear_left" x="${-wheelbase/2}" y="${track/2}"/>
+  <xacro:wheel name="front_right" x="${wheelbase/2}" y="${-track/2}"/>
+  <xacro:wheel name="rear_right" x="${-wheelbase/2}" y="${-track/2}"/>
+
+  <link name="laser_link">
+    <visual><geometry><cylinder radius="0.04" length="0.035"/></geometry></visual>
+    <inertial><mass value="0.05"/><inertia ixx="1e-5" iyy="1e-5" izz="1e-5" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_footprint"/><child link="laser_link"/><origin xyz="${mast_x} 0 ${lidar_z}" rpy="0 0 $(arg lidar_yaw)"/>
+  </joint>
+
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/><child link="imu_link"/><origin xyz="0 0 0.10"/>
+  </joint>
+
+  <link name="mast">
+    <visual><geometry><box size="0.02 0.04 ${riser_top - deck_z}"/></geometry></visual>
+    <inertial><mass value="0.2"/><inertia ixx="1e-3" iyy="1e-3" izz="1e-4" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="mast_joint" type="fixed">
+    <parent link="base_footprint"/><child link="mast"/><origin xyz="${mast_x} 0 ${(riser_top + deck_z) / 2}"/>
+  </joint>
+
+  <link name="pan_link">
+    <inertial><mass value="0.06"/><inertia ixx="1e-5" iyy="1e-5" izz="1e-5" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="pan_joint" type="revolute">
+    <parent link="base_footprint"/><child link="pan_link"/><origin xyz="${pan_x} 0 ${pan_z}"/>
+    <axis xyz="0 0 1"/><limit lower="${-pi/2}" upper="${pi/2}" effort="1.0" velocity="3.0"/>
+  </joint>
+  <link name="tilt_link">
+    <inertial><mass value="0.06"/><inertia ixx="1e-5" iyy="1e-5" izz="1e-5" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="tilt_joint" type="revolute">
+    <parent link="pan_link"/><child link="tilt_link"/><origin xyz="0 0 0.026"/>
+    <axis xyz="0 1 0"/><limit lower="-0.6" upper="0.9" effort="1.0" velocity="3.0"/>
+  </joint>
+  <!-- camera_link: x forward, z up (the robot program turns it into OpenCV axes) -->
+  <link name="camera_link">
+    <visual><geometry><box size="0.04 0.07 0.05"/></geometry></visual>
+    <inertial><mass value="0.1"/><inertia ixx="1e-5" iyy="1e-5" izz="1e-5" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="camera_joint" type="fixed">
+    <parent link="tilt_link"/><child link="camera_link"/><origin xyz="0.015 0 0.0105"/>
+  </joint>
+
+  <xacro:if value="$(arg sim)">
+    <gazebo>
+      <plugin filename="gz-sim-diff-drive-system" name="gz::sim::systems::DiffDrive">
+        <left_joint>front_left_wheel_joint</left_joint><left_joint>rear_left_wheel_joint</left_joint>
+        <right_joint>front_right_wheel_joint</right_joint><right_joint>rear_right_wheel_joint</right_joint>
+        <wheel_separation>${track}</wheel_separation><wheel_radius>${wheel_radius}</wheel_radius>
+        <max_linear_acceleration>1.0</max_linear_acceleration><max_angular_acceleration>3.0</max_angular_acceleration>
+        <topic>cmd_vel</topic>
+        <!-- the real robot has no encoders: the wheel odometry stays inside Gazebo, unbridged -->
+        <odom_topic>wheel_odom_unused</odom_topic><tf_topic>wheel_tf_unused</tf_topic>
+      </plugin>
+      <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+        <topic>joint_states</topic>
+      </plugin>
+      <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+        <joint_name>pan_joint</joint_name><topic>pan_cmd</topic>
+        <use_velocity_commands>true</use_velocity_commands><p_gain>6</p_gain><cmd_max>3</cmd_max><cmd_min>-3</cmd_min>
+      </plugin>
+      <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+        <joint_name>tilt_joint</joint_name><topic>tilt_cmd</topic>
+        <use_velocity_commands>true</use_velocity_commands><p_gain>6</p_gain><cmd_max>3</cmd_max><cmd_min>-3</cmd_min>
+      </plugin>
+      <!-- ground truth, for the pose-error check only -->
+      <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+        <odom_frame>world</odom_frame><robot_base_frame>base_footprint</robot_base_frame>
+        <odom_topic>ground_truth</odom_topic><odom_publish_frequency>20</odom_publish_frequency><dimensions>3</dimensions>
+      </plugin>
+    </gazebo>
+    <gazebo reference="laser_link">
+      <sensor name="lidar" type="gpu_lidar">
+        <topic>scan</topic><gz_frame_id>laser_link</gz_frame_id><update_rate>10</update_rate>
+        <lidar>
+          <scan><horizontal><samples>450</samples><min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle></horizontal></scan>
+          <range><min>0.05</min><max>12.0</max><resolution>0.01</resolution></range>
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.01</stddev></noise>
+        </lidar>
+        <always_on>true</always_on>
+      </sensor>
+    </gazebo>
+    <gazebo reference="imu_link">
+      <sensor name="imu" type="imu">
+        <topic>imu</topic><gz_frame_id>imu_link</gz_frame_id><update_rate>100</update_rate><always_on>true</always_on>
+        <imu><angular_velocity><z><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev></noise></z></angular_velocity></imu>
+      </sensor>
+    </gazebo>
+    <gazebo reference="camera_link">
+      <sensor name="camera" type="camera">
+        <topic>camera/image</topic><gz_frame_id>camera_link</gz_frame_id><update_rate>10</update_rate>
+        <camera>
+          <horizontal_fov>1.3614</horizontal_fov>  <!-- 78 degrees, the Lyra's wide setting -->
+          <image><width>1280</width><height>720</height><format>R8G8B8</format></image>
+          <clip><near>0.05</near><far>30</far></clip>
+        </camera>
+        <always_on>true</always_on>
+      </sensor>
+    </gazebo>
+  </xacro:if>
+</robot>

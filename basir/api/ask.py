@@ -41,8 +41,18 @@ from basir.api.ingest import POLICY_VIOLATION, TRY_AGAIN_LATER, _authenticate, _
 from basir.api.middleware import get_request_id
 from basir.api.protocol import valid_device_id
 from basir.api.ui import templates
-from basir.ask import AskSession, ChatLLM, Locator, NoMemoryYet, SpeechClient, SpeechUnavailable, make_llm
+from basir.ask import (
+    AskSession,
+    ChatLLM,
+    Locator,
+    NoMemoryYet,
+    SpeechClient,
+    SpeechUnavailable,
+    make_llm,
+    uses_local_llm,
+)
 from basir.ask.monitor import AskMonitor, Conversation, Turn, attach_log_handler, wav_bytes
+from basir.ask.review import ReviewLog, fan_out
 from basir.ask.speech import Transcript
 from utilities.config import Settings
 
@@ -70,6 +80,7 @@ class AskServices:
     phones: dict[str, AskSession] = field(default_factory=dict)  # open phone Ask sockets, by device (Guide tab)
     people: Any = None  # basir.people.service.PeopleService (docs/41), when people are on
     teach: Any = None  # basir.teach.service.TeachService (docs/42): objects Basir is not sure about
+    review: ReviewLog | None = None  # docs/51: every turn kept on the laptop (REVIEW_LOG)
 
     def __post_init__(self) -> None:
         attach_log_handler(self.monitor)  # the newest Console's monitor gets the Ask log lines
@@ -102,7 +113,10 @@ class AskServices:
             voices={"ar": s.voice_ar, "en": s.voice_en},
             default_lang=s.ask_default_lang,
             mode=mode,
-            trace=conversation.record if conversation else None,
+            trace=fan_out(
+                conversation.record if conversation else None,
+                self.review.recorder(device, conversation.client if conversation else mode) if self.review else None,
+            ),
             sighting_url=self.sighting_url,
             device=device,
             on_sighting=self.on_sighting,
@@ -368,6 +382,13 @@ async def services_status(request: Request) -> dict[str, Any]:
     """The llm and speech services' own view: model, context, busy slots; Whisper's device, voices."""
     settings = _services(request.app).settings
     llm, speech = settings.llm_url.rstrip("/"), settings.speech_url.rstrip("/")
+    if not uses_local_llm(settings):  # docs/58: the chat and the picture check run on Claude
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            speech_health = await _get_json(client, f"{speech}/health")
+        return {
+            "llm": {"provider": "anthropic", "model": settings.anthropic_model},
+            "speech": {"url": speech, "health": speech_health},
+        }
     async with httpx.AsyncClient(timeout=3.0) as client:
         health, props, slots, speech_health = await asyncio.gather(
             _get_json(client, f"{llm}/health"),

@@ -66,7 +66,7 @@
 <h2>Connected</h2>
 {% if live.devices %}
 <div class="table-wrap"><table>
-  <thead><tr><th>Phone</th><th class="n">Frames/s</th><th class="n">Received</th><th class="n">Dropped</th><th class="n">Latency p50</th><th class="n">Connected</th><th>Battery</th><th>CPU load</th><th>Recording</th><th></th></tr></thead>
+  <thead><tr><th>Phone</th><th class="n">Frames/s</th><th class="n">Received</th><th class="n">Dropped</th><th class="n">Latency p50</th><th class="n">Connected</th><th>Battery</th><th>CPU load</th><th>Sensors</th><th>Recording</th><th></th></tr></thead>
   <tbody>
   {% for d in live.devices %}
   <tr>
@@ -75,6 +75,7 @@
     <td class="n">{{ d.latency_p50_ms }} ms</td><td class="n">{{ d.connected_s | num }} s</td>
     <td>{% if d.battery is not none %}<span class="{{ 'bad' if d.battery < 0.2 and not d.charging else '' }}">{{ (d.battery * 100) | round | int }}%{{ " ⚡" if d.charging else "" }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
     <td>{% if d.pressure %}<span class="{{ 'bad' if d.pressure in ('serious', 'critical') else '' }}">{{ d.pressure }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+    <td>{% if d.sensors_off %}<span class="bad">{{ d.sensors_off | join(", ") }} off (by its user)</span>{% elif d.rotation_source == "none" %}<span class="bad">no gyroscope readings</span>{% elif d.rotation_source %}gyro from {{ d.rotation_source }}{% else %}<span class="muted">–</span>{% endif %}</td>
     <td>{% set r = recording.get(d.device) %}{% if r %}<span class="dot bad"></span>{{ r.frames }} frames, {{ r.seconds | num }} s{% else %}<span class="muted">–</span>{% endif %}</td>
     <td><a href="/live?device={{ d.device }}">View</a> · <a href="/map?device={{ d.device }}">Map</a></td>
   </tr>
@@ -116,7 +117,8 @@
   <tr>
     <td>{{ device }}</td><td class="muted">{{ created | ago }}</td>
     <td class="muted" data-expires="{{ info.expires_at if info else '' }}">{% if info and info.expired() %}{{ badge("expired", "failed") }} pair again{% elif info %}{{ info.expires_label() }}{% endif %}</td>
-    <td>{% set sc = scales.get(device) %}{% if sc %}× {{ "%.2f" | format(sc.scale) }} <span class="muted">({{ sc.distance_m }} m)</span>{% else %}<span class="muted">not calibrated</span>{% endif %}</td>
+    <td>{% set sc = scales.get(device) %}{% if sc %}× {{ "%.2f" | format(sc.scale) }} <span class="muted">({{ sc.distance_m }} m{% if sc.when %}, {{ sc.when | ago }}{% endif %})</span>
+      <button class="btn" hx-post="/api/devices/{{ device }}/calibration/forget" hx-target="#devices" hx-confirm="Make {{ device }} measure its distance again?">Calibrate again</button>{% else %}<span class="bad">not calibrated: the phone asks on its next stream</span>{% endif %}</td>
     <td>{% if live.devices | selectattr("device", "equalto", device) | list %}{{ badge("streaming", "ok") }}{% else %}{{ badge("offline", "") }}{% endif %}</td>
     <td><button class="btn" hx-post="/api/devices/{{ device }}/revoke" hx-target="#devices" hx-confirm="Forget {{ device }}? It will have to pair again.">Forget</button></td>
   </tr>

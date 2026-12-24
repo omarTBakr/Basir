@@ -1,0 +1,41 @@
+@startuml
+!include ../_style.iuml
+title The robot's hardware and what runs where (docs/61)
+
+node "Raspberry Pi 5 16 GB (Ubuntu 24.04, ROS 2 Jazzy)" as pi {
+  component "basir-ros.service\nrobot.launch.py: ldlidar, base, rf2o, EKF,\nslam_toolbox, Nav2, scan" as ros
+  component "basir-robot.service\npython -m basir_robot\n(camera, RosLink, Streamer, :8090 helper)" as prog
+  component "kiosk (tty1 autologin)\ncage + Chromium (kiosk mode)\nhttps://laptop:18001/robot/" as kiosk
+}
+node "ESP32 (firmware: SPEED frames, watchdog, e-stop)" as esp
+node "2x MDD10A" as drivers
+node "4x JGB37-545 (2 per side)" as motors
+node "LD06 LiDAR" as lidar
+node "Hollyland Lyra (UVC)" as cam
+node "GY-87 (MPU6050)" as imu
+node "PCA9685" as pwm
+node "2x MG995 (pan ch0, tilt ch1)" as servos
+node "10-inch HDMI touch screen + speakers" as screen
+node "Laptop RTX 4060\nConsole + phone listener" as laptop
+node "3S2P pack" as battery {
+  component "e-stop (motor supply only)" as estop
+  component "XL4016 6 V (servos)" as xl
+  component "Mini560 5 V (Pi, logic)" as buck
+}
+
+esp -- pi : USB /dev/basir_esp32
+lidar -- pi : USB adapter /dev/basir_lidar
+cam -- pi : USB /dev/video0
+screen -- pi : HDMI + USB touch
+imu -- pi : I2C bus 1 (0x68)
+pwm -- pi : I2C bus 1 (0x40)
+pwm -- servos : 50 Hz pulses
+esp -- drivers : PWM + DIR per side
+drivers -- motors
+estop -- drivers
+xl -- servos
+buck -- pi
+pi -- laptop : Wi-Fi: frames + map pose (WSS, pinned cert)
+kiosk ..> laptop : /robot/ screen
+prog ..> ros : topics (/scan, /joint_states, /camera_obstacles, /basir/*)
+@enduml

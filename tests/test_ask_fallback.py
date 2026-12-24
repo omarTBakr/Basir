@@ -76,10 +76,10 @@ async def test_both_down_reaches_the_session_as_an_llm_error() -> None:
         await _collect(FallbackClient(claude, local))
 
 
-def test_make_llm_puts_the_local_model_behind_claude(clean_env: pytest.MonkeyPatch) -> None:
-    llm = make_llm(Settings(_env_file=None, llm_provider="anthropic"))
+def test_make_llm_puts_the_local_model_behind_claude_only_when_asked(clean_env: pytest.MonkeyPatch) -> None:
+    llm = make_llm(Settings(_env_file=None, llm_provider="anthropic", llm_fallback_local=True))
     assert isinstance(llm, FallbackClient)
     assert isinstance(llm.primary, ClaudeClient) and isinstance(llm.fallback, LLMClient)
     assert llm.fallback.timeout_s == 60.0
-    alone = make_llm(Settings(_env_file=None, llm_provider="anthropic", llm_fallback_local=False))
+    alone = make_llm(Settings(_env_file=None, llm_provider="anthropic"))  # docs/58: no local model by default
     assert isinstance(alone, ClaudeClient)

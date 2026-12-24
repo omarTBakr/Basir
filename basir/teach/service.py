@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 
 from basir.core.priority import LIVE, WORKER_CALLER
+from basir.memory.locator import bare_label
 from basir.memory.store import CatalogueObject, session_root
 
 logger = logging.getLogger("basir.teach")
@@ -341,7 +342,7 @@ class TeachService:
                 " Ask the user to hold the camera on it and try again.",
             )
         c, session, world = found
-        label = " ".join((name_en or name).lower().split())[:60]
+        label = bare_label(name_en or name)[:60]  # "my bed" is kept as the name; "bed" is what a search matches
         obj = await self.store.add_taught_object(
             phone.root,
             session,

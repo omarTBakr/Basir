@@ -86,6 +86,12 @@ class Settings(BaseModel):
     )
     map_idle_ttl_s: float = Field(default=600.0, gt=0, description="Free a live map after this long without frames")
     map_max_sessions: int = Field(default=8, ge=1, description="Most live maps kept at once")
+    rebuild_pause_container: str = Field(
+        default="basir-llm-1", description="Container stopped while a map rebuild has the GPU ('' = none; docs/54)"
+    )
+    rebuild_vggt_dir: Path | None = Field(
+        default=None, description="Where VGGT's code is fetched (default ~/.cache/basir/rebuild/vggt; docs/54)"
+    )
     ingest_max_image_side: int = Field(default=4096, ge=1, description="Largest image width/height a phone may send")
     worker_startup_timeout_s: float = Field(default=120.0, gt=0, description="Wait this long for the GPU worker")
     token_ttl_days: float = Field(default=30.0, gt=0, description="A paired phone's token stops working after this")
@@ -105,7 +111,8 @@ class Settings(BaseModel):
     )
     anthropic_max_retries: int = Field(default=1, ge=0, description="Retries of a failed Claude call")
     llm_fallback_local: bool = Field(
-        default=True, description="When Claude fails, answer with the local LLM (llm_provider=anthropic, docs/47)"
+        default=False,
+        description="When Claude fails, answer with the local LLM (llm_provider=anthropic, docs/47; off by docs/58)",
     )
     llm_url: str = Field(default="http://127.0.0.1:18085", description="llama.cpp server (OpenAI-compatible API)")
     llm_model: str = Field(default="gemma-4-e4b", description="Model name sent to the LLM server (its alias)")
@@ -156,7 +163,13 @@ class Settings(BaseModel):
     estimate: bool = Field(
         default=True, description="Colour-only phones: estimate depth, pose and intrinsics on the laptop (docs/32)"
     )
-    estimate_hz: float = Field(default=4.0, gt=0, le=15, description="Estimated frames a second per colour-only phone")
+    estimate_hz: float = Field(
+        default=10.0,
+        gt=0,
+        le=15,
+        description="Colour-only: frames a second tracked per phone; only keyframes (and one a second) wait for depth"
+        " (docs/55)",
+    )
     estimate_chain_segments: bool = Field(
         default=True,
         description="Colour-only: a new tracking segment continues from the last pose, so the whole session shares one"
@@ -173,6 +186,16 @@ class Settings(BaseModel):
         pattern=r"^[A-Za-z0-9._\-]{0,64}$",
         description="With SEPARATE_SESSIONS off: colour-only sessions join this world by relocalisation (the first one"
         " claims it); '' = off",
+    )
+    require_calibration: bool = Field(
+        default=True,
+        description="A colour-only phone must measure its depth scale once (Calibrate distance) before anything it"
+        " streams is kept; the scale is saved per phone, so it is asked only once (docs/57)",
+    )
+    home_from_scan: bool = Field(
+        default=True,
+        description="Once a room has been scanned (docs/57), colour-only sessions join it by relocalisation even with"
+        " SEPARATE_SESSIONS on; only a scan makes the home world then (no session claims it)",
     )
     estimate_hfov_deg: float = Field(
         default=65.0, gt=20, lt=150, description="Horizontal field of view assumed when a phone sends no intrinsics"
@@ -228,6 +251,10 @@ class Settings(BaseModel):
     blur_faces_in_recordings: bool = Field(
         default=True, description="Blur faces in a phone's recording once it stops (docs/48)"
     )
+    review_log: bool = Field(
+        default=True,
+        description="Keep every Ask turn (question, tool results, answer, picture) on the laptop for review (docs/51)",
+    )
     unsure_objects: bool = Field(
         default=True, description="Ask about objects Basir cannot name, and learn what the user calls them (docs/42)"
     )
@@ -254,6 +281,22 @@ class Settings(BaseModel):
         default=4.0, gt=0, description="All guided phones together; past it each phone's checks slow down"
     )
     guidance_timeout_s: float = Field(default=120.0, gt=0, description="Guidance stops after this long")
+    guidance_looks_min: float = Field(
+        default=0.85,
+        ge=0,
+        le=1,
+        description="A live box counts as the object when it looks this much like its stored picture (SigLIP 2"
+        " cosine), wherever the pose puts it (docs/56)",
+    )
+    guidance_looks_unsure: float = Field(
+        default=0.72,
+        gt=0,
+        le=1,
+        description="From this SigLIP 2 cosine up to guidance_looks_min, ask Claude if it is the same object (docs/58)",
+    )
+    guidance_ask_same: bool = Field(
+        default=True, description="Ask Claude about boxes in the unsure band (llm_provider=anthropic, docs/58)"
+    )
     guidance_found_m: float = Field(
         default=0.5, gt=0, description="A live mask counts as the object when its 3D point is this close to it"
     )
@@ -271,7 +314,10 @@ class Settings(BaseModel):
         default=0.2, gt=0, description="Run the picture check only when the best two candidates score closer than this"
     )
     query_rerank_timeout_s: float = Field(
-        default=1.5, gt=0, description="Give up on the picture check after this long (keep the scored order)"
+        default=1.5, gt=0, description="Give up on the local picture check after this long (keep the scored order)"
+    )
+    query_rerank_cloud_timeout_s: float = Field(
+        default=4.0, gt=0, description="Give up on the picture check on Claude after this long (docs/58)"
     )
 
     def __init__(self, _env_file: Path | str | None = None, **values: Any):
@@ -307,6 +353,11 @@ class Settings(BaseModel):
             path = Path(self.data_dir.strip())
             return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
         return PROJECT_ROOT
+
+    @property
+    def review_dir(self) -> Path:
+        """Kept Ask turns, one folder per session (docs/51; git-ignored)."""
+        return self.base_data_dir / "review"
 
     @property
     def datasets_dir(self) -> Path:
@@ -348,6 +399,11 @@ class Settings(BaseModel):
     def certs_dir(self) -> Path:
         """The phone listener's self-signed certificate (git-ignored)."""
         return self.base_data_dir / "certs"
+
+    @property
+    def rebuild_code_dir(self) -> Path:
+        """VGGT's code, fetched at a pinned commit by basir.rebuild.vggt (docs/54)."""
+        return self.rebuild_vggt_dir or Path.home() / ".cache" / "basir" / "rebuild" / "vggt"
 
     @property
     def live_map_dir(self) -> Path:

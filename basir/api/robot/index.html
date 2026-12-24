@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Basir robot</title>
+  <link rel="stylesheet" href="/static/tokens.css">
+  <style>
+    /* The robot's 10" screen (1024x600, touch). docs/59. One screen, three tabs on a left rail. */
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-sans);
+      font-size: var(--text-md); line-height: var(--leading); overflow: hidden; user-select: none;
+      -webkit-user-select: none; touch-action: manipulation; }
+    body { display: grid; grid-template-columns: 112px 1fr; grid-template-rows: 52px 1fr; height: 100vh; }
+    header { grid-column: 1 / 3; display: flex; align-items: center; gap: var(--space-4); padding: 0 var(--space-4);
+      background: var(--surface); border-bottom: 1px solid var(--border); }
+    header img { height: 28px; }
+    header .title { font-weight: 600; font-size: var(--text-lg); }
+    .pills { margin-left: auto; display: flex; gap: var(--space-2); }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: var(--radius-pill);
+      background: var(--surface-2); font-size: var(--text-sm); color: var(--muted); }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--border-strong); }
+    .dot.ok { background: var(--success, #22c55e); } .dot.bad { background: var(--danger, #ef4444); }
+    nav { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-2);
+      background: var(--surface); border-right: 1px solid var(--border); }
+    nav button { min-height: 88px; border: 0; border-radius: var(--radius-lg); background: transparent;
+      color: var(--muted); font: inherit; font-weight: 600; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 6px; cursor: pointer; }
+    nav button svg { width: 30px; height: 30px; }
+    nav button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
+    nav button:focus-visible, button:focus-visible { outline: var(--ring) solid var(--focus, var(--accent)); }
+    main { position: relative; overflow: hidden; }
+    section.tab { position: absolute; inset: 0; padding: var(--space-4); display: none; gap: var(--space-4); }
+    section.tab.on { display: grid; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+      padding: var(--space-4); min-height: 0; overflow: hidden; }
+    .card h2 { margin: 0 0 var(--space-2); font-size: var(--text-lg); }
+    .muted { color: var(--muted); }
+    button.big { min-height: var(--tap-lg); padding: 0 var(--space-5); border-radius: var(--radius-lg); border: 0;
+      font: inherit; font-weight: 600; font-size: var(--text-lg); cursor: pointer; background: var(--surface-2);
+      color: var(--text); }
+    button.primary { background: var(--accent); color: var(--on-accent); }
+    button.danger { background: var(--danger, #ef4444); color: #fff; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    /* Scan */
+    #tab-scan { grid-template-columns: 1fr 320px; }
+    #map { width: 100%; height: 100%; background: var(--surface-2); border-radius: var(--radius); display: block; }
+    .map-card { display: grid; grid-template-rows: auto 1fr; }
+    .scan-side { display: flex; flex-direction: column; gap: var(--space-3); }
+    .scan-side button { width: 100%; }
+    progress { width: 100%; height: 14px; accent-color: var(--accent); }
+    .stat { display: flex; justify-content: space-between; font-size: var(--text-sm); padding: 2px 0;
+      border-bottom: 1px solid var(--border); }
+    .stat b { font-variant-numeric: tabular-nums; }
+    /* Find */
+    #tab-find { grid-template-columns: 300px 1fr; }
+    .talk { width: 220px; height: 220px; align-self: center; flex: none; border-radius: 50%; border: 0; background: var(--accent);
+      color: var(--on-accent); font: inherit; font-size: var(--text-xl); font-weight: 700; cursor: pointer; }
+    .talk.live { background: var(--danger, #ef4444); }
+    .find-left { display: flex; flex-direction: column; gap: var(--space-3); align-items: stretch; }
+    .ask-form { display: flex; flex-direction: column; gap: var(--space-2); }
+    .ask-form input { width: 100%; min-height: var(--tap-lg); border-radius: var(--radius-lg); border: 1px solid var(--border-strong);
+      background: var(--surface-2); color: var(--text); font: inherit; font-size: var(--text-lg); padding: 0 var(--space-3); }
+    .answer { display: grid; grid-template-rows: auto auto 1fr; gap: var(--space-3); }
+    #heard { font-size: var(--text-md); min-height: 1.5em; }
+    #answer { font-size: var(--text-xl); font-weight: 500; min-height: 3em; user-select: text; }
+    .sighting { display: grid; grid-template-columns: 1fr; gap: var(--space-2); min-height: 0; }
+    .sighting img { max-width: 100%; max-height: 300px; object-fit: contain; border-radius: var(--radius);
+      background: var(--surface-2); }
+    .go-row { display: flex; gap: var(--space-2); }
+    #state { font-size: var(--text-sm); color: var(--muted); text-align: center; }
+    /* Camera */
+    #tab-camera { grid-template-columns: 1fr 280px; }
+    .feed { position: relative; background: #000; border-radius: var(--radius-lg); overflow: hidden; display: flex;
+      align-items: center; justify-content: center; }
+    .feed img { width: 100%; height: 100%; object-fit: contain; }
+    .feed .none { position: absolute; color: var(--muted); }
+    .cam-side { overflow-y: auto; }
+    .cam-side h3 { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-sm); color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.04em; }
+    .aim { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-1); margin: var(--space-1) 0; }
+    .aim button { min-height: 56px; border: 0; border-radius: var(--radius); background: var(--surface-2);
+      color: var(--text); font: inherit; font-size: var(--text-lg); cursor: pointer; }
+    .aim button.mid { font-size: var(--text-sm); font-weight: 600; }
+    .err { color: var(--danger, #ef4444); font-size: var(--text-sm); word-break: break-word; }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="/static/basir-logo-dark.svg" alt="">
+    <span class="title">Basir</span>
+    <div class="pills">
+      <span class="pill" title="The robot program on the Pi"><span class="dot" id="dot-robot"></span>Robot</span>
+      <span class="pill" title="The link to the laptop"><span class="dot" id="dot-laptop"></span>Laptop</span>
+      <span class="pill" title="Where the robot is on its map"><span class="dot" id="dot-pose"></span><span id="pose-pill">Position</span></span>
+    </div>
+  </header>
+  <nav role="tablist" aria-label="Robot screens">
+    <button role="tab" id="b-scan" aria-controls="tab-scan" aria-selected="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3"/><rect x="7" y="8" width="10" height="8" rx="1.5"/></svg>Scan</button>
+    <button role="tab" id="b-find" aria-controls="tab-find" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20.5 20.5 16 16"/></svg>Find</button>
+    <button role="tab" id="b-camera" aria-controls="tab-camera" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Camera</button>
+  </nav>
+  <main>
+    <section class="tab on" id="tab-scan" role="tabpanel" aria-labelledby="b-scan">
+      <div class="card map-card">
+        <h2>Map</h2>
+        <canvas id="map" aria-label="The robot's map"></canvas>
+      </div>
+      <div class="scan-side">
+        <div class="card">
+          <h2>Scan the room</h2>
+          <p class="muted" id="scan-text">The robot drives the room by itself, looks around at each stop, then the laptop builds the room and finds the things in it.</p>
+          <progress id="scan-bar" max="1" value="0" hidden></progress>
+        </div>
+        <button class="big primary" id="scan-start">Start scan</button>
+        <button class="big danger" id="scan-stop" disabled>Stop</button>
+        <div class="card">
+          <div class="stat"><span>Covered</span><b id="scan-covered">–</b></div>
+          <div class="stat"><span>Frames sent</span><b id="scan-sent">–</b></div>
+          <div class="stat"><span>Room build</span><b id="scan-build">–</b></div>
+        </div>
+      </div>
+    </section>
+    <section class="tab" id="tab-find" role="tabpanel" aria-labelledby="b-find">
+      <div class="find-left">
+        <button class="talk" id="talk">Hold to ask</button>
+        <div id="state" aria-live="polite">Ready</div>
+        <form class="ask-form" id="ask-form" autocomplete="off">
+          <input id="ask-text" maxlength="300" placeholder="Or type: where is the remote?" aria-label="Question">
+          <button class="big primary" type="submit">Ask</button>
+        </form>
+        <form class="ask-form" id="search-form" autocomplete="off">
+          <input id="search-text" maxlength="120" placeholder="Or let the robot look for: keys" aria-label="Thing to look for">
+          <button class="big" type="submit">Search</button>
+          <button class="big" type="button" id="search-stop" hidden>Stop</button>
+        </form>
+      </div>
+      <div class="card answer">
+        <div id="heard" class="muted" dir="auto"></div>
+        <div id="answer" dir="auto" aria-live="polite">Ask where something is. Basir answers out loud.</div>
+        <div class="sighting" id="sighting" hidden><img id="sighting-img" alt="Where it was seen"><div id="sighting-text" class="muted" dir="auto"></div>
+          <div class="go-row"><button class="big primary" id="go">Take me there</button><button class="big" id="go-search">Look again</button><button class="big" id="go-stop" hidden>Stop</button></div></div>
+      </div>
+    </section>
+    <section class="tab" id="tab-camera" role="tabpanel" aria-labelledby="b-camera">
+      <div class="feed"><img id="feed" alt="The robot's camera"><span class="none" id="feed-none">No camera feed from the robot program</span></div>
+      <div class="card cam-side">
+        <h2>Debug</h2>
+        <h3>Camera</h3>
+        <div class="stat"><span>Rate</span><b id="c-fps">–</b></div>
+        <div class="stat"><span>Size</span><b id="c-size">–</b></div>
+        <div class="stat"><span>Calibrated</span><b id="c-cal">–</b></div>
+        <h3>Pan / tilt</h3>
+        <div class="aim" role="group" aria-label="Point the camera">
+          <span></span><button data-tilt="-0.15" aria-label="Tilt up">▲</button><span></span>
+          <button data-pan="0.15" aria-label="Pan left">◀</button><button class="mid" data-centre="1">Centre</button><button data-pan="-0.15" aria-label="Pan right">▶</button>
+          <span></span><button data-tilt="0.15" aria-label="Tilt down">▼</button><span></span>
+        </div>
+        <div class="stat"><span>Pan / tilt</span><b id="c-aim">–</b></div>
+        <h3>Laptop link</h3>
+        <div class="stat"><span>Sending</span><b id="l-fps">–</b></div>
+        <div class="stat"><span>Sent / answered</span><b id="l-sent">–</b></div>
+        <div class="stat"><span>Server latency</span><b id="l-lat">–</b></div>
+        <div class="stat"><span>Round trip</span><b id="l-rtt">–</b></div>
+        <div class="stat"><span>Dropped</span><b id="l-drop">–</b></div>
+        <h3>Position</h3>
+        <div class="stat"><span>Source</span><b id="p-src">–</b></div>
+        <div class="stat"><span>With pose / without</span><b id="p-count">–</b></div>
+        <div class="err" id="c-err"></div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/robot/robot.js"></script>
+</body>
+</html>
