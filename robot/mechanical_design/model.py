@@ -3,6 +3,7 @@
 Run everything (screen picture, renders, PDF) with robot/mechanical_design/build.sh, or this file alone, headless:
     blender -b -P robot/mechanical_design/model.py                 (Blender 4.5 LTS, installed in ~/.local/opt)
     blender -b -P robot/mechanical_design/model.py -- --animate    (turntable + build frames in renders/frames)
+    blender -b -P robot/mechanical_design/model.py -- --views      (flat drawing views + assembly steps for design.py)
 Watch it while editing: blender robot/mechanical_design/robot.blend -P robot/mechanical_design/live_view.py
 
 Writes robot/mechanical_design/renders/*.png + labels.json (design.py puts them in design.pdf), robot.glb (open it in
@@ -103,7 +104,8 @@ def mat(name, color, metal=0.0, rough=0.5, transmission=0.0, emission=None, stre
     if emission:
         b.inputs["Emission Color"].default_value = (*emission, 1)
         b.inputs["Emission Strength"].default_value = strength
-    m.diffuse_color = (*color, 1)
+    # the flat drawing views (Workbench) use this colour: display (sRGB) values, acrylic see-through
+    m.diffuse_color = (*(c ** (1 / 2.2) for c in color), 0.22 if transmission else 1.0)
     MATS[name] = m
     return m
 
@@ -1445,6 +1447,100 @@ def angles():
         render(out / f"{name}.png")
 
 
+MM_PER_PX = 0.25  # the drawing views' scale: 4 px per mm, the same for every whole-robot view
+
+DRAW_VIEWS = {  # name: (towards the eye, image right, floors shown, wires shown)
+    "view_side": ((0, -1, 0), (1, 0, 0), None, True),
+    "view_front": ((-1, 0, 0), (0, -1, 0), None, True),
+    "view_back": ((1, 0, 0), (0, 1, 0), None, True),
+    "view_top": ((0, 0, 1), (1, 0, 0), None, True),
+    "view_floor_bottom": ((0, 0, 1), (1, 0, 0), ["bottom"], True),
+    "view_floor_middle": ((0, 0, 1), (1, 0, 0), ["middle"], True),
+    "view_floor_top": ((0, 0, 1), (1, 0, 0), ["top"], True),
+    "view_under": ((0, 0, -1), (1, 0, 0), ["bottom", "wheels"], False),
+}
+
+
+def views():
+    """Orthographic drawing views (flat colours, outlines, white) and, in views.json, how a model point (mm) lands
+    on each image, so design.py draws dimensions exactly on them."""
+    r = SCENE.render
+    r.engine = "BLENDER_WORKBENCH"
+    r.film_transparent = True
+    SCENE.display.render_aa = "16"
+    sh = SCENE.display.shading
+    sh.light = "STUDIO"
+    sh.color_type = "TEXTURE"
+    sh.show_object_outline = True
+    sh.object_outline_color = (0.08, 0.08, 0.1)
+    sh.show_cavity = True
+    sh.cavity_type = "BOTH"
+    sh.curvature_ridge_factor = sh.curvature_valley_factor = 1.0
+    sh.show_specular_highlight = True
+    SCENE.view_settings.view_transform = "Standard"
+    SCENE.view_settings.look = "None"
+    for o in coll("studio").objects:
+        o.hide_render = True
+    cam_data = bpy.data.cameras.new("draw")
+    cam_data.type = "ORTHO"
+    cam_data.clip_start, cam_data.clip_end = 1, 20000
+    cam = bpy.data.objects.new("draw", cam_data)
+    SCENE.collection.objects.link(cam)
+    SCENE.camera = cam
+    every = list(FLOOR_OFFSET)
+    explode(0)
+    out = {}
+    for name, (back, right, floors, wires) in DRAW_VIEWS.items():
+        objs = show(floors or every, wires)
+        if floors == ["bottom", "wheels"]:  # the underside: the motors and their brackets belong to "wheels"
+            objs = show(["bottom", "wheels"], False)
+        b, u = Vector(back).normalized(), Vector(right).normalized()
+        v = b.cross(u)  # image up
+        pts = visible_coords(objs)
+        us, vs, bs = [p.dot(u) for p in pts], [p.dot(v) for p in pts], [p.dot(b) for p in pts]
+        pad = 12
+        u0, u1, v0, v1 = min(us) - pad, max(us) + pad, min(vs) - pad, max(vs) + pad
+        w, h = round((u1 - u0) / MM_PER_PX), round((v1 - v0) / MM_PER_PX)
+        r.resolution_x, r.resolution_y = w, h
+        cam_data.sensor_fit = "HORIZONTAL" if w >= h else "VERTICAL"
+        cam_data.ortho_scale = max(w, h) * MM_PER_PX
+        centre = u * (u0 + u1) / 2 + v * (v0 + v1) / 2 + b * (max(bs) + 2000)
+        cam.matrix_world = Matrix.Translation(centre) @ Matrix((u, v, b)).transposed().to_4x4()
+        bpy.context.view_layer.update()
+        render(RENDERS / f"{name}.png")
+        out[name] = {"u": list(u), "v": list(v), "u0": u0, "v0": v0, "mm_per_px": MM_PER_PX, "size": [w, h]}
+    (RENDERS / "views.json").write_text(json.dumps(out, indent=1) + "\n")
+    assembly_steps()
+    show(every)
+
+
+ON_RISER = ("riser", "shelf", "pan/tilt", "Lyra", "LiDAR", "LD06")
+STEPS = [  # what is built after each assembly step
+    lambda o, f: f == "wheels" or o.name.startswith("bottom plate"),
+    lambda o, f: f in ("wheels", "bottom", "posts1"),
+    lambda o, f: f in ("wheels", "bottom", "posts1", "middle", "posts2"),
+    lambda o, f: f in FLOOR_OFFSET and not (f == "top" and any(k in o.name for k in ON_RISER)),
+    lambda o, f: f in FLOOR_OFFSET,
+    lambda o, f: f in FLOOR_OFFSET,
+]
+
+
+def assembly_steps():
+    """One picture per assembly step, the same camera for all, cables only in the last one."""
+    SCENE.render.resolution_x, SCENE.render.resolution_y = 1100, 1000
+    view = HERE / "view.json"
+    d = tuple(json.loads(view.read_text())["direction"]) if view.exists() else (-1.0, 0.95, 0.62)
+    aim((d[0], d[1], max(d[2], 0.55)), show(list(FLOOR_OFFSET)), 1.04)
+    for i, built in enumerate(STEPS, 1):
+        for o in SCENE.objects:
+            f = o.get("floor")
+            if f is None or f == "studio":
+                continue
+            wire = bool(o.get("wire"))
+            o.hide_render = f == "cutters" or not built(o, f) or (wire and i < len(STEPS))
+        render(RENDERS / f"step_{i}.png")
+
+
 def main():
     RENDERS.mkdir(exist_ok=True)
     build_frame()
@@ -1456,6 +1552,9 @@ def main():
     studio()
     if "--animate" in sys.argv:
         animate()
+        return
+    if "--views" in sys.argv:
+        views()
         return
     if "--angles" in sys.argv:
         angles()
