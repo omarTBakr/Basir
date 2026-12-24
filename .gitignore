@@ -54,3 +54,13 @@ STUDY.md
 
 # PlantUML jar, downloaded by software_engineering/render.sh on first run
 software_engineering/.tools/
+
+# robot frame drawing: the shops' product photos stay local, and so does the PDF built with them
+robot/mechanical_design/parts/
+robot/mechanical_design/design.pdf
+# the 3D model's outputs (rebuilt by model.py in Blender; renders carry nothing secret but are large)
+robot/mechanical_design/renders/
+robot/mechanical_design/robot.glb
+robot/mechanical_design/robot.blend
+robot/mechanical_design/robot.blend1
+robot/mechanical_design/.tools/
