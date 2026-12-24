@@ -70,7 +70,7 @@ OVERALL = Z_LIDAR_BASE + LIDAR_H
 def screen_corners():
     """The tilted screen in the side view (x, z): front-bottom, front-top, back-top, back-bottom."""
     t = math.radians(SCREEN_TILT)
-    x0, z0 = SCREEN_X0, Z_DECK + SCREEN_LIFT
+    x0, z0 = SCREEN_X0, Z_DECK + SCREEN_LIFT + SCREEN_D * math.sin(t)  # lowest (back-bottom) corner on the stands
     up = (math.sin(t), math.cos(t))
     back = (math.cos(t), -math.sin(t))
     ft = (x0 + SCREEN_H * up[0], z0 + SCREEN_H * up[1])
@@ -84,6 +84,26 @@ def screen_corners():
 
 SCREEN_TOP_Z = max(z for _, z in screen_corners())
 SCREEN_BACK_X = max(x for x, _ in screen_corners())
+
+
+def stand_profile(z_deck=Z_DECK):
+    """One acrylic stand seen from the side (x, z): a foot on the deck, a lip in front of the screen's bottom edge,
+    and a back leg up the screen's back to about a third of its height (as in RAM's product picture)."""
+    fb, _, _, bb = screen_corners()
+    dz = z_deck - Z_DECK
+    t = math.radians(SCREEN_TILT)
+    k = 0.35 * SCREEN_H
+    back_pt = (bb[0] + k * math.sin(t), bb[1] + k * math.cos(t))
+    pts = [
+        (fb[0] - 8, Z_DECK),
+        (back_pt[0] + 22, Z_DECK),
+        back_pt,
+        bb,
+        fb,
+        (fb[0] - 8, fb[1] + 10),
+    ]
+    return [(x, z + dz) for x, z in pts]
+
 
 # ---- holes and placement (plate coordinates) ----------------------------------------------------------------------
 POST_HOLES = [
@@ -120,9 +140,9 @@ ZONES = {
         (115, 100, 70, 60, "battery 3S2P\n(velcro strap)"),
         (80, 10, 84, 62, "MDD10A #1\n4 x M3 spacer"),
         (80, 188, 84, 62, "MDD10A #2\n4 x M3 spacer"),
-        (175, 10, 55, 28, "ESP32 (VHB)"),
+        (175, 10, 55, 28, "ESP32 (tape)"),
         (175, 45, 55, 50, "XL4016 6 V\n4 x M3 spacer"),
-        (175, 165, 55, 40, "3 x Mini560\n+ fuse (VHB)"),
+        (175, 165, 55, 40, "3 x Mini560\n+ fuse (tape)"),
         (15, 130, 45, 50, "2 x terminal\nblock"),
     ],
     "middle": [
@@ -136,7 +156,7 @@ ZONES = {
             (W - SCREEN_W) / 2,
             SCREEN_BACK_X - SCREEN_X0 + 25,
             SCREEN_W,
-            "screen on its\n2 stands\n(VHB under\nthe stands)",
+            "screen on its\n2 stands\n(tape under\nthe stands)",
         ),
         (RX, RY, RDX, RDY, ""),
         (160, 12, 40, 25, "battery %"),
@@ -158,7 +178,7 @@ BOM = [
         N_BRACKETS,
         16,
         "RAM S181333",
-        "Future (cast L, LE 15)",
+        "Future cast L (LE 15)",
         "16 posts, 2 riser, LiDAR, shelf",
     ),
     ("T-nut M5 for the 2020 slot", N_BRACKETS, 32, "RAM S181333", "", "one per bracket"),
@@ -167,7 +187,7 @@ BOM = [
         N_BRACKETS + 4,
         20,
         "Makers 573572",
-        "Future (M5 x 8, LE 1)",
+        "Makers 530188 (set of 10)",
         "one per bracket + 4 spare",
     ),
     ("M5 x 20 + nut, bracket through plate", N_PLATE_BOLTS, 20, "Makers 573572", "", "plate side of the brackets"),
@@ -176,10 +196,12 @@ BOM = [
     ("M3 x 20 + nut", 20, 20, "Makers 573572", "", "motor brackets (16), terminal blocks (4)"),
     ("M3 x 10 + nut", 28, 30, "Makers 573572", "", "MDD10A, XL4016, PCA9685, IMU, pan servo"),
     ("M3 F/F spacer 12 mm", 6, 8, "RAM S181333", "", "PCA9685 (4), IMU (2)"),
-    ("M3 copper spacer 10+6 + nut", 12, 0, "", "Future (LE 4)", "MDD10A x 2 (8), XL4016 (4)"),
-    ('1/4"-20 x 10 mm screw', 1, 0, "", "hardware / camera shop", "camera onto the tilt bracket"),
-    ("VHB tape, zip ties, velcro strap", 1, 0, "", "hardware shop", "screen stands, Mini560s, battery, Pi"),
-    ("Drill bits 3, 3.5, 4, 5.5, 10 + step drill 25", 1, 0, "", "hardware shop", "all the holes"),
+    ("M3 copper spacer M/F 10+6 + nut", 12, 0, "", "Future (LE 4)", "MDD10A x 2 (8), XL4016 (4)"),
+    ('1/4"-20 x 10 mm screw', 1, 0, "", "hardware shop", "camera onto the tilt bracket"),
+    ("Double-sided tape roll", 1, 0, "", "Makers 538117", "screen stands, Mini560s, ESP32"),
+    ("Zip tie kit (100, 4 sizes)", 1, 0, "", "Makers 480803", "battery, Pi case, cables"),
+    ("Drill tips 3, 4, 5.5, 10 mm", 4, 0, "", "Makers (4 drill tips)", "pilot, M3 + zip ties, M5, wires"),
+    ("Step drill up to 25 mm", 1, 0, "", "hardware shop", "the 20, 22 and 25 mm holes"),
     ("JGB37-545 motor with bracket", 4, 4, "Makers 573572", "", "under the bottom plate"),
     ("Wheel 130 x 60 + 6 mm coupler", 4, 4, "Makers 573572", "", ""),
     ("Servo bracket set + 2 x MG995", 1, 1, "RAM + Makers", "", "camera pan/tilt"),
@@ -252,45 +274,67 @@ def cylinder(ax, centre, axis, r, length, color, n=28):
     )
 
 
+def prism_y(ax, profile, y0, dy, color):
+    """Extrude an (x, z) outline along Y."""
+    a = [(x, y0, z) for x, z in profile]
+    b = [(x, y0 + dy, z) for x, z in profile]
+    n = len(profile)
+    faces = [a, b] + [[a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]] for i in range(n)]
+    ax.add_collection3d(
+        Poly3DCollection(faces, facecolors=color, edgecolors="#222", linewidths=0.25, shade=True, lightsource=LS)
+    )
+
+
 def draw_robot(ax, explode=0.0):
-    """The whole robot in 3D; explode lifts each floor by that many mm to show the stack."""
+    """The whole robot in 3D; explode lifts each floor by that many mm to show the stack.
+
+    Drawn back to front (far wheels, then floor by floor from the bottom, near wheels last) with computed_zorder off,
+    so the parts on a floor are drawn over its plate and visibly stand on it."""
+    ax.computed_zorder = False
     zs = {"bottom": Z_BOTTOM, "middle": Z_MIDDLE + explode, "top": Z_TOP + 2 * explode}
-    for name, z in zs.items():
-        box(ax, 0, 0, z, L, W, PLATE_T[name], ACRYLIC, 0.55)
-    for k, z0 in enumerate((Z_BOTTOM + PLATE_T["bottom"], Z_MIDDLE + PLATE_T["middle"])):
-        for x in (0, L - POST_X):
-            for y in (0, W - POST_Y):
-                box(ax, x, y, z0 + (k + 0.5) * explode, POST_X, POST_Y, SEG, ALU)
+    far, near = WHEEL_YC[1], WHEEL_YC[0]
     for xa in AXLE_X:
-        for yc in WHEEL_YC:
-            cylinder(ax, (xa, yc - WHEEL_W / 2, WHEEL_R), "y", WHEEL_R, WHEEL_W, DARK)
-        cylinder(ax, (xa, 0, WHEEL_R), "y", MOTOR_D / 2, MOTOR_LEN, MOTOR)
+        cylinder(ax, (xa, far - WHEEL_W / 2, WHEEL_R), "y", WHEEL_R, WHEEL_W, DARK)
         cylinder(ax, (xa, W - MOTOR_LEN, WHEEL_R), "y", MOTOR_D / 2, MOTOR_LEN, MOTOR)
+        cylinder(ax, (xa, 0, WHEEL_R), "y", MOTOR_D / 2, MOTOR_LEN, MOTOR)
+    box(ax, 0, 0, zs["bottom"], L, W, PLATE_T["bottom"], ACRYLIC, 0.55)
     zb = Z_BOTTOM + PLATE_T["bottom"]
+    box(ax, 80, 188, zb, 84, 62, 22, "#444")  # MDD10A x 2
     box(ax, 115, 100, zb, 70, 60, 40, "#3a9d6a")  # battery
-    box(ax, 80, 10, zb, 84, 62, 22, "#444")  # MDD10A x 2
-    box(ax, 80, 188, zb, 84, 62, 22, "#444")
-    zm = zs["middle"] + PLATE_T["middle"]
-    box(ax, 30, 98, zm, 95, 64, 30, "#c0392b", 0.95)  # Pi in its case
-    box(ax, 185, 117, zm, 62, 26, 12, "#1f6fb2")  # PCA9685
+    box(ax, 80, 10, zb, 84, 62, 22, "#444")
+    for k, name in enumerate(("middle", "top")):
+        z0 = zs["bottom" if k == 0 else "middle"] + PLATE_T["bottom" if k == 0 else "middle"]
+        for x in (0, L - POST_X):
+            for y in (W - POST_Y, 0):
+                box(ax, x, y, z0 + 0.5 * explode, POST_X, POST_Y, SEG, ALU)
+        box(ax, 0, 0, zs[name], L, W, PLATE_T[name], ACRYLIC, 0.55)
+        if name == "middle":
+            zm = zs["middle"] + PLATE_T["middle"]
+            box(ax, 185, 117, zm, 62, 26, 12, "#1f6fb2")  # PCA9685
+            box(ax, 30, 98, zm, 95, 64, 30, "#c0392b", 0.95)  # Pi in its case
     zt = zs["top"] + PLATE_T["top"]
-    t = math.radians(SCREEN_TILT)
-    up = (math.sin(t) * SCREEN_H, 0, math.cos(t) * SCREEN_H)
-    back = (math.cos(t) * SCREEN_D, 0, -math.sin(t) * SCREEN_D)
-    oriented_box(ax, (SCREEN_X0, (W - SCREEN_W) / 2, zt + SCREEN_LIFT), back, (0, SCREEN_W, 0), up, DARK)
-    for y in ((W - SCREEN_W) / 2 + 30, (W + SCREEN_W) / 2 - 36):  # the two stands
-        box(ax, SCREEN_X0 + 10, y, zt, 70, 6, 12, "#555")
-    box(ax, RX, RY, zt, RDX, RDY, RISER_LEN, ALU)
     lift = zt - Z_DECK
+    box(ax, RX, RY, zt, RDX, RDY, RISER_LEN, ALU)
+    lx, ly, lt = LIDAR_PLATE
+    box(ax, RX + RDX / 2 - lx / 2, W / 2 - ly / 2, Z_RISER_TOP + lift, lx, ly, lt, ACRYLIC, 0.9)
+    cylinder(ax, (RX + RDX / 2, W / 2, Z_LIDAR_BASE + lift), "z", LIDAR_D / 2, LIDAR_H, "#111")
     sd, sw, st = SHELF
     box(ax, RX - sd, W / 2 - sw / 2, SHELF_Z + lift, sd, sw, st, ACRYLIC, 0.9)
     box(ax, RX - 45, W / 2 - 10, SHELF_Z + st + lift, 40, 20, 40, "#203a8f")  # pan servo
     cd, cw, ch = CAM_BOX
     box(ax, RX - 50, W / 2 - cw / 2, CAM_Z - ch / 2 + lift, cd, cw, ch, "#333")
-    lx, ly, lt = LIDAR_PLATE
-    box(ax, RX + RDX / 2 - lx / 2, W / 2 - ly / 2, Z_RISER_TOP + lift, lx, ly, lt, ACRYLIC, 0.9)
-    cylinder(ax, (RX + RDX / 2, W / 2, Z_LIDAR_BASE + lift), "z", LIDAR_D / 2, LIDAR_H, "#111")
     cylinder(ax, (275, 200, zt), "z", 20, 28, RED)  # e-stop
+    t = math.radians(SCREEN_TILT)
+    up = (math.sin(t) * SCREEN_H, 0, math.cos(t) * SCREEN_H)
+    back = (math.cos(t) * SCREEN_D, 0, -math.sin(t) * SCREEN_D)
+    fb = screen_corners()[0]
+    y_left = (W - SCREEN_W) / 2
+    stands = (y_left + 30, y_left + SCREEN_W - 36)
+    prism_y(ax, stand_profile(zt), stands[1], 6, "#3d3d3d")
+    oriented_box(ax, (fb[0], y_left, fb[1] + lift), back, (0, SCREEN_W, 0), up, DARK)
+    prism_y(ax, stand_profile(zt), stands[0], 6, "#3d3d3d")
+    for xa in AXLE_X:
+        cylinder(ax, (xa, near - WHEEL_W / 2, WHEEL_R), "y", WHEEL_R, WHEEL_W, DARK)
     top = OVERALL + 2 * explode + 20
     ax.set_xlim(-40, L + 40)
     ax.set_ylim(-80, W + 80)
@@ -356,8 +400,8 @@ def side_view(ax):
     for xa in AXLE_X:
         ax.add_patch(Circle((xa, WHEEL_R), WHEEL_R, fc="#555", ec="k", lw=0.6))
         ax.add_patch(Circle((xa, WHEEL_R), MOTOR_D / 2, fc=MOTOR, ec="k", lw=0.4))
+    ax.add_patch(Polygon(stand_profile(), closed=True, fc="#777", ec="k", lw=0.4))
     ax.add_patch(Polygon(screen_corners(), closed=True, fc=DARK, ec="k", lw=0.5))
-    ax.add_patch(Polygon([(SCREEN_X0 + 5, Z_DECK), (SCREEN_X0 + 80, Z_DECK), (SCREEN_X0 + 25, Z_DECK + 45)], fc="#777"))
     ax.add_patch(Rectangle((RX, Z_DECK), RDX, RISER_LEN, fc=ALU, ec="k", lw=0.6))
     sd, _, st = SHELF
     ax.add_patch(Rectangle((RX - sd, SHELF_Z), sd, st, fc=ACRYLIC, ec="k", lw=0.5))
@@ -634,7 +678,7 @@ def page_notes(pdf):
     under the plate, the plate and the bracket on top. Pi 5 (zip ties), PCA9685 and IMU on spacers.
  5. Top plate on the upper posts, brackets underneath. Riser ({RISER_LEN} mm) with 2 brackets (holes 5, 6).
  6. Camera shelf on a bracket on the riser's front, pan/tilt on it; LiDAR plate on a bracket at the riser's top.
- 7. Screen on its two stands (VHB tape under the stands); e-stop in its 22 mm hole.
+ 7. Screen on its two stands (double-sided tape under the stands); e-stop in its 22 mm hole.
 
 Numbers
  - Weight about {m:.1f} kg, centre of mass about {zc:.0f} mm high:
@@ -666,6 +710,11 @@ def check():
                 (x1, y1, d1, p1), (x2, y2, d2, p2) = holes[i], holes[j]
                 assert math.hypot(x1 - x2, y1 - y2) - (d1 + d2) / 2 >= 4, (name, p1, p2)
     assert SCREEN_W <= W, "the screen is wider than the plates"
+    assert abs(min(z for _, z in screen_corners()) - (Z_DECK + SCREEN_LIFT)) < 0.01, (
+        "the screen does not rest on its stands"
+    )
+    assert min(z for _, z in stand_profile()) == Z_DECK, "the stands do not stand on the top floor"
+    assert max(x for x, _ in stand_profile()) < RX - SHELF[0], "the stands run into the camera shelf"
     assert RX - SHELF[0] > SCREEN_BACK_X, "the screen hits the camera shelf"
     assert SHELF_Z + SHELF[2] + PANTILT_H > SCREEN_TOP_Z, "the camera sits lower than the screen top"
     assert CAM_Z + CAM_BOX[2] / 2 < Z_SCAN and SCREEN_TOP_Z < Z_SCAN, "something crosses the LiDAR scan"
